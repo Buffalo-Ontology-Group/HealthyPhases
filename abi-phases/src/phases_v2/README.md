@@ -1122,7 +1122,7 @@ the Assistant all follow them.
 - **Owned, visible to all.** A prompt (its name with all its versions), a collection and a
   saved configuration record their owner (`owner_id`), the Nexus user who created them. A
   run records who requested it (`requested_by`), from the app or the Assistant.
-- **Shared** items have no owner: the 8 declared prompts, everything that existed before
+- **Shared** items have no owner: the 9 declared prompts, everything that existed before
   owners were recorded, and whatever the ABI API key creates. Shared prompts are read-only
   to users (they change one by duplicating it); shared collections stay editable by
   everyone.
