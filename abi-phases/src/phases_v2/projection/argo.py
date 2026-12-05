@@ -36,6 +36,8 @@ with the names of ARGO (``ontologies/argo.ttl``) and, where ARGO has none, of
   make: kind ``this_paper`` in ``arguers`` (a pass-1 argument with no
   ``arguers`` row yet keeps its own arguer), and no link that shows marks the
   claim cited. A cited claim, or one whose arguer is not known, is no part.
+  The links never mark a conditional statement cited: it has no quote, and
+  its arguer stays ``unattributed``, as in the Disagreements search.
 - Each link of ``claim_links`` that shows (a current pair prompt, a match
   score of :data:`~phases_v2.disagreements.domain.LINK_MIN_MATCH_SCORE` or
   more, a judgement that still gives it) is ``supports``, ``contradicts`` or
@@ -91,6 +93,7 @@ CLAIM_BATCH = 500
 TRIPLE_BATCH = 5000
 
 SOURCE_ARGUMENT = "argument"
+SOURCE_CONDITIONAL = "conditional"
 KIND_CONDITIONAL = "conditional"
 THIS_PAPER = "this_paper"
 CITED = "cited"
@@ -151,6 +154,11 @@ class ClaimGraph:
     #: has a row for it.
     own_kind: str | None = None
     own_citation: str | None = None
+    #: Whether the arguer votes of the links (``arguer_a``, ``arguer_b``) can
+    #: mark it cited. Not for a conditional statement: it has no quote to
+    #: read a citation from, so its arguer stays ``unattributed``, as in the
+    #: Disagreements search.
+    link_votes: bool = True
 
 
 @dataclass
@@ -279,7 +287,7 @@ def relation_claim(row: dict[str, Any]) -> ClaimGraph:
     quote, if any, is its premise. A conditional's text is its sentence."""
     quote = row.get("quote")
     conditional = row.get("kind") == KIND_CONDITIONAL and row.get("statement")
-    return _claim_graph(
+    graph = _claim_graph(
         row["claim_id"],
         row,
         row["statement"] if conditional else relation_text(row),
@@ -287,6 +295,8 @@ def relation_claim(row: dict[str, Any]) -> ClaimGraph:
         suppositions=[],
         affirmed=True,
     )
+    graph.link_votes = row.get("source") != SOURCE_CONDITIONAL
+    return graph
 
 
 def argument_claim(row: dict[str, Any]) -> ClaimGraph:
@@ -442,6 +452,7 @@ def changing_triples(
         for link in shown
         for side in ("a", "b")
         if link.get(f"arguer_{side}") == CITED
+        and claims[link[f"claim_{side}_id"]].link_votes
     }
     triples: set[tuple] = set()
     for claim in claims.values():

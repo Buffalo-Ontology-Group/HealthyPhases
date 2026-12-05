@@ -153,3 +153,10 @@ def test_a_group_of_ends_not_asked_for_is_read_too(client):
     assert index.nearest(["solitude"], k=10, threshold=0.5, among=[]) == {
         "solitude": []
     }
+
+
+@pytest.mark.parametrize("among", [None, [["solitude", "time alone"]]])
+def test_a_repeated_end_is_refused_also_with_groups(client, among):
+    index = stored(client)
+    with pytest.raises(ValueError, match="repeat"):
+        index.nearest(["solitude", "solitude"], k=1, threshold=0.0, among=among)

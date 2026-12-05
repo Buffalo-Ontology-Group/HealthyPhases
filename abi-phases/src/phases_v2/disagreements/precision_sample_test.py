@@ -133,6 +133,41 @@ def lake(tmp_path):
     return live, catalog, data_path
 
 
+def test_a_snapshot_from_before_the_new_claim_columns_still_gives_its_pairs(
+    tmp_path,
+):
+    """``claims`` as it was before #1265, with no ``kind`` and ``statement``:
+    the pairs read as effects with no statement."""
+    from phases_v2.datasets.store import ADDED_COLUMNS, NAMESPACE
+
+    catalog = f"sqlite:{tmp_path / 'catalog.sqlite'}"
+    data_path = str(tmp_path / "data") + "/"
+    dataset = DatasetService(
+        adapter=DatasetSecondaryAdapterDuckLake(catalog=catalog, data_path=data_path)
+    )
+    ensure_datasets(dataset)
+    live = DatasetRowStore(dataset)
+    live.write_rows(
+        "claims",
+        [claim(f"{side}{n}", paper) for n in range(4) for side, paper in
+         (("a", "p1"), ("b", "p2"))],
+    )  # fmt: skip
+    live.write_rows("claim_pairs", [candidate(n) for n in range(4)])
+    live.write_rows("pair_judgements", [judgement(n) for n in range(4)])
+    # The snapshot read below has the table as it was before the columns.
+    for column in ADDED_COLUMNS["claims"]:
+        dataset.query(f"ALTER TABLE claims DROP COLUMN {column}", namespace=NAMESPACE)
+
+    with ReadOnlyLake(catalog, data_path) as reader:
+        assert "kind" not in {r["column_name"] for r in reader.query("DESCRIBE claims")}
+        rows = precision_sample.judged_pairs(reader, MODEL, PROMPT, RULE)
+
+    assert len(rows) == 4
+    assert {r["a_kind"] for r in rows} == {"effect"}
+    assert {r["b_statement"] for r in rows} == {None}
+    assert rows[0]["a_subject"] == "subject a0"
+
+
 def make(catalog, data_path, out_dir, snapshot=None, **overrides):
     with ReadOnlyLake(catalog, data_path, snapshot) as reader:
         options = {

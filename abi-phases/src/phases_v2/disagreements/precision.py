@@ -197,10 +197,17 @@ def sheet_rows(sample: Sample) -> list[dict[str, Any]]:
         row: dict[str, Any] = {"row": number, "pair_id": pair["pair_id"]}
         for side in ("a", "b"):
             row[f"paper_{side}"] = pair[f"{side}_paper"]
-            row[f"claim_{side}"] = claim_text(
-                pair[f"{side}_subject"],
-                pair[f"{side}_direction"],
-                pair[f"{side}_target"],
+            # A conditional reads as its sentence ("If X, then Y."); a
+            # statement has only a subject, its conclusion.
+            row[f"claim_{side}"] = (
+                pair[f"{side}_statement"]
+                if pair.get(f"{side}_kind") == "conditional"
+                and pair.get(f"{side}_statement")
+                else claim_text(
+                    pair[f"{side}_subject"],
+                    pair[f"{side}_direction"],
+                    pair[f"{side}_target"],
+                )
             )
             row[f"participant_{side}"] = pair[f"{side}_participant"] or ""
             row[f"quote_{side}"] = pair[f"{side}_quote"] or ""
