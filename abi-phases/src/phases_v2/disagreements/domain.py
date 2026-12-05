@@ -49,8 +49,9 @@ from phases_v2.projection.interfaces import Embedder
 RULE_NAME = "claim_pairs"
 RULE_VERSION = "1"
 DEFAULT_K = 10
-#: Provisional: it finds the known case. Subtask 4 of #1257 files the task that
-#: sets it from the team's labels.
+#: Provisional: it finds the known case. The task "Set the disagreement
+#: threshold from the team's labels" sets it from the precision sample sheet
+#: (README, "Precision sample sheet").
 DEFAULT_THRESHOLD = 0.75
 #: USD; a run whose estimate is above it stops before any call.
 DEFAULT_MAX_USD = 1.0
