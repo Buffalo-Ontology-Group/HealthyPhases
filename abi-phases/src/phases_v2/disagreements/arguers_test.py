@@ -156,6 +156,8 @@ def store():
         ],
         papers=PAPERS,
         works=WORKS,
+        # OpenAlex did not return W9: paper-oa's references are all known.
+        missing={"W9"},
     )
 
 
@@ -244,6 +246,23 @@ def test_an_author_year_citation_resolves_only_to_exactly_one_cited_work():
     assert found["no-refs"]["unresolved_reason"] == NO_REFERENCES
     assert found["not-fetched"]["unresolved_reason"] == REFERENCES_NOT_FETCHED
     assert all(row["citation"] for row in found.values() if row["kind"] == CITED)
+
+
+def test_a_citation_waits_until_every_cited_work_is_fetched():
+    """W9 might match too until OpenAlex is asked for it."""
+    fake = store()
+    fake.missing.clear()
+    run(fake)
+    smith = rows(fake)["smith"]
+    assert (smith["method"], smith["unresolved_reason"]) == (
+        UNRESOLVED,
+        REFERENCES_NOT_FETCHED,
+    )
+    # The match is kept in the references for when it can be decided.
+    assert smith["references"][0]["work_ids"] == ["W1"]
+    fake.missing.add("W9")
+    assert run(fake).changed == 4  # smith, voted, kim and lee
+    assert rows(fake)["smith"]["cited_work_id"] == "W1"
 
 
 def test_a_judgement_that_calls_an_argument_cited_makes_it_cited():
