@@ -29,8 +29,9 @@ as the paper's own.
   exactly one reference is matched against the works the citing paper cites
   (its OpenAlex ``referenced_work_ids`` held in ``openalex.works``): the work
   whose first author has the surname and whose year is the year, only when
-  exactly one work matches (``reference_match``). Otherwise the text stays,
-  with the reason. A numbered citation ("[12]") stays text.
+  exactly one work matches (``reference_match``), and only once every work the
+  paper cites is fetched (or known missing in OpenAlex). Otherwise the text
+  stays, with the reason. A numbered citation ("[12]") stays text.
 
 **Incremental.** Every row is built again from the stored data at each run (no
 call), and a row is written only when its ``digest`` differs from the stored
@@ -84,7 +85,9 @@ NUMBERED_CITATION = "numbered"  # "[12]": needs the reference list
 NO_YEAR = "no_year"  # "Smith et al." with no year
 SEVERAL_REFERENCES = "several_references"  # "(Smith, 2010; Lee, 2012)"
 NO_REFERENCES = "no_references"  # the citing paper has no OpenAlex references
-REFERENCES_NOT_FETCHED = "references_not_fetched"  # none in openalex.works
+#: Some works the paper cites are not fetched yet (neither in openalex.works
+#: nor in openalex.missing_works): a match is not certain.
+REFERENCES_NOT_FETCHED = "references_not_fetched"
 NO_MATCH = "no_match"  # no cited work has that first author and year
 AMBIGUOUS = "ambiguous"  # several cited works have them
 REASONS = (
@@ -185,12 +188,17 @@ def _paper_authors(record: dict | None) -> tuple[str, list[dict[str, Any]]]:
 
 
 def resolve_citation(
-    citation: str | None, record: dict | None, works: dict[str, dict]
+    citation: str | None,
+    record: dict | None,
+    works: dict[str, dict],
+    missing: frozenset[str] | set[str] = frozenset(),
 ) -> dict[str, Any]:
     """The cited work of one citation, among the works the citing paper
-    cites. The fields of an ``arguers`` row: ``citation_kind``,
-    ``references``, ``cited_work_*``, ``authors``, ``method``,
-    ``unresolved_reason``."""
+    cites. ``works``: the cited works stored; ``missing``: the ones OpenAlex
+    did not return. A citation resolves only when every work the paper cites
+    is in one of them: before that, a work still to fetch could match too.
+    The fields of an ``arguers`` row: ``citation_kind``, ``references``,
+    ``cited_work_*``, ``authors``, ``method``, ``unresolved_reason``."""
     parsed = parse_citation(citation)
     row: dict[str, Any] = {
         "citation_kind": parsed.kind,
@@ -220,7 +228,7 @@ def resolve_citation(
         row["unresolved_reason"] = SEVERAL_REFERENCES
     elif not cited_ids:
         row["unresolved_reason"] = NO_REFERENCES
-    elif not candidates:
+    elif any(w not in works and w not in missing for w in cited_ids):
         row["unresolved_reason"] = REFERENCES_NOT_FETCHED
     elif not matches[0]:
         row["unresolved_reason"] = NO_MATCH
@@ -256,6 +264,7 @@ def arguer_row(
     record: dict | None,
     works: dict[str, dict],
     model_id: str,
+    missing: frozenset[str] | set[str] = frozenset(),
 ) -> dict[str, Any]:
     """One ``arguers`` row, with its digest (``resolved_at`` is set at
     write time)."""
@@ -291,7 +300,7 @@ def arguer_row(
     elif kind == CITED:
         # Never the citing paper's authors: only the cited work's.
         row["citation"] = citation
-        row.update(resolve_citation(citation, record, works))
+        row.update(resolve_citation(citation, record, works, missing))
     else:
         row["unresolved_reason"] = NOT_NAMED
     row["author_names"] = "; ".join(a["name"] for a in row["authors"]) or None
@@ -376,9 +385,11 @@ def find_arguers(
         }
     )
     works = store.works(cited_ids)
+    missing = store.missing_work_ids(cited_ids)
     log(
         f"Arguers of {model_id}: {len(claims)} claims, {len(records)} papers "
-        f"with a record, {len(works)} of {len(cited_ids)} cited works stored"
+        f"with a record, {len(works)} of {len(cited_ids)} cited works stored, "
+        f"{len(missing)} missing in OpenAlex"
     )
     rows = [
         arguer_row(
@@ -390,6 +401,7 @@ def find_arguers(
             record=records.get(claim["paper_id"]),
             works=works,
             model_id=model_id,
+            missing=missing,
         )
         for claim, kind, kind_from, citation in claims
     ]

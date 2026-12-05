@@ -157,7 +157,7 @@ def dataset(tmp_path):
 
 def with_libraries(dataset):
     """PubMed knows paper-pubmed (PMID 11); OpenAlex matched it to W100,
-    which cites W1 (Smith 2010) and W2 (not fetched)."""
+    which cites W1 (Smith 2010) and W2 (OpenAlex did not return it)."""
     pubmed = PubmedDatasetStore(dataset)
     pubmed.ensure()
     pubmed.save("papers", [{"pmid": "11", "title": "T", "authors": ["Doe J", "Roe R"]}])
@@ -189,6 +189,10 @@ def with_libraries(dataset):
             ),
             normalize_work(raw_work("W1", 2010, ["Ann Smith"]), "t"),
         ],
+    )
+    openalex.save(
+        "missing_works",
+        [{"work_id": "W2", "checked_at": "t", "contract_version": 1}],
     )
     openalex.save(
         "paper_enrichments",
@@ -256,6 +260,16 @@ def test_names_come_from_openalex_pubmed_and_the_cited_works(dataset):
     assert (upload["kind"], upload["this_paper_votes"]) == ("this_paper", 3)
     assert upload["unresolved_reason"] == "no_author_record"
     assert rows["arg-upload"]["pmid"] is None
+
+
+def test_a_cited_work_still_to_fetch_holds_the_resolution(dataset):
+    with_libraries(dataset)
+    OpenalexDatasetStore(dataset).save(
+        "works",
+        [normalize_work(raw_work("W100", 2020, ["Jane Doe"], ["W1", "W2", "W3"]), "t")],
+    )
+    run(dataset)
+    assert stored(dataset)["arg-smith"]["unresolved_reason"] == "references_not_fetched"
 
 
 def test_a_rerun_writes_no_row(dataset):

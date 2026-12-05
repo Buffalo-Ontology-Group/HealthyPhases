@@ -126,6 +126,32 @@ class DatasetArguersStore:
                 }
         return found
 
+    def missing_work_ids(self, work_ids: list[str]) -> set[str]:
+        if not work_ids or not self._has("openalex", "missing_works"):
+            return set()
+        found: set[str] = set()
+        for batch in batches(work_ids):
+            found.update(
+                row["work_id"]
+                for row in self._pinned.query(
+                    "SELECT work_id FROM openalex.missing_works "  # nosec B608
+                    f"WHERE work_id IN {in_list(list(batch))}"
+                )
+            )
+        return found
+
+    def _has(self, schema: str, table: str) -> bool:
+        """Whether a table exists: ``missing_works`` is newer than the other
+        OpenAlex tables, so a deployment can have those without it."""
+        return bool(
+            self._pinned.query(
+                "SELECT 1 FROM information_schema.tables "  # nosec B608
+                "WHERE table_catalog = current_database() "
+                f"AND table_schema = {literal(schema)} "
+                f"AND table_name = {literal(table)}"
+            )
+        )
+
     def digests(self, model_id: str) -> dict[str, str]:
         return {
             row["claim_id"]: row["digest"]
