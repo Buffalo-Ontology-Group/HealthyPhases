@@ -89,6 +89,7 @@ def judge(
     count_tokens: TokenCounter | None = None,
     configuration: PhasesV2Configuration | None = None,
     prompt: PairPrompt | None = None,
+    stop_over_cap: bool = False,
 ) -> Report:
     """Judge the pairs of one pair prompt (by default ``pair_judgement``,
     the pairs of two effects); :func:`judge_all` judges the pairs of every
@@ -112,6 +113,7 @@ def judge(
         limit=limit,
         dry_run=dry_run,
         estimate_only=estimate_only,
+        stop_over_cap=stop_over_cap,
         workers=workers,
         log=log,
     )
@@ -139,7 +141,11 @@ def judge_all(
 
     First the estimate of every prompt, with no call; above the cap, the run
     stops before any call. Then each prompt runs with the part of the cap the
-    prompts before it left. ``options`` go to :func:`judge` (``rule_id``,
+    prompts before it left. A prompt can spend more than its estimate
+    (answers asked again, more tokens): when the estimate of a later prompt
+    is then above what is left, that prompt stops before any call, with
+    ``stopped = "estimate above the cap"`` in its report, and every report is
+    still returned. ``options`` go to :func:`judge` (``rule_id``,
     ``limit``, ``workers``): ``limit`` holds for each prompt.
     """
     if pairs is not None and pairs not in PAIR_CLASSES:
@@ -182,6 +188,7 @@ def judge_all(
             dry_run=dry_run,
             max_usd=max(max_usd - spent, 0.0),
             model=model,
+            stop_over_cap=True,
             **shared,
         )
         spent += report.usd

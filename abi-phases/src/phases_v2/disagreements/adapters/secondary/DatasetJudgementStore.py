@@ -41,6 +41,9 @@ CLAIM_COLUMNS = {
     "target": "{s}.target_text",
     "quote": "{s}.quote",
 }
+#: What a claim column of #1265 reads as in a ``claims`` table without it (a
+#: snapshot from before the column was added): an effect, with no statement.
+ADDED_CLAIM_COLUMNS = {"kind": f"'{KIND_EFFECT}'", "statement": "NULL"}
 
 
 def _scope(paper_ids: list[str] | None) -> str:

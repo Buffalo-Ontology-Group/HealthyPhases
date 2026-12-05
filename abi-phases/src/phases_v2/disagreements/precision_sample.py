@@ -15,9 +15,13 @@ the API container:
 
 and locally ``uv run python -m phases_v2.disagreements.precision_sample``
 with the same options. ``--catalog`` defaults to ``$DUCKLAKE_CATALOG``.
-``--prompt`` defaults to the current pair prompt and ``--rule`` to the current
-candidate rule. Without ``--snapshot`` it reads the current snapshot and names
-it: the same snapshot and seed give the same sheet.
+``--prompt`` defaults to the effect pair prompt (``pair_judgement``, the
+pairs of two effects); give ``pair_judgement_mixed_<id>`` for the pairs with
+a conditional or a statement: one sheet per prompt. ``--rule`` defaults to
+the current candidate rule, the rule of every source; the sheet of #1261 used
+the relation-only rule ``claim_pairs_1_2c2eea10fbfa``. Without ``--snapshot``
+it reads the current snapshot and names it: the same snapshot, rule, prompt
+and seed give the same sheet, also at a snapshot from before #1265.
 
 It writes two files in ``--out-dir`` and refuses to replace them (a sheet may
 hold labels already):
@@ -41,6 +45,7 @@ from pathlib import Path
 from typing import Any
 
 from phases_v2.disagreements.adapters.secondary.DatasetJudgementStore import (
+    ADDED_CLAIM_COLUMNS,
     CLAIM_COLUMNS,
 )
 from phases_v2.disagreements.domain import CandidateRule
@@ -61,6 +66,23 @@ from phases_v2.sql import literal
 DEFAULT_SEED = 1
 
 
+def claim_columns(rows: RowStore) -> dict[str, str]:
+    """:data:`CLAIM_COLUMNS` as the ``claims`` table of ``rows`` can give
+    them: a column it does not have yet (a snapshot from before it was
+    added) reads as its :data:`ADDED_CLAIM_COLUMNS` value. So a sheet of an
+    old snapshot can be made again."""
+    present = {
+        row["column_name"]
+        for row in rows.query("SELECT column_name FROM (DESCRIBE claims)")
+    }
+    return {
+        name: ADDED_CLAIM_COLUMNS[name]
+        if name in ADDED_CLAIM_COLUMNS and name not in present
+        else column
+        for name, column in CLAIM_COLUMNS.items()
+    }
+
+
 def judged_pairs(
     rows: RowStore, model_id: str, prompt_id: str, rule_id: str
 ) -> list[dict[str, Any]]:
@@ -74,11 +96,12 @@ def judged_pairs(
     (same claims, same model), and ``pair_id`` and the score are the rule's.
     """
     titles = pubmed_by_hash(linked_schemas(rows))
+    columns = claim_columns(rows)
     sides, joins = [], []
     for side in ("a", "b"):
         sides += [
             f"{column.format(s=side)} AS {side}_{name}"
-            for name, column in CLAIM_COLUMNS.items()
+            for name, column in columns.items()
         ]
         sides.append(
             f"coalesce(nullif(trim(t{side}.title), ''), "
@@ -196,8 +219,16 @@ def parse(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--data-path", required=True)
     parser.add_argument("--snapshot", type=int, help="default: the current snapshot")
     parser.add_argument("--model", required=True, help="a declared model id")
-    parser.add_argument("--prompt", help="pair prompt id (default: the current one)")
-    parser.add_argument("--rule", help="candidate rule id (default: the current one)")
+    parser.add_argument(
+        "--prompt",
+        help="pair prompt id (default: the effect pair prompt; one sheet per "
+        "prompt, e.g. pair_judgement_mixed_<id> for the mixed pairs)",
+    )
+    parser.add_argument(
+        "--rule",
+        help="candidate rule id (default: the current rule, of every source; "
+        "the #1261 sheet used claim_pairs_1_2c2eea10fbfa)",
+    )
     parser.add_argument("--seed", type=int, default=DEFAULT_SEED)
     parser.add_argument("--size", type=int, default=DEFAULT_SIZE)
     parser.add_argument("--out-dir", type=Path, required=True)

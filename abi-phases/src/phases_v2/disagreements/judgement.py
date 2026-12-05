@@ -412,6 +412,7 @@ def judge_claim_pairs(
     limit: int | None = None,
     dry_run: bool = False,
     estimate_only: bool = False,
+    stop_over_cap: bool = False,
     workers: int = DEFAULT_WORKERS,
     retry: RetryPolicy = DEFAULT_RETRY,
     answer_attempts: int = ANSWER_ATTEMPTS,
@@ -431,6 +432,8 @@ def judge_claim_pairs(
     they give the real cost and the tool's share of the estimate.
     ``estimate_only`` stops after the estimate; ``dry_run`` writes nothing
     and makes no call. ``limit``: at most this many pairs, for a first try.
+    An estimate above ``max_usd`` raises :class:`CostCapExceeded`, or, with
+    ``stop_over_cap``, gives a report stopped before any call.
     The pairs are those of claims of ``model_id``: the judging model is the
     model of the claims.
     """
@@ -494,6 +497,16 @@ def judge_claim_pairs(
         return report
     _repair_links(store, report, model_id, prompt.prompt_id, log)
     if report.estimate.over_cap:
+        if stop_over_cap and not report.dry_run:
+            # A later prompt of ``judge_all``: the prompts before it wrote
+            # their judgements, so give a report, not an error.
+            report.stopped = "estimate above the cap"
+            log(
+                f"Pair judgement of {prompt.prompt_id} stopped: the estimate, "
+                f"USD {report.estimate.usd:.4f}, is above the cap left, USD "
+                f"{max_usd:.2f}. No pair of this prompt was judged."
+            )
+            return report
         if not report.dry_run:
             raise CostCapExceeded(
                 f"The estimate, USD {report.estimate.usd:.4f}, is above the cap "

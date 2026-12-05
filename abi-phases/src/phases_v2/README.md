@@ -933,8 +933,11 @@ sources (`interfaces.SOURCES`), each with a ledger target of its own,
   statements. So about 50,000 conditional halves do not push the relation
   ends out of a relation's `k` neighbours. A statement is paired only with
   statements, by its one end; its `target_similarity` is NULL and its score
-  is the similarity of the two ends. An effect and a conditional pair as two
-  effects do.
+  is the similarity of the two ends. Its `subject_threshold` is the
+  `statement_threshold` that found it and its `target_threshold` is NULL
+  (the pairs of the run of 2026-12-05 have `target_threshold` 0.75: the rule
+  was then written to every pair, and all three thresholds were 0.75). An
+  effect and a conditional pair as two effects do.
 - **Rule.** `CandidateRule.sources` (default: all three) and
   `statement_threshold` (default 0.75, provisional) are in the rule id. A rule
   of the relations alone keeps the id it had before (`claim_pairs_1_2c2eea10fbfa`)
@@ -977,7 +980,12 @@ The outstanding query and the count read the class of the prompt
 only. `judgement_factory.judge_all` (the script and the Dagster job) runs every
 current pair prompt under one cap: first the estimate of each, with no call
 (above the cap, it stops before any call); then each prompt with the part of
-the cap the prompts before it left. `--pairs effect|mixed` (job: `pairs`)
+the cap the prompts before it left. A prompt can spend more than its estimate
+(answers asked again, more tokens); when the estimate of a later prompt is
+then above what is left, that prompt makes no call and its report says
+`stopped: "estimate above the cap"` (job metadata `stopped`): the reports of
+every prompt still come back, and its pairs wait for the next run.
+`--pairs effect|mixed` (job: `pairs`)
 judges one class only; `--limit` holds for each prompt. The script prints one
 JSON report per prompt.
 
@@ -1121,8 +1129,9 @@ are offline: no engine, no write, no model call.
   `--snapshot`, it names the current snapshot first and then attaches at it,
   so a later write does not change what it reads. It reads the `claim_pairs`
   of one candidate rule that have a succeeded `pair_judgements` row of one
-  model and pair prompt (same claims, same model; by default the current
-  prompt and rule), with the rule's `pair_id` and score: a judgement is made
+  model and pair prompt (same claims, same model; by default the effect pair
+  prompt and the current rule, of every source; one sheet per prompt), with
+  the rule's `pair_id` and score: a judgement is made
   once per claims, model and prompt, whatever rule found the pair, and keeps
   the pair and score of the first rule. A pair is in the stratum of
   its score band (the bands of the candidate report) and its judged link
@@ -1135,7 +1144,8 @@ are offline: no engine, no write, no model call.
   leaves no sheet without its answers file.
 - **Two files.** `precision_sheet_s<snapshot>_seed<seed>.csv`, for the team:
   row, `pair_id`, both papers (PubMed title or file name), both claims
-  ("subject direction target") with their participant and quote, the score,
+  ("subject direction target"; a conditional as its sentence, a statement as
+  its conclusion) with their participant and quote, the score,
   and empty label columns: `ends_same` (yes / no), `link` (supports /
   contradicts / undermines / none), `a_only_reported` and `b_only_reported`
   (yes / no: the quote shows a claim that the paper only reports), `notes`.
@@ -1170,7 +1180,8 @@ cd /app   # in the API container, with PGPASSWORD set
 .venv/bin/python -m phases_v2.disagreements.precision_sample \
     --catalog postgres:postgresql://abi@postgres:5432/ducklake \
     --data-path storage/datasets/ --model openai/gpt-4.1-mini \
-    --out-dir /tmp/precision [--snapshot N] [--seed 1] [--size 150]
+    --out-dir /tmp/precision [--snapshot N] [--seed 1] [--size 150] \
+    [--prompt PROMPT_ID] [--rule RULE_ID]
 cd abi-phases   # locally, with the labelled sheet
 uv run python -m phases_v2.disagreements.precision_report \
     --sheet precision_sheet_s<snapshot>_seed<seed>.csv \
@@ -1182,7 +1193,17 @@ The sheet of 2026-12-05 is `precision_sheet_s198540_seed1.csv` (snapshot
 198540, seed 1, `openai/gpt-4.1-mini`, prompt `pair_judgement_4643b4e1c2ef`,
 rule `claim_pairs_1_2c2eea10fbfa`): 150 of the 3,036 succeeded judgements, in
 22 strata (the band 0.95-1.00 has no `contradicts` and no `undermines`). It
-and its answers file are attached to #1261, not committed. The candidates
+and its answers file are attached to #1261, not committed. To make it again,
+give `--snapshot 198540 --seed 1 --rule claim_pairs_1_2c2eea10fbfa`: the
+defaults changed with #1265, and a snapshot from before it has no `kind` and
+`statement` in `claims` (they read as an effect with no statement).
+
+The pairs of the mixed pair prompt (#1265) need their own sheet:
+`--prompt pair_judgement_mixed_957d16d5f63c`. Sample them apart from the
+effect pairs: 86 % of the mixed answers on the Solitude collection are
+`supports`, and the review of #1265 found wrong links in a sample (two claims
+that agree judged `contradicts`; a `contradicts` that is at most
+`undermines`). The candidates
 start at 0.75, so the report cannot measure a lower threshold: that needs a
 new candidate rule and new judgements. The follow-up task "Set the
 disagreement threshold from the team's labels" sets the threshold from the
@@ -1363,8 +1384,11 @@ Choices:
   its claim's `arguers` row says `this_paper` (a pass-1 argument with no row yet
   keeps its own `arguer`) and no link that shows marks it cited (the rule of the
   Disagreements tab). A cited claim, a conditional statement (its arguer is
-  `unattributed`), and a relation claim with no `arguers` row, is no part. The paper's complex argument has no conclusion of its own: ARGO
-  asks one of each argument, and leaves it unstated here.
+  `unattributed`), and a relation claim with no `arguers` row, is no part.
+  The arguer votes of a link (`arguer_a`, `arguer_b`) never mark a
+  conditional cited, as in the Disagreements tab: it has no quote. The
+  paper's complex argument has no conclusion of its own: ARGO asks one of
+  each argument, and leaves it unstated here.
 - *Which links.* Those the Disagreements tab shows: the current pair prompts, one
   per class of pairs (`prompts.pair.current_pair_prompts()`), a match score of
   `disagreements.domain.LINK_MIN_MATCH_SCORE` or more, a succeeded judgement that

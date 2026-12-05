@@ -526,8 +526,16 @@ def _pair(
             else min(subject_similarity, target_similarity)
         ),
         "k": rule.k,
-        "subject_threshold": rule.subject_threshold,
-        "target_threshold": rule.target_threshold,
+        # Two statements were found with the statement threshold, on their
+        # one end: it is their subject threshold, and they have no target.
+        "subject_threshold": (
+            rule.subject_threshold
+            if target_similarity is not None
+            else rule.statement_threshold
+        ),
+        "target_threshold": (
+            rule.target_threshold if target_similarity is not None else None
+        ),
         "normalizer_id": rule.normalizer_id,
         "embedding_model": rule.embedding_model,
         "found_at": found_at,

@@ -148,6 +148,26 @@ def test_the_sample_refuses_an_unknown_link_and_a_judgement_twice():
         draw_sample([judged("x", 1.0, "none"), judged("x", 1.0, "none")], seed=1)
 
 
+def test_the_sheet_gives_a_conditional_as_its_sentence_and_a_statement_as_itself():
+    pair = judged("x", 0.97, "supports") | {
+        "a_kind": "conditional",
+        "a_statement": "If adults spend time alone, then adults feel lonely.",
+        "a_subject": "adults spend time alone",
+        "a_direction": "if-then",
+        "a_target": "adults feel lonely",
+        "b_kind": "statement",
+        "b_statement": "Solitude eases loneliness.",
+        "b_subject": "Solitude eases loneliness.",
+        "b_direction": None,
+        "b_target": None,
+    }
+
+    [row] = sheet_rows(draw_sample([pair], seed=1))
+
+    assert row["claim_a"] == "If adults spend time alone, then adults feel lonely."
+    assert row["claim_b"] == "Solitude eases loneliness."
+
+
 def test_the_sheet_has_the_claims_and_empty_labels_but_none_of_the_answers(tmp_path):
     sample = draw_sample([judged("x", 0.97, "contradicts")], seed=1)
     rows = sheet_rows(sample)
