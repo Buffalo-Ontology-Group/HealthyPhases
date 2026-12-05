@@ -55,6 +55,26 @@ class QdrantEndIndex:
             vectors,
         )
 
+    def missing(self, end_ids: list[str]) -> set[str]:
+        by_point = {point_id(self._collection, key): key for key in end_ids}
+        if not by_point:
+            return set()
+        if not self._client.collection_exists(self._collection):
+            return set(end_ids)
+        present: set[str] = set()
+        points = list(by_point)
+        for start in range(0, len(points), self._read_page):
+            present.update(
+                by_point[str(point.id)]
+                for point in self._client.retrieve(
+                    self._collection,
+                    ids=points[start : start + self._read_page],
+                    with_vectors=False,
+                    with_payload=False,
+                )
+            )
+        return set(end_ids) - present
+
     def vectors(self, end_ids: list[str]) -> np.ndarray:
         """Unit vectors of ``end_ids``, one row each, in order."""
         by_point = {point_id(self._collection, key): key for key in end_ids}
@@ -75,7 +95,9 @@ class QdrantEndIndex:
         if missing:
             raise KeyError(
                 f"{len(missing)} ends have no vector in {self._collection}, "
-                f"for example {missing[0]}"
+                f"for example {missing[0]}. Run the stage again: it embeds the "
+                "ends that the ledger lists but the collection lacks, after its "
+                "estimate."
             )
         if not end_ids:
             return np.zeros((0, 0), dtype=np.float32)

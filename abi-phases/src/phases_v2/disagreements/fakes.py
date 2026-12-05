@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 from typing import Any
 
-from phases_v2.disagreements.interfaces import VECTOR_CLAIM_ENDS
+from phases_v2.disagreements.interfaces import ENDS_MODEL, VECTOR_CLAIM_ENDS
 
 
 class FakeClaimStore:
@@ -89,8 +89,12 @@ class TableEmbedder:
     such text. Counts what it embedded."""
 
     def __init__(
-        self, table: dict[str, list[float]] | None = None, dimension: int = 16
+        self,
+        table: dict[str, list[float]] | None = None,
+        dimension: int = 16,
+        model: str = ENDS_MODEL,
     ):
+        self.model = model
         self.table = {text: list(v) for text, v in (table or {}).items()}
         self._dimension = dimension
         self._spare = dimension - 1
@@ -132,6 +136,9 @@ class FakeEndIndex:
         self.stores += 1
         for (key, _text), vector in zip(ends, vectors):
             self.vectors[key] = list(vector)
+
+    def missing(self, end_ids):
+        return {key for key in end_ids if key not in self.vectors}
 
     def nearest(self, end_ids, k, threshold):
         missing = [key for key in end_ids if key not in self.vectors]

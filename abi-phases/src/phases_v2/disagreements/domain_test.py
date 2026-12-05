@@ -17,14 +17,19 @@ from phases_v2.disagreements.domain import (
     score_band,
 )
 from phases_v2.disagreements.fakes import FakeClaimStore, FakeEndIndex, TableEmbedder
-from phases_v2.disagreements.interfaces import SOURCE_RELATION, CostCapExceeded
+from phases_v2.disagreements.interfaces import (
+    ENDS_MODEL,
+    SOURCE_RELATION,
+    CostCapExceeded,
+    EmbeddingModelMismatch,
+)
 from phases_v2.disagreements.normalizer import NORMALIZER_ID
 from phases_v2.identity import claim_id, end_id, pair_id
 from phases_v2.models.catalog import DECLARED_MODELS, UnknownModelError
 
 MODEL = DECLARED_MODELS[0].model_id
 OTHER_MODEL = DECLARED_MODELS[1].model_id
-RULE = CandidateRule(embedding_model="test-embedding")
+RULE = CandidateRule()
 
 
 def relation(rid, paper, subject, target, direction="increases", model=MODEL):
@@ -156,7 +161,12 @@ def test_above_the_cap_the_run_stops_before_any_embedding_call():
 def test_a_dry_run_writes_nothing_and_makes_no_call():
     store, embedder = FakeClaimStore(KNOWN_CASE), TableEmbedder()
     report = run(store, embedder=embedder, dry_run=True)
-    assert report.dry_run and report.claims_written == 7
+    assert report.dry_run and report.claims_new == 7 and report.ends_new == 2
+    assert (report.claims_written, report.ends_written, report.pairs_written) == (
+        0,
+        0,
+        0,
+    )
     assert report.estimate.to_embed == 2
     assert "not embedded" in report.stopped
     assert embedder.calls == 0 and store.writes == []
@@ -164,7 +174,7 @@ def test_a_dry_run_writes_nothing_and_makes_no_call():
 
 def test_an_end_is_counted_once_across_batches_in_a_dry_run_too(monkeypatch):
     monkeypatch.setattr("phases_v2.disagreements.domain.CLAIMS_BATCH", 2)
-    assert run(FakeClaimStore(KNOWN_CASE), dry_run=True).ends_written == 2
+    assert run(FakeClaimStore(KNOWN_CASE), dry_run=True).ends_new == 2
     assert run(FakeClaimStore(KNOWN_CASE)).ends_written == 2
 
 
@@ -300,18 +310,18 @@ def test_k_and_the_threshold_limit_the_neighbours():
         tuple(sorted((c[a], c[b])))
         for a, b in (("r1", "r2"), ("r1", "r3"), ("r2", "r3"))
     }
-    assert pairs(CandidateRule("m", k=10, subject_threshold=0.75)) == everything
+    assert pairs(CandidateRule(k=10, subject_threshold=0.75)) == everything
     # 0.85 drops "time alone" ~ "being alone" (cosine 0.795) only.
-    assert pairs(CandidateRule("m", k=10, subject_threshold=0.85)) == {
+    assert pairs(CandidateRule(k=10, subject_threshold=0.85)) == {
         tuple(sorted((c["r1"], c["r2"]))),
         tuple(sorted((c["r1"], c["r3"]))),
     }
     # k = 1: each subject keeps its nearest only; time alone's is solitude.
-    assert pairs(CandidateRule("m", k=1, subject_threshold=0.5)) == {
+    assert pairs(CandidateRule(k=1, subject_threshold=0.5)) == {
         tuple(sorted((c["r1"], c["r2"]))),
         tuple(sorted((c["r1"], c["r3"]))),
     }
-    assert pairs(CandidateRule("m", k=10, subject_threshold=0.99)) == set()
+    assert pairs(CandidateRule(k=10, subject_threshold=0.99)) == set()
 
 
 def FakeClaimStore_run(relations, table, rule):
@@ -324,20 +334,59 @@ def test_a_scope_keeps_pairs_whose_two_claims_are_in_it():
     store = FakeClaimStore(KNOWN_CASE)
     report = run(store, paper_ids=["5155662e56", "5b7e18b70a"])
     assert report.claims_in_scope == 2 and report.candidates == 1
-    assert len(store.claims_by_id) == 2
+    # Claims and ends cover the whole model; the scope only filters pairs.
+    assert report.claims == len(store.claims_by_id) == 7
+    [pair] = store.pairs.values()
+    assert {pair["paper_a_id"], pair["paper_b_id"]} == {"5155662e56", "5b7e18b70a"}
+
+
+def test_a_scoped_run_finds_the_unscoped_pairs_of_its_claims():
+    # Subject "b" is the nearest of "a" and of "c" (cosine 0.955); "a" and
+    # "c" are near too (0.825) but are not in each other's top 1. Among the
+    # ends in scope only, "a" and "c" would be each other's nearest, and a
+    # scoped run would pair claims that the same rule never pairs.
+    table = vectors(a=0.3, b=0.0, c=-0.3, loneliness=math.pi / 2)
+    relations = [
+        relation("ra", "p1", "a", "loneliness"),
+        relation("rb", "p2", "b", "loneliness"),
+        relation("rc", "p3", "c", "loneliness"),
+    ]
+    rule = CandidateRule(k=1, subject_threshold=0.5)
+    unscoped = FakeClaimStore_run(relations, table, rule)
+    scoped = FakeClaimStore(relations)
+    run(scoped, embedder=TableEmbedder(table), rule=rule, paper_ids=["p1", "p3"])
+    in_scope = {claim_id(SOURCE_RELATION, r) for r in ("ra", "rc")}
+    expected = {
+        key
+        for key, p in unscoped.pairs.items()
+        if {p["claim_a_id"], p["claim_b_id"]} <= in_scope
+    }
+    assert set(scoped.pairs) == expected == set()
+    assert len(unscoped.pairs) == 2
 
 
 def test_the_rule_id_changes_with_every_part_of_the_rule():
     ids = {
-        CandidateRule("m").rule_id,
-        CandidateRule("m2").rule_id,
-        CandidateRule("m", k=5).rule_id,
-        CandidateRule("m", subject_threshold=0.7).rule_id,
-        CandidateRule("m", target_threshold=0.7).rule_id,
-        CandidateRule("m", normalizer_id="other").rule_id,
+        CandidateRule().rule_id,
+        CandidateRule(k=5).rule_id,
+        CandidateRule(subject_threshold=0.7).rule_id,
+        CandidateRule(target_threshold=0.7).rule_id,
     }
-    assert len(ids) == 6
-    assert CandidateRule("m").rule_id == CandidateRule("m").rule_id
+    assert len(ids) == 4
+    assert CandidateRule().rule_id == CandidateRule().rule_id
+
+
+def test_the_default_rule_is_the_one_of_the_production_pairs():
+    # The 3,141 production pairs of 2026-12-04 were written under this id.
+    assert CandidateRule().rule_id == "claim_pairs_1_2c2eea10fbfa"
+    assert CandidateRule().embedding_model == ENDS_MODEL
+    assert CandidateRule().normalizer_id == NORMALIZER_ID
+
+
+@pytest.mark.parametrize("fixed", ["normalizer_id", "embedding_model"])
+def test_the_normalizer_and_the_embedding_model_cannot_be_chosen(fixed):
+    with pytest.raises(TypeError):
+        CandidateRule(**{fixed: "other"})
 
 
 @pytest.mark.parametrize(
@@ -345,7 +394,7 @@ def test_the_rule_id_changes_with_every_part_of_the_rule():
 )
 def test_a_rule_out_of_range_is_refused(options):
     with pytest.raises(ValueError):
-        CandidateRule("m", **options)
+        CandidateRule(**options)
 
 
 @pytest.mark.parametrize(
@@ -372,6 +421,7 @@ def test_a_second_run_makes_no_embedding_call_and_writes_no_rows():
     writes, calls = list(store.writes), embedder.calls
     second = run(store, index, embedder)
     assert embedder.calls == calls and store.writes == writes
+    assert (second.claims_new, second.ends_new, second.pairs_new) == (0, 0, 0)
     assert (
         second.claims_written,
         second.ends_written,
@@ -462,3 +512,64 @@ def test_a_neighbour_search_failure_writes_no_pairs():
     with pytest.raises(ConnectionError):
         run(store, Down())
     assert store.pairs == {} and len(store.embedded_ends()) == 2
+
+
+# -- empty ends, lost vectors, the embedder's model, modes ----------------------
+
+
+@pytest.mark.parametrize(
+    ("subject", "target"),
+    [
+        ("   ", "loneliness"),
+        (".", "loneliness"),
+        (None, "loneliness"),
+        ("solitude", " . "),
+    ],
+)
+def test_a_relation_with_an_empty_end_is_invalid(subject, target):
+    store = FakeClaimStore([relation("empty", "p1", subject, target), *KNOWN_CASE])
+    embedder = TableEmbedder()
+    report = run(store, embedder=embedder)
+    assert report.invalid == 1 and "empty once normalized" in report.errors["empty"]
+    assert claim_id(SOURCE_RELATION, "empty") not in store.claims_by_id
+    assert "" not in embedder.embedded and "" not in {
+        e["text"] for e in store.ends.values()
+    }
+    assert report.candidates == 18
+
+
+def test_ends_the_ledger_lists_but_the_collection_lacks_are_embedded_again():
+    store, index, embedder = FakeClaimStore(KNOWN_CASE), FakeEndIndex(), TableEmbedder()
+    run(store, index, embedder)
+    index.vectors.clear()  # the collection was emptied or restored
+    messages = []
+    report = run(store, index, embedder, log=messages.append)
+    assert report.ends_without_vector == 2 and report.estimate.to_embed == 2
+    assert report.embedded == 2 and report.candidates == 18
+    assert "2 listed in the ledger but without a vector" in messages[0]
+    assert sorted(embedder.embedded[2:]) == ["loneliness", "spending time alone"]
+
+
+def test_ends_without_a_vector_stay_under_the_cap():
+    store, index = FakeClaimStore(KNOWN_CASE), FakeEndIndex()
+    run(store, index)
+    index.vectors.clear()
+    embedder = TableEmbedder()
+    with pytest.raises(CostCapExceeded):
+        run(store, index, embedder, max_usd=1e-9)
+    assert embedder.calls == 0
+
+
+def test_an_embedder_of_another_model_is_refused_before_any_work():
+    store, embedder = FakeClaimStore(KNOWN_CASE), TableEmbedder(model="other-model")
+    with pytest.raises(EmbeddingModelMismatch, match="text-embedding-3-large"):
+        run(store, embedder=embedder)
+    assert embedder.calls == 0 and store.writes == []
+
+
+@pytest.mark.parametrize("mode", [{"dry_run": True}, {"estimate_only": True}])
+def test_ends_only_cannot_be_a_dry_run_or_an_estimate(mode):
+    store = FakeClaimStore(KNOWN_CASE)
+    with pytest.raises(ValueError, match="ends_only"):
+        run(store, ends_only=True, **mode)
+    assert store.writes == []

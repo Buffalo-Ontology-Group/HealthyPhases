@@ -33,9 +33,11 @@ from datetime import UTC, datetime
 from typing import Any
 
 from phases_v2.disagreements.interfaces import (
+    ENDS_MODEL,
     SOURCE_RELATION,
     ClaimStore,
     CostCapExceeded,
+    EmbeddingModelMismatch,
     EndIndex,
     TokenCounter,
 )
@@ -60,13 +62,19 @@ SCORE_BANDS = (1.0, 0.95, 0.9, 0.85, 0.8, 0.75, 0.7)
 
 @dataclass(frozen=True)
 class CandidateRule:
-    """What makes two claims a candidate. Every field is in the rule id."""
+    """What makes two claims a candidate. Every field is in the rule id.
 
-    embedding_model: str
+    The embedding model and the normalizer are fixed: the claims are made
+    with this module's normalizer, and the ends collection holds vectors of
+    one model (:data:`ENDS_MODEL`). They are fields so that the rule id names
+    them. The scope is not part of the rule: it only filters the pairs.
+    """
+
+    embedding_model: str = field(default=ENDS_MODEL, init=False)
     k: int = DEFAULT_K
     subject_threshold: float = DEFAULT_THRESHOLD
     target_threshold: float = DEFAULT_THRESHOLD
-    normalizer_id: str = NORMALIZER_ID
+    normalizer_id: str = field(default=NORMALIZER_ID, init=False)
 
     def __post_init__(self) -> None:
         if not 1 <= self.k <= 100:
@@ -96,19 +104,28 @@ class Estimate:
 
 @dataclass
 class Report:
+    """What a run did. ``*_new`` counts what is new; ``*_written`` what was
+    written, which is 0 in a dry run."""
+
     model_id: str
     rule_id: str
     dry_run: bool = False
     relations_examined: int = 0
+    claims_new: int = 0
     claims_written: int = 0
     invalid: int = 0
     errors: dict[str, str] = field(default_factory=dict)
+    ends_new: int = 0
     ends_written: int = 0
+    #: Ends the ledger lists but the collection lacks: embedded again.
+    ends_without_vector: int = 0
     estimate: Estimate = field(default_factory=Estimate)
     embedded: int = 0
     stopped: str = ""
+    claims: int = 0
     claims_in_scope: int = 0
     candidates: int = 0
+    pairs_new: int = 0
     pairs_written: int = 0
     claims_with_candidates: int = 0
     candidates_per_claim: float = 0.0
@@ -217,8 +234,10 @@ def project_claims(
         if not dry_run:
             store.write_ends(end_rows)
             store.write_claims(rows, target, keys)
-        report.ends_written += len(end_rows)
-        report.claims_written += len(rows)
+            report.ends_written += len(end_rows)
+            report.claims_written += len(rows)
+        report.ends_new += len(end_rows)
+        report.claims_new += len(rows)
         new_claims.extend(rows)
         texts.update(ends)
         cursor = batch[-1]["relation_id"]
@@ -387,36 +406,59 @@ def find_claim_pairs(
     embedding, before any pair, so that dry runs can compare rules first;
     ``dry_run`` writes nothing and makes no call, and finds candidates only
     when every end is embedded already. ``paper_ids``: both claims of a pair
-    must be in it.
+    must be in it. The scope only filters the pairs: claims and ends are made
+    for every relation of the model, and the nearest ends are found among all
+    of them.
     """
+    if ends_only and (dry_run or estimate_only):
+        raise ValueError("ends_only writes: it cannot be a dry run or an estimate")
+    embedder_model = getattr(embedder, "model", rule.embedding_model)
+    if embedder_model != rule.embedding_model:
+        raise EmbeddingModelMismatch(
+            f"The ends collection holds {rule.embedding_model} vectors; this "
+            f"embedder uses {embedder_model}. Use {rule.embedding_model}, or "
+            "give the other model a collection and a ledger target of its own."
+        )
     model = resolve(model_id).model_id
     report = Report(
         model_id=model, rule_id=rule.rule_id, dry_run=dry_run or estimate_only
     )
-    new_claims, new_texts = project_claims(
-        store, model, report, paper_ids=paper_ids, dry_run=report.dry_run
-    )
-    claims = {c["claim_id"]: c for c in store.claims(model, paper_ids)}
+    # Claims, ends and nearest ends always cover the whole model: the k
+    # nearest ends of an end are the same whatever the scope, so a scoped
+    # run finds the pairs an unscoped run finds, restricted to the scope.
+    new_claims, new_texts = project_claims(store, model, report, dry_run=report.dry_run)
+    claims = {c["claim_id"]: c for c in store.claims(model, None)}
     claims.update({c["claim_id"]: c for c in new_claims})
-    report.claims_in_scope = len(claims)
+    report.claims = len(claims)
+    scope = None if paper_ids is None else set(paper_ids)
+    in_scope = [c for c in claims.values() if scope is None or c["paper_id"] in scope]
+    report.claims_in_scope = len(in_scope)
 
     used = sorted(
         {c["subject_end_id"] for c in claims.values()}
         | {c["target_end_id"] for c in claims.values()}
     )
     embedded = store.embedded_ends()
-    missing = [key for key in used if key not in embedded]
+    listed = [key for key in used if key in embedded]
+    gone = index.missing(listed) if listed else set()
+    report.ends_without_vector = len(gone)
+    missing = [key for key in used if key not in embedded or key in gone]
     texts = store.end_texts([key for key in missing if key not in new_texts])
     texts.update(new_texts)
     lost = [key for key in missing if key not in texts]
     if lost:
-        raise ValueError(f"{len(lost)} ends of claims have no text in claim_ends")
+        raise ValueError(
+            f"{len(lost)} ends of claims have no text in claim_ends. Delete the "
+            f"ledger rows of target {claims_target()!r} in projections, then run "
+            "again: the claims and their ends are made again."
+        )
     report.estimate = estimate_embedding(
         [texts[key] for key in missing], count_tokens, usd_per_million, max_usd
     )
     report.estimate.ends = len(used)
     log(
-        f"Embedding estimate: {report.estimate.to_embed} of {len(used)} ends, "
+        f"Embedding estimate: {report.estimate.to_embed} of {len(used)} ends "
+        f"({len(gone)} listed in the ledger but without a vector), "
         f"{report.estimate.tokens} tokens, USD {report.estimate.usd:.4f} "
         f"(cap USD {max_usd:.2f})"
     )
@@ -427,8 +469,9 @@ def find_claim_pairs(
         if not report.dry_run:
             raise CostCapExceeded(
                 f"The estimate, USD {report.estimate.usd:.4f}, is above the cap "
-                f"USD {max_usd:.2f}: no end was embedded. Raise the cap or "
-                "narrow the scope."
+                f"USD {max_usd:.2f}: no end was embedded. Raise the cap; the "
+                "ends of every claim of the model are embedded, whatever the "
+                "scope."
             )
         report.stopped = "estimate above the cap"
     if report.dry_run:
@@ -445,20 +488,23 @@ def find_claim_pairs(
             report.stopped = "ends only"
             return report
 
-    in_scope = list(claims.values())
-    subjects = sorted({c["subject_end_id"] for c in in_scope})
-    targets = sorted({c["target_end_id"] for c in in_scope})
+    everything = list(claims.values())
+    subjects = sorted({c["subject_end_id"] for c in everything})
+    targets = sorted({c["target_end_id"] for c in everything})
     near_subjects = (
         index.nearest(subjects, rule.k, rule.subject_threshold) if subjects else {}
     )
     near_targets = (
         index.nearest(targets, rule.k, rule.target_threshold) if targets else {}
     )
+    # Neighbours among all ends, claims in scope: the pairs of an unscoped
+    # run whose two claims are in scope.
     pairs = find_candidates(in_scope, near_subjects, near_targets, rule)
     _summarize(report, in_scope, pairs)
     known = store.known_pairs(rule.rule_id)
     new_pairs = [pair for pair in pairs if pair["pair_id"] not in known]
+    report.pairs_new = len(new_pairs)
     if not report.dry_run:
         store.write_pairs(new_pairs)
-    report.pairs_written = len(new_pairs)
+        report.pairs_written = len(new_pairs)
     return report

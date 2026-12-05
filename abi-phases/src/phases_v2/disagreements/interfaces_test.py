@@ -36,3 +36,9 @@ def test_every_port_method_is_implemented(protocol, implementations):
 def test_the_collection_and_ledger_names_are_the_modules():
     assert interfaces.ENDS_COLLECTION.startswith("phases_v2_")
     assert interfaces.VECTOR_CLAIM_ENDS.startswith("vector_")
+
+
+def test_the_ends_collection_model_is_the_shared_embedders():
+    from phases_v2.projection.adapters.secondary.OpenAIEmbedder import MODEL
+
+    assert interfaces.ENDS_MODEL == MODEL

@@ -67,8 +67,12 @@ def main(argv: list[str]) -> None:
         configuration=module.configuration,
         model_id=args.model,
         k=args.k,
-        subject_threshold=args.subject_threshold or args.threshold,
-        target_threshold=args.target_threshold or args.threshold,
+        subject_threshold=(
+            args.threshold if args.subject_threshold is None else args.subject_threshold
+        ),
+        target_threshold=(
+            args.threshold if args.target_threshold is None else args.target_threshold
+        ),
         max_usd=args.max_usd,
         paper_ids=args.paper_ids,
         collection_id=args.collection_id,
