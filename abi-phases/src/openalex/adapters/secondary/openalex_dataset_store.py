@@ -84,8 +84,10 @@ class OpenalexDatasetStore:
         )
 
     def cited_work_ids(self, pmids=None):
-        """``(citing work id, referenced work id)`` of the enriched papers
-        (of these PMIDs; ``None`` is every one)."""
+        """``(citing work id, referenced work id)`` of the papers matched to
+        a work (of these PMIDs; ``None`` is every one). A ``failed`` refresh
+        keeps the work it matched before, so it counts too: the same filter as
+        the readers of ``paper_enrichments`` (``phases_v2`` arguers)."""
         scope = ""
         if pmids is not None:
             if not pmids:
@@ -97,7 +99,8 @@ class OpenalexDatasetStore:
                 "SELECT w.work_id, unnest(CAST(w.referenced_work_ids AS VARCHAR[])) "
                 "AS referenced FROM paper_enrichments e "
                 "JOIN works w ON w.work_id = e.work_id "
-                f"WHERE e.status = 'enriched' AND e.contract_version = 1{scope}",
+                "WHERE e.status IN ('enriched', 'failed') AND e.work_id <> '' "
+                f"AND e.contract_version = 1{scope}",
                 namespace=NAMESPACE,
             ).rows
         ]
