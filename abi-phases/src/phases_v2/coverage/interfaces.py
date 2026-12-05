@@ -33,7 +33,8 @@ GRAPH = "graph"
 VECTOR_CHUNKS = "vector_chunks"
 VECTOR_ITEMS = "vector_items"
 RELATIONS = "probabilistic_relations_v1"
-TARGETS = (GRAPH, VECTOR_CHUNKS, VECTOR_ITEMS, RELATIONS)
+ARGUMENTS = "arguments_v1"
+TARGETS = (GRAPH, VECTOR_CHUNKS, VECTOR_ITEMS, RELATIONS, ARGUMENTS)
 
 
 @dataclass(frozen=True)

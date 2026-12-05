@@ -1,5 +1,6 @@
 // Rendering of one extracted finding: probability relations as small graphs,
-// other JSON as formatted JSON, plain text as text. Keyword matches are marked.
+// arguments as a claim with who argues it, other JSON as formatted JSON, plain
+// text as text. Keyword matches are marked.
 
 import { esc } from '../ui.js';
 
@@ -63,8 +64,44 @@ export function renderRelation(r, query, index, total, mode) {
   </figure>`;
 }
 
+// An item of the `arguments` output format: one claim and who argues it.
+const ARGUERS = { this_paper: 'This paper', cited: 'Cited', unattributed: 'Unattributed' };
+const STATUSES = { finding: 'Finding', hypothesis: 'Hypothesis' };
+const LINKS = { contradicts: 'Contradicts', undermines: 'Undermines' };
+const EFFECTS = { increases: 'increases', decreases: 'decreases', 'no-effect': 'has no effect on' };
+
+export function isArgument(payload) {
+  return Boolean(payload && typeof payload === 'object' && !Array.isArray(payload)
+    && Object.hasOwn(ARGUERS, payload.arguer) && typeof payload.conclusion === 'string' && payload.conclusion.trim());
+}
+
+const list = (value) => (Array.isArray(value) ? value.filter((x) => x && (typeof x === 'string' || typeof x === 'object')) : []);
+
+export function renderArgument(a, query = '', mode = '') {
+  const mark = (text) => highlight(String(text ?? ''), query, mode);
+  const arguer = a.arguer === 'cited' && a.citation ? `${ARGUERS.cited}: ${mark(a.citation)}` : ARGUERS[a.arguer];
+  const status = STATUSES[a.status] ? ` · ${STATUSES[a.status]}` : '';
+  const effect = a.subject && a.target && EFFECTS[a.direction]
+    ? `<p class="argument-effect"><strong>${mark(a.subject)}</strong> <span class="relation-edge ${esc(a.direction)}">${EFFECTS[a.direction]}</span> <strong>${mark(a.target)}</strong></p>` : '';
+  const quote = (text) => (text ? ` <q>${mark(text)}</q>` : '');
+  const premises = list(a.premises).filter((p) => typeof p === 'object');
+  const suppositions = list(a.suppositions).filter((s) => typeof s === 'string');
+  const opposes = list(a.opposes).filter((o) => typeof o === 'object');
+  const section = (label, items) => (items.length ? `<div class="argument-part"><span class="evidence-label">${label}</span><ul>${items.join('')}</ul></div>` : '');
+  return `<figure class="argument">
+    <figcaption>${arguer}${status}</figcaption>
+    <p class="argument-conclusion">${mark(a.conclusion)}</p>
+    ${effect}
+    ${a.quote ? `<blockquote class="evidence"><span class="evidence-label">Quote from the paper</span>${mark(a.quote)}</blockquote>` : ''}
+    ${section('Premises', premises.map((p) => `<li>${mark(p.statement)}${quote(p.quote)}</li>`))}
+    ${section('Suppositions', suppositions.map((s) => `<li>${mark(s)}</li>`))}
+    ${section('Argues against', opposes.map((o) => `<li><strong>${LINKS[o.link] || esc(o.link)}</strong>: ${mark(o.claim)}${quote(o.quote)}</li>`))}
+  </figure>`;
+}
+
 export function renderExtraction(text, query, mode) {
   const payload = parsePayload(text);
+  if (isArgument(payload)) return renderArgument(payload, query, mode);
   const relations = probabilisticRelations(payload);
   if (relations.length) return `<div class="relations">${relations.map((r, i) => renderRelation(r, query, i, relations.length, mode)).join('')}</div>`;
   if (payload !== undefined) return `<pre class="json-payload">${highlight(JSON.stringify(payload, null, 2), query, mode)}</pre>`;

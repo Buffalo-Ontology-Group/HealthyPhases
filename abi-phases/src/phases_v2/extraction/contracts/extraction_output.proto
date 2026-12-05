@@ -55,3 +55,48 @@ message Relation {
 message RelationsOutput {
   repeated Relation relations = 1 [(buf.validate.field).repeated.max_items = 8];
 }
+
+// The claims of a chunk with who argues them, their premises and what they
+// oppose, named as in ARGO, the Arguments Ontology (see the `arguments`
+// prompt). An empty `citation`, `subject`, `direction` or `target` means "not
+// stated". A `cited` claim must name its source. An effect with one of its
+// three parts empty is accepted, and the projection drops it: asking again for
+// it would cost a whole call.
+message Premise {
+  string statement = 1 [(buf.validate.field).string = {min_len: 1, max_len: 300}];
+  string quote = 2 [(buf.validate.field).string = {min_len: 1, max_len: 200}];
+}
+message Opposition {
+  string claim = 1 [(buf.validate.field).string = {min_len: 1, max_len: 300}];
+  string link = 2 [(buf.validate.field).string = {
+    in: ["contradicts", "undermines"]
+  }];
+  string quote = 3 [(buf.validate.field).string = {min_len: 1, max_len: 200}];
+}
+message Argument {
+  option (buf.validate.message).cel = {
+    id: "argument.citation"
+    message: "citation is required when arguer is cited"
+    expression: "this.arguer != 'cited' || this.citation != ''"
+  };
+  string arguer = 1 [(buf.validate.field).string = {
+    in: ["this_paper", "cited", "unattributed"]
+  }];
+  string citation = 2 [(buf.validate.field).string.max_len = 100];
+  string conclusion = 3 [(buf.validate.field).string = {min_len: 1, max_len: 300}];
+  string quote = 4 [(buf.validate.field).string = {min_len: 1, max_len: 200}];
+  string status = 5 [(buf.validate.field).string = {in: ["finding", "hypothesis"]}];
+  repeated Premise premises = 6 [(buf.validate.field).repeated.max_items = 4];
+  repeated string suppositions = 7 [(buf.validate.field).repeated = {
+    max_items: 4, items: {string: {min_len: 1, max_len: 300}}
+  }];
+  string subject = 8 [(buf.validate.field).string.max_len = 200];
+  string direction = 9 [(buf.validate.field).string = {
+    in: ["", "increases", "decreases", "no-effect"]
+  }];
+  string target = 10 [(buf.validate.field).string.max_len = 200];
+  repeated Opposition opposes = 11 [(buf.validate.field).repeated.max_items = 4];
+}
+message ArgumentsOutput {
+  repeated Argument arguments = 1 [(buf.validate.field).repeated.max_items = 8];
+}

@@ -21,6 +21,7 @@ from hashlib import sha256
 from typing import Any
 
 from phases_v2.coverage.interfaces import (
+    ARGUMENTS,
     FAILED_CALL,
     GRAPH,
     INVALID_ANSWER,
@@ -101,6 +102,10 @@ _SUCCEEDED_ITEMS = (
 _RELATION_ITEMS = (
     f"{_SUCCEEDED_ITEMS}JOIN prompts p ON p.prompt_id = ei.prompt_id "
     "AND p.output_key = 'relations' "
+)
+_ARGUMENT_ITEMS = (
+    f"{_SUCCEEDED_ITEMS}JOIN prompts p ON p.prompt_id = ei.prompt_id "
+    "AND p.output_key = 'arguments' "
 )
 
 
@@ -332,8 +337,8 @@ class DatasetCoverageReader:
         chosen = f"count(*) FILTER (WHERE {_chosen(selection)})"
         # Each target as its projector reads it: the graph takes succeeded
         # extractions, the vectors every chunk and the items of succeeded
-        # extractions, the relations those items whose prompt answers with
-        # relations. Every ledger key is the row id.
+        # extractions, the relations and arguments those items whose prompt
+        # answers with relations or arguments. Every ledger key is the row id.
         rows = self._rows.query(
             f"WITH selected(model_id, prompt_id) AS {_selected(selection)} "  # nosec B608
             f"SELECT {literal(GRAPH)} AS target, count(*) AS outstanding, "
@@ -349,7 +354,9 @@ class DatasetCoverageReader:
             f"UNION ALL SELECT {literal(VECTOR_ITEMS)}, count(*), {chosen} "
             f"{_SUCCEEDED_ITEMS}WHERE {_pending(VECTOR_ITEMS, 'ei.item_id')} "
             f"UNION ALL SELECT {literal(RELATIONS)}, count(*), {chosen} "
-            f"{_RELATION_ITEMS}WHERE {_pending(RELATIONS, 'ei.item_id')}"
+            f"{_RELATION_ITEMS}WHERE {_pending(RELATIONS, 'ei.item_id')} "
+            f"UNION ALL SELECT {literal(ARGUMENTS)}, count(*), {chosen} "
+            f"{_ARGUMENT_ITEMS}WHERE {_pending(ARGUMENTS, 'ei.item_id')}"
         )
         return [
             Backlog(r["target"], int(r["outstanding"]), int(r["selected"]))
