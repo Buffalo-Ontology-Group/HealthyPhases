@@ -10,7 +10,11 @@ from xml.etree import ElementTree
 
 import requests
 
-from pubmed.domain.pubmed_errors import AcquisitionError, FullTextUnavailable
+from pubmed.domain.pubmed_errors import (
+    AcquisitionError,
+    FullTextUnavailable,
+    MissingSummary,
+)
 
 EUTILS = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils"
 CLOUD = "https://pmc-oa-opendata.s3.amazonaws.com"
@@ -178,8 +182,8 @@ class NcbiSource:
         for pmid in ids:
             item = summaries.get(pmid)
             if not item or item.get("error"):
-                raise AcquisitionError(
-                    f"Missing PubMed summary for PMID {pmid}; retry the search"
+                raise MissingSummary(
+                    pmid, f"Missing PubMed summary for PMID {pmid}; retry the search"
                 )
             identifiers = {a["idtype"]: a["value"] for a in item.get("articleids", [])}
             papers.append(

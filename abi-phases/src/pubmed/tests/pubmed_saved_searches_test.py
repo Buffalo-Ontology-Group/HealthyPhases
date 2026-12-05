@@ -1,4 +1,5 @@
 import ast
+import pickle
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -8,7 +9,12 @@ from pubmed.adapters.secondary.pubmed_dataset_store import PubmedDatasetStore
 from pubmed.application import pubmed_saved_searches
 from pubmed.application.pubmed_saved_searches import PubmedSavedSearches, list_pmids
 from pubmed.application.pubmed_service import PubmedService
-from pubmed.domain.pubmed_errors import AcquisitionError, PublicationNotFound
+from pubmed.domain.pubmed_errors import (
+    AcquisitionError,
+    MissingSummary,
+    PublicationNotFound,
+    RefreshIncomplete,
+)
 from pubmed.tests.pubmed_backfills_test import RangeSource
 from pubmed.tests.pubmed_service_test import MemoryStorage, MemoryStore, fake_paper
 
@@ -25,12 +31,17 @@ class Clock:
 
 
 class FlakySource(RangeSource):
-    """Fails one ranged ESearch call or one ESummary call, once."""
+    """Fails one ranged ESearch call or one ESummary call, once.
+
+    ``missing`` PMIDs have no summary; ``down`` makes every ESummary call fail.
+    """
 
     def __init__(self, count):
         super().__init__(count)
         self.fail_range_call = None
         self.fail_summary_call = None
+        self.missing = set()
+        self.down = False
 
     def search_ids(self, parameters, lower=None, upper=None, limit=200):
         if lower is not None and len(self.pages) == self.fail_range_call:
@@ -39,9 +50,15 @@ class FlakySource(RangeSource):
         return super().search_ids(parameters, lower, upper, limit)
 
     def summaries(self, ids):
+        if self.down:
+            raise AcquisitionError("NCBI request failed after three attempts")
         if len(self.summary_calls) == self.fail_summary_call:
             self.fail_summary_call = None
-            raise AcquisitionError("Missing PubMed summary for PMID 1")
+            raise AcquisitionError("NCBI request failed after three attempts")
+        for pmid in ids:
+            if pmid in self.missing:
+                self.summary_calls.append(list(ids))
+                raise MissingSummary(pmid, f"Missing PubMed summary for PMID {pmid}")
         return super().summaries(ids)
 
 
@@ -116,8 +133,10 @@ def test_refresh_adds_all_matches_and_queues_their_downloads():
         "query_id": query["query_id"],
         "matches": 5,
         "members_added": 5,
+        "members_skipped": [],
         "downloads_queued": 5,
         "waiting_for_retry": 0,
+        "in_progress": 0,
         "request_ids": result["request_ids"],
     }
     assert len(result["request_ids"]) == 1
@@ -199,6 +218,7 @@ def test_paper_in_a_pending_or_running_request_is_not_queued_twice():
     publisher.store.claim(running["request_id"], "run-2")
     result = searches.refresh(query["query_id"])
     assert result["downloads_queued"] == 1 and result["waiting_for_retry"] == 0
+    assert result["in_progress"] == 2
     request = publisher.one("run_requests", request_id=result["request_ids"][0])
     assert request["pmids"] == ["3"]
     assert pending["status"] == "pending"
@@ -262,15 +282,89 @@ def test_listing_failure_raises_a_clear_error_and_changes_nothing(monkeypatch):
 def test_summary_failure_keeps_earlier_papers_and_next_refresh_continues():
     publisher, searches, query = setup(450)
     publisher.source.fail_summary_call = 1  # the second batch of 200
-    with pytest.raises(AcquisitionError, match="The next refresh adds the others"):
+    with pytest.raises(RefreshIncomplete, match="200 of 450 new papers") as raised:
         searches.refresh(query["query_id"])
+    assert "The next refresh adds the others" in str(raised.value)
     assert len(members(publisher, query["query_id"])) == 200
-    assert not publisher.store.rows("run_requests")
+    # The members added before the error are queued in the same refresh.
+    assert raised.value.result["downloads_queued"] == 200
+    assert queued(publisher) == [str(i) for i in range(1, 201)]
+    assert publisher.one("queries", query_id=query["query_id"])["total"] == 450
     result = searches.refresh(query["query_id"])
-    assert result["members_added"] == 250 and result["downloads_queued"] == 450
+    assert result["members_added"] == 250 and result["downloads_queued"] == 250
+    assert result["in_progress"] == 200
     assert members(publisher, query["query_id"]) == [str(i) for i in range(1, 451)]
     assert queued(publisher) == [str(i) for i in range(1, 451)]
     assert len(publisher.store.rows("papers")) == 450
+
+
+def test_pubmed_down_during_summaries_still_queues_current_members():
+    publisher, searches, query = setup(3)
+    publisher.store.save("papers", [fake_paper("1")])
+    publisher.store.save("query_papers", [{"query_id": query["query_id"], "pmid": "1"}])
+    publisher.source.down = True
+    with pytest.raises(RefreshIncomplete, match="0 of 2 new papers") as raised:
+        searches.refresh(query["query_id"])
+    result = raised.value.result
+    assert (result["members_added"], result["downloads_queued"]) == (0, 1)
+    assert queued(publisher) == ["1"]
+    assert members(publisher, query["query_id"]) == ["1"]
+    publisher.source.down = False
+    result = searches.refresh(query["query_id"])
+    assert (result["members_added"], result["downloads_queued"]) == (2, 2)
+    assert queued(publisher) == ["1", "2", "3"]
+
+
+def test_pmid_with_no_summary_is_skipped_and_the_others_continue():
+    publisher, searches, query = setup(450)
+    publisher.source.missing = {"2", "300"}
+    result = searches.refresh(query["query_id"])
+    assert result["members_skipped"] == ["2", "300"]
+    assert result["members_added"] == result["downloads_queued"] == 448
+    assert "2" not in members(publisher, query["query_id"])
+    # The skipped PMIDs are tried again at the next refresh.
+    again = searches.refresh(query["query_id"])
+    assert again["members_skipped"] == ["2", "300"] and again["members_added"] == 0
+    publisher.source.missing = set()
+    last = searches.refresh(query["query_id"])
+    assert last["members_skipped"] == [] and last["members_added"] == 2
+    assert last["downloads_queued"] == 2
+    assert members(publisher, query["query_id"]) == [str(i) for i in range(1, 451)]
+
+
+def test_member_with_no_pmcid_that_becomes_a_pmc_match_is_downloaded():
+    publisher, searches, query = setup(3)
+    publisher.store.save("papers", [dict(fake_paper("2"), pmcid="")])
+    publisher.store.save("query_papers", [{"query_id": query["query_id"], "pmid": "2"}])
+    publisher.source.ids = ["1", "3"]
+    result = searches.refresh(query["query_id"])
+    assert result["downloads_queued"] == 2 and publisher.source.summary_calls == [
+        ["1", "3"]
+    ]
+    # PubMed Central now has paper 2 (an embargo ended).
+    publisher.source.ids = ["1", "2", "3"]
+    result = searches.refresh(query["query_id"])
+    assert result["members_added"] == 0 and result["downloads_queued"] == 1
+    assert publisher.source.summary_calls[-1] == ["2"]
+    assert publisher.one("papers", pmid="2")["pmcid"] == "PMC2"
+    assert queued(publisher) == ["1", "2", "3"]
+
+
+def test_listing_raises_when_the_ranges_miss_many_papers():
+    class Shrinking(RangeSource):
+        def search_ids(self, parameters, lower=None, upper=None, limit=200):
+            count, ids = super().search_ids(parameters, lower, upper, limit)
+            return (count, ids) if lower is None else (min(count, 5), ids[:5])
+
+    with pytest.raises(AcquisitionError, match="ranges gave"):
+        list_pmids(Shrinking(450), {"query": "q"}, batch=100)
+
+
+def test_refresh_errors_survive_pickling():
+    missing = pickle.loads(pickle.dumps(MissingSummary("7", "No summary for 7")))
+    assert (missing.pmid, str(missing)) == ("7", "No summary for 7")
+    stopped = pickle.loads(pickle.dumps(RefreshIncomplete("Stopped", {"a": 1})))
+    assert (str(stopped), stopped.result) == ("Stopped", {"a": 1})
 
 
 def test_summaries_for_other_papers_are_an_error():

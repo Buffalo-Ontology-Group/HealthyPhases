@@ -269,8 +269,8 @@ not contact NCBI or download files in the HTTP request.
 ## Tracked saved searches
 
 `PubmedSavedSearches` (`application/pubmed_saved_searches.py`) keeps one saved
-search up to date. Collection schedules call it at each run. It does not know
-collections or Phase v2.
+search up to date. Collection schedules will call it at each run. It does not
+know collections or Phase v2.
 
 - `track({query, start_date, end_date})` saves one `queries` row with no
   members and `total` 0. It does not call PubMed.
@@ -278,29 +278,52 @@ collections or Phase v2.
   filter. It never makes a new saved search:
   1. It lists all PMC PMIDs of the query and dates, with no limit. Above 10,000
      matches (the ESearch limit), it splits PMID ranges in halves, as full
-     ingestion does.
+     ingestion does. If the ranges give more than 1% (at least 10) fewer or
+     more PMIDs than the first count, the listing fails.
   2. It adds the PMIDs that are not members yet to `papers` and `query_papers`,
      200 at a time, and sets `total` to the number of matches. It gets ESummary
-     records only for papers that it does not know with a PMCID.
+     records only for papers that it does not know with a PMCID. A member with
+     no PMCID that is now a PMC match (for example, an embargo ended) also gets
+     a new summary, so that its PDF can be downloaded.
   3. It queues downloads with `PubmedService.submit`, in requests of 1,000
      PMIDs or fewer, for the members that have a PMCID, no ready PDF (from any
      saved search), no pending or running request, and no attempt in the last
-     30 days.
-  4. It returns `matches`, `members_added`, `downloads_queued`,
-     `waiting_for_retry` and `request_ids`.
+     30 days. The 30 days apply to each outcome that is not `ready`:
+     `unavailable` (no PDF in PMC Cloud) and `failed` (for example, a network
+     error).
+  4. It returns `matches`, `members_added`, `members_skipped` (PMIDs with no
+     usable PubMed summary), `downloads_queued`, `waiting_for_retry`,
+     `in_progress` (members in a pending or running request) and `request_ids`.
 
 The last attempt of a paper comes from `run_requests`: the latest
 `finished_at` (else `started_at`, else `requested_at`) of a finished request
 that has an outcome for the PMID. These rows already hold the full download
 history, so no second table must stay in step with them, and the attempts made
 before this feature count too. A PMID with no outcome in an interrupted request
-has no attempt, so the next refresh queues it again.
+has no attempt, so the next refresh queues it again. A pending or running
+request has no age limit, because a long download queue can keep a request
+pending for days. If a request stays pending or running after its Dagster run
+stopped, its papers show in `in_progress`; mark the request failed to release
+them.
 
-If PubMed fails while the refresh lists the matches, the refresh raises an
-`AcquisitionError` and changes nothing. If it fails while it reads summaries,
-the batches saved before the error stay; all writes are keyed upserts, so the
-next refresh adds the rest with no duplicate rows. Do not run two refreshes of
-the same saved search at the same time: both can queue the same papers.
+Errors:
+
+- If PubMed fails while the refresh lists the matches, the refresh raises an
+  `AcquisitionError` and changes nothing.
+- If PubMed has no usable summary for one PMID, the refresh skips that PMID,
+  lists it in `members_skipped` and continues. The next refresh tries it again.
+- If PubMed fails in a different way while it gives the summaries, the refresh
+  stops adding members, queues the downloads of the current members, and then
+  raises `RefreshIncomplete` (an `AcquisitionError`). Its `result` holds the
+  same fields as a normal result. The batches saved before the error stay. All
+  writes are keyed upserts, so the next refresh adds the rest with no duplicate
+  rows.
+
+Do not run two refreshes of the same saved search at the same time: both can
+queue the same papers. Each refresh reads all `run_requests` rows. This is
+small now (22 rows on 2026-12-05; a full ingestion adds one row per 200
+papers). If the table becomes large, move the last-attempt query into the
+store.
 
 ## Optional OpenAlex enrichment
 

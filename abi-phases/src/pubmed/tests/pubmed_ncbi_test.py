@@ -4,7 +4,11 @@ import pytest
 import requests
 
 from pubmed.adapters.secondary.pubmed_ncbi import CLOUD, NcbiSource
-from pubmed.domain.pubmed_errors import AcquisitionError, FullTextUnavailable
+from pubmed.domain.pubmed_errors import (
+    AcquisitionError,
+    FullTextUnavailable,
+    MissingSummary,
+)
 
 
 class Response:
@@ -88,10 +92,11 @@ def test_search_does_not_misassign_missing_summary_to_another_pmid():
             Response({"result": {"2": {"title": "Second"}}}),
         ]
     )
-    with pytest.raises(AcquisitionError, match="PMID 1"):
+    with pytest.raises(MissingSummary, match="PMID 1") as raised:
         NcbiSource(session=session, sleep=lambda _: None).search(
             {"query": "q", "sort": "relevance"}
         )
+    assert raised.value.pmid == "1"
 
 
 @pytest.mark.parametrize(

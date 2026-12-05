@@ -20,7 +20,11 @@ from uuid import uuid4
 from pubmed.application.pubmed_backfills import MAX_UID, halves
 from pubmed.application.pubmed_service import PubmedService
 from pubmed.contracts.pubmed_validation import validate
-from pubmed.domain.pubmed_errors import AcquisitionError
+from pubmed.domain.pubmed_errors import (
+    AcquisitionError,
+    MissingSummary,
+    RefreshIncomplete,
+)
 
 # ESearch gives at most 10,000 identifiers in one call.
 LISTING_BATCH = 10_000
@@ -56,6 +60,12 @@ def list_pmids(source: Any, search: dict, batch: int = LISTING_BATCH) -> list[st
             found.extend(ids)
     if len(found) != len(set(found)):
         raise AcquisitionError("PubMed returned a PMID in two ranges")
+    # PubMed is live, so a few papers can come or go during the listing. A
+    # larger difference means that the ranges missed papers.
+    if abs(len(found) - total) > max(10, total // 100):
+        raise AcquisitionError(
+            f"PubMed gave {total} matches but the PMID ranges gave {len(found)}"
+        )
     return found
 
 
@@ -92,7 +102,13 @@ class PubmedSavedSearches:
         return query
 
     def refresh(self, query_id: str) -> dict[str, Any]:
-        """Add the new PMC matches of a saved search and queue the downloads."""
+        """Add the new PMC matches of a saved search and queue the downloads.
+
+        Raises ``AcquisitionError`` if PubMed fails during the listing: then
+        nothing changes. Raises ``RefreshIncomplete`` if PubMed fails while it
+        gives the summaries: the downloads of the current members are queued
+        first, and the error holds the result.
+        """
         query = self.publisher.one("queries", query_id=query_id)
         try:
             matches = list_pmids(self.publisher.source, query, LISTING_BATCH)
@@ -101,59 +117,97 @@ class PubmedSavedSearches:
                 f"Could not list the PubMed matches of the saved search: {exc}. "
                 "Nothing changed. The next refresh tries again."
             ) from exc
-        members = {r["pmid"] for r in self.store.member_downloads(query_id)}
-        new = sorted(set(matches) - members, key=int)
-        try:
-            self._add_members(query_id, new)
-        except AcquisitionError as exc:
-            raise AcquisitionError(
-                f"Could not read the PubMed summaries of the new papers: {exc}. "
-                "The papers added before the error stay. "
-                "The next refresh adds the others."
-            ) from exc
+        pmcids = {r["pmid"]: r["pmcid"] for r in self.store.member_downloads(query_id)}
+        new = sorted(set(matches) - pmcids.keys(), key=int)
+        # A member with no PMCID that is now a PMC match needs a new summary.
+        stale = sorted((p for p in matches if p in pmcids and not pmcids[p]), key=int)
+        added, skipped, error = self._add_members(query_id, new, stale)
         self.store.save("queries", [dict(query, total=len(matches))])
-        pmids, waiting = self._downloads_to_queue(query_id)
+        pmids, waiting, in_progress = self._downloads_to_queue(query_id)
         request_ids = [
             self.publisher.submit({"query_id": query_id, "pmids": chunk})["request_id"]
             for chunk in chunks(pmids, REQUEST_BATCH)
         ]
-        return {
+        result = {
             "query_id": query_id,
             "matches": len(matches),
-            "members_added": len(new),
+            "members_added": added,
+            "members_skipped": skipped,
             "downloads_queued": len(pmids),
             "waiting_for_retry": waiting,
+            "in_progress": in_progress,
             "request_ids": request_ids,
         }
+        if error:
+            raise RefreshIncomplete(
+                f"PubMed did not give the summaries of the new papers: {error}. "
+                f"{added} of {len(new)} new papers were added and "
+                f"{len(pmids)} downloads were queued. "
+                "The next refresh adds the others.",
+                result,
+            ) from error
+        return result
 
-    def _add_members(self, query_id: str, pmids: list[str]) -> None:
+    def _add_members(
+        self, query_id: str, new: list[str], stale: list[str]
+    ) -> tuple[int, list[str], AcquisitionError | None]:
         """Save the papers, then their membership, one batch at a time.
 
-        Both tables are upserts by key. If a batch fails, the batches before it
-        stay, and the next refresh sees them as members.
+        ``stale`` members get a new summary only. A PMID with no usable summary
+        is skipped: it is not a member, and the next refresh tries it again.
+        If PubMed fails for another reason, the adding stops and the error is
+        returned. Both tables are upserts by key, so the batches saved before
+        the error stay and are never duplicated.
+
+        Returns the number of new members, the skipped PMIDs, and the error.
         """
-        for batch in chunks(pmids, SUMMARY_BATCH):
+        added, skipped = 0, []
+        for batch in chunks(new + stale, SUMMARY_BATCH):
             known = {
-                p["pmid"]: p
+                p["pmid"]
                 for p in self.store.rows_for_pmids("papers", batch)
                 if p["pmcid"]
             }
             # A paper saved by a search before the PMC filter can lack its PMCID.
             missing = [p for p in batch if p not in known]
-            papers = self.publisher.source.summaries(missing) if missing else []
-            if {p["pmid"] for p in papers} != set(missing):
-                raise AcquisitionError("PubMed gave summaries for other papers")
+            try:
+                papers, bad = self._summaries(missing)
+            except AcquisitionError as exc:
+                return added, skipped, exc
+            skipped += bad
             self.store.save("papers", papers)
+            batch = [p for p in batch if p not in bad]
             self.store.save(
                 "query_papers", [{"query_id": query_id, "pmid": p} for p in batch]
             )
+            added += len(set(batch) & set(new))
+        return added, skipped, None
 
-    def _downloads_to_queue(self, query_id: str) -> tuple[list[str], int]:
-        """The members to download now, and the number that wait for a retry.
+    def _summaries(self, pmids: list[str]) -> tuple[list[dict], list[str]]:
+        """Summaries of ``pmids``, and the PMIDs that PubMed has no summary for."""
+        pending, bad = list(pmids), []
+        while pending:
+            try:
+                papers = self.publisher.source.summaries(pending)
+            except MissingSummary as exc:
+                if exc.pmid not in pending:
+                    raise
+                bad.append(exc.pmid)
+                pending.remove(exc.pmid)
+                continue
+            if {p["pmid"] for p in papers} != set(pending):
+                raise AcquisitionError("PubMed gave summaries for other papers")
+            return papers, bad
+        return [], bad
+
+    def _downloads_to_queue(self, query_id: str) -> tuple[list[str], int, int]:
+        """The members to download now, and the numbers that wait.
 
         A member is downloaded when it has a PMCID, no ready PDF (from any saved
         search), no pending or running request, and no attempt in the last
-        RETRY_AFTER.
+        RETRY_AFTER, whatever its outcome (unavailable or failed). Returns the
+        PMIDs to queue, the number that wait for a retry, and the number in a
+        pending or running request.
         """
         active: set[str] = set()
         last_attempt: dict[str, datetime] = {}
@@ -175,13 +229,16 @@ class PubmedSavedSearches:
                 if pmid not in last_attempt or last_attempt[pmid] < finished:
                     last_attempt[pmid] = finished
         now = self.clock()
-        queue, waiting = [], 0
+        queue, waiting, in_progress = [], 0, 0
         for member in self.store.member_downloads(query_id):
             pmid = member["pmid"]
-            if member["ready"] or not member["pmcid"] or pmid in active:
+            if member["ready"] or not member["pmcid"]:
                 continue
-            if pmid in last_attempt and now - last_attempt[pmid] <= RETRY_AFTER:
+            if pmid in active:
+                # No age limit: a long queue can keep a request pending for days.
+                in_progress += 1
+            elif pmid in last_attempt and now - last_attempt[pmid] <= RETRY_AFTER:
                 waiting += 1
             else:
                 queue.append(pmid)
-        return sorted(queue, key=int), waiting
+        return sorted(queue, key=int), waiting, in_progress
