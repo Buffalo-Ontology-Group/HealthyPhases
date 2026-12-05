@@ -5,6 +5,7 @@ from urllib.parse import quote, urljoin, urlparse
 
 import requests
 
+from openalex.application.openalex_ports import MAX_IDS_PER_CALL
 from openalex.domain.openalex_errors import OpenalexUnavailable
 from openalex.domain.openalex_matching import work_id
 
@@ -19,7 +20,47 @@ class OpenalexSource:
         self.interval = interval
 
     def lookup(self, identifier, before_request):
-        url = f"{API}/works/{quote(identifier, safe=':')}"
+        """One work by an exact identifier (``pmid:...``, ``doi:...``), or
+        ``None`` when OpenAlex has none."""
+        payload = self._get(
+            f"{API}/works/{quote(identifier, safe=':')}", before_request
+        )
+        if payload is None:
+            return None
+        try:
+            work_id(payload["id"])
+        except (ValueError, KeyError, TypeError) as exc:
+            raise OpenalexUnavailable(
+                "OpenAlex returned an invalid work record"
+            ) from exc
+        return payload
+
+    def works(self, ids, before_request):
+        """The works of these OpenAlex ids, in one call. A work that OpenAlex
+        does not return is absent from the list: the caller compares ids."""
+        ids = sorted({work_id(value) for value in ids})
+        if not ids:
+            return []
+        if len(ids) > MAX_IDS_PER_CALL:
+            raise ValueError(f"At most {MAX_IDS_PER_CALL} work ids in one call")
+        payload = self._get(
+            f"{API}/works?filter=openalex:{'|'.join(ids)}&per-page=200",
+            before_request,
+        )
+        if payload is None:
+            return []
+        try:
+            results = payload["results"]
+            for result in results:
+                work_id(result["id"])
+        except (ValueError, KeyError, TypeError) as exc:
+            raise OpenalexUnavailable("OpenAlex returned an invalid work list") from exc
+        return results
+
+    def _get(self, url, before_request):
+        """The JSON body of a GET, or ``None`` for 404. Every attempt and
+        redirect calls ``before_request`` first (the budget), then waits the
+        interval (the rate limit). 429 and 5xx are retried 3 times in all."""
         headers = {"User-Agent": "HealthyPhases-OpenAlex/1.0"}
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
@@ -57,10 +98,8 @@ class OpenalexSource:
                     return None
                 if response.status_code == 200:
                     try:
-                        payload = response.json()
-                        work_id(payload["id"])
-                        return payload
-                    except (ValueError, KeyError, TypeError) as exc:
+                        return response.json()
+                    except ValueError as exc:
                         raise OpenalexUnavailable(
                             "OpenAlex returned an invalid work record"
                         ) from exc

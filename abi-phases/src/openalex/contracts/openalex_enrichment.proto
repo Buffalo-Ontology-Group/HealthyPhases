@@ -95,6 +95,13 @@ message ResultRecord {
   string status = 3 [(buf.validate.field).string = {in: ["enriched", "no_match", "ambiguous"]}];
   bool cached = 4;
 }
+// A referenced work that a batch call asked for and OpenAlex did not return
+// (merged, deleted or never indexed). Recorded so that a re-run asks no more.
+message MissingWork {
+  string work_id = 1 [(buf.validate.field).string.pattern = "^W[0-9]+$"];
+  string checked_at = 2;
+  int32 contract_version = 3 [(buf.validate.field).int32.const = 1];
+}
 message ServiceStatus {
   bool available = 1;
   bool api_key_configured = 2;

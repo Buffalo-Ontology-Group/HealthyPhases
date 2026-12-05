@@ -1,4 +1,7 @@
-"""Read the published PubMed dataset contract; no PubMed code dependency."""
+"""Read the published PubMed dataset contract; no PubMed code dependency.
+
+Reads ``queries``, ``query_papers`` and ``papers``, and ``artifacts`` (a ready
+PDF) to scope the cited works to the members that have one."""
 
 from naas_abi_core.services.dataset.DatasetPort import DatasetNotFoundError
 
@@ -46,3 +49,25 @@ class PubmedCatalog:
             namespace="pubmed",
             snapshot_id=int(snapshot),
         ).rows
+
+    def members(self, query_id, with_pdf=False):
+        """The PMIDs of a saved query; ``with_pdf``: only the ones with a
+        ready PDF (``artifacts``, contract version 1)."""
+        pdf = (
+            " AND EXISTS (SELECT 1 FROM artifacts a WHERE a.pmid = m.pmid "
+            "AND a.status = 'ready' AND a.contract_version = 1)"
+            if with_pdf
+            else ""
+        )
+        if not self.dataset.query(
+            f"SELECT 1 FROM queries WHERE query_id = {literal(query_id)}",
+            namespace="pubmed",
+        ).rows:
+            raise EnrichmentNotFound(query_id)
+        return [
+            row["pmid"]
+            for row in self.dataset.query(
+                f"SELECT DISTINCT m.pmid FROM query_papers m WHERE m.query_id = {literal(query_id)}{pdf} ORDER BY m.pmid",
+                namespace="pubmed",
+            ).rows
+        ]
