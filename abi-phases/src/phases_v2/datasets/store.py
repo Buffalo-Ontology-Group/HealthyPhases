@@ -35,6 +35,7 @@ ADDED_COLUMNS: dict[str, tuple[str, ...]] = {
     "prompts": ("owner_id",),
     "paper_collections": ("owner_id",),
     "pipelines": ("owner_id",),
+    "claims": ("kind", "statement"),
 }
 
 

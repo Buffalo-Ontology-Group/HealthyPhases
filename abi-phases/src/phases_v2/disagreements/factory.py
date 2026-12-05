@@ -22,8 +22,9 @@ from phases_v2.disagreements.domain import (
     CandidateRule,
     Report,
     find_claim_pairs,
+    source_prompts,
 )
-from phases_v2.disagreements.interfaces import EndIndex, TokenCounter
+from phases_v2.disagreements.interfaces import SOURCES, EndIndex, TokenCounter
 from phases_v2.projection.interfaces import Embedder
 
 
@@ -47,6 +48,16 @@ def scope_paper_ids(
     return app_service(engine, papers_root=papers_root).resources.paper_ids(
         collection_id
     )
+
+
+def current_prompt_id(name: str) -> str:
+    """The id of the current version of a declared chunk prompt."""
+    from phases_v2.prompts.templates import current_prompts
+
+    for prompt in current_prompts():
+        if prompt.name == name:
+            return prompt.prompt_id
+    raise LookupError(f"No declared prompt is named {name!r}")
 
 
 def end_index(engine) -> EndIndex:
@@ -73,6 +84,8 @@ def find_pairs(
     k: int = DEFAULT_K,
     subject_threshold: float = DEFAULT_THRESHOLD,
     target_threshold: float = DEFAULT_THRESHOLD,
+    statement_threshold: float = DEFAULT_THRESHOLD,
+    sources: tuple[str, ...] = SOURCES,
     max_usd: float = DEFAULT_MAX_USD,
     paper_ids: list[str] | None = None,
     collection_id: str | None = None,
@@ -85,7 +98,9 @@ def find_pairs(
     count_tokens: TokenCounter | None = None,
     configuration: PhasesV2Configuration | None = None,
 ) -> Report:
-    """``configuration``: the module's, for callers whose engine is the
+    """``sources``: the claims the rule pairs; the arguments and the
+    conditional statements come from the current version of their prompt.
+    ``configuration``: the module's, for callers whose engine is the
     module's proxy, which cannot look the module up (scripts)."""
     from phases_v2.disagreements.adapters.secondary.TiktokenCounter import (
         TiktokenCounter,
@@ -102,6 +117,13 @@ def find_pairs(
         else embedder_for(engine, configuration=configuration)
     )
     model = getattr(embedder, "model", MODEL)
+    rule = CandidateRule(
+        k=k,
+        subject_threshold=subject_threshold,
+        target_threshold=target_threshold,
+        statement_threshold=statement_threshold,
+        sources=tuple(sources),
+    )
     live = DatasetRowStore(engine.services.dataset)
     return find_claim_pairs(
         DatasetClaimStore(live, live.at_snapshot(live.snapshot())),
@@ -109,11 +131,8 @@ def find_pairs(
         embedder,
         count_tokens if count_tokens is not None else TiktokenCounter(model),
         model_id=model_id,
-        rule=CandidateRule(
-            k=k,
-            subject_threshold=subject_threshold,
-            target_threshold=target_threshold,
-        ),
+        rule=rule,
+        prompts=source_prompts(rule.sources, current_prompt_id),
         usd_per_million=USD_PER_MILLION_TOKENS,
         max_usd=max_usd,
         paper_ids=scope_paper_ids(engine, paper_ids, collection_id, configuration),

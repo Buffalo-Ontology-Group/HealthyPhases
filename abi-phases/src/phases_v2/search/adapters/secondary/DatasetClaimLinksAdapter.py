@@ -9,9 +9,10 @@ reads them, at one snapshot.
 Only some rows of ``claim_links`` show, all through one filter
 (:meth:`DatasetClaimLinksAdapter._shown`):
 
-- the links of one pair prompt: the current one, by default. Two versions of a
+- the links of the current pair prompts, one per class of pairs (two effects;
+  pairs with a conditional or a statement in them, #1265). Two versions of a
   prompt judge the same pairs twice, and their links must not show side by
-  side;
+  side; the prompts of two classes never judge the same pair;
 - a match score at the minimum or above. ``claim_links`` is upsert only: when
   the candidate threshold goes up, the links of the pairs below it stay in the
   table. The factory gives
@@ -28,7 +29,9 @@ and a judgement made after the last arguers run is not in ``arguers`` yet. So
 a claim is ``cited`` when its ``arguers`` row or any link that shows marks it
 cited; else it has the kind of its ``arguers`` row; else the links' answer
 (``this_paper``), else ``unattributed``. A claim that its paper only reports
-is never shown as the paper's own claim. The names, the citation and the
+is never shown as the paper's own claim. A conditional statement has no
+quote, so the links' answer does not count for it: it has the kind of its
+``arguers`` row (``unattributed``), else ``unattributed``. The names, the citation and the
 cited work show only when the claim's arguer is the kind of its ``arguers``
 row: a stale ``this_paper`` row never puts the paper's authors on a claim
 that a link marks cited.
@@ -36,8 +39,10 @@ that a link marks cited.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Any
 
+from phases_v2.disagreements.interfaces import KIND_EFFECT, SOURCE_CONDITIONAL
 from phases_v2.ports import RowStore
 from phases_v2.search.models import LinkHit, LinkQuery
 from phases_v2.search.paths import source_folder
@@ -51,6 +56,13 @@ UNATTRIBUTED = "unattributed"
 #: the side, ``a`` or ``b``.
 _SIDE = {
     "claim_id": "{s}_claim.claim_id",
+    # Where the claim comes from ("relation", "argument", "conditional"), what
+    # it says ("effect", "conditional", "statement"; NULL on the relation
+    # claims written before the column: effects), and the claim as one
+    # sentence (an argument's conclusion, a conditional statement).
+    "source": "{s}_claim.source",
+    "kind": f"coalesce({{s}}_claim.kind, '{KIND_EFFECT}')",
+    "statement": "{s}_claim.statement",
     "subject": "{s}_claim.subject_text",
     "direction": "{s}_claim.direction",
     "target": "{s}_claim.target_text",
@@ -118,7 +130,9 @@ def _arguers() -> str:
     row, its ``authors`` (names), ``arguer_method``, ``citation`` and cited
     work. See the module's docstring for the rule."""
     sides = " UNION ALL ".join(
-        f"SELECT claim_{side}_id AS claim_id, arguer_{side} AS arguer FROM shown"
+        f"SELECT claim_{side}_id AS claim_id, CASE WHEN {side}_source = "
+        f"'{SOURCE_CONDITIONAL}' THEN NULL ELSE arguer_{side} END AS arguer "
+        "FROM shown"
         for side in ("a", "b")
     )
     links = (
@@ -149,30 +163,44 @@ def _arguers() -> str:
 
 
 class DatasetClaimLinksAdapter:
-    def __init__(self, rows: RowStore, prompt_id: str | None, min_match_score: float):
-        """``prompt_id``: the pair prompt whose links are read.
-        ``min_match_score``: the lowest match score of a link that shows."""
+    def __init__(
+        self,
+        rows: RowStore,
+        prompt_ids: Sequence[str] | str | None,
+        min_match_score: float,
+    ):
+        """``prompt_ids``: the pair prompts whose links are read (``None``:
+        every prompt). ``min_match_score``: the lowest match score of a link
+        that shows."""
         self._rows = rows
-        self._prompt_id = prompt_id
+        self._prompt_ids = (
+            None
+            if prompt_ids is None
+            else ((prompt_ids,) if isinstance(prompt_ids, str) else tuple(prompt_ids))
+        )
         self._min_match_score = float(min_match_score)
 
     def at_snapshot(self, snapshot: int | None) -> DatasetClaimLinksAdapter:
         return DatasetClaimLinksAdapter(
-            self._rows.at_snapshot(snapshot), self._prompt_id, self._min_match_score
+            self._rows.at_snapshot(snapshot), self._prompt_ids, self._min_match_score
         )
 
     def _shown(self) -> str:
         """SQL for the links that can show, with the four end ids of their
         claims. The one place that decides which rows of ``claim_links``
         are links."""
-        prompt = (
-            f"l.prompt_id = {literal(self._prompt_id)}" if self._prompt_id else "TRUE"
-        )
+        if self._prompt_ids is None:
+            prompt = "TRUE"
+        elif self._prompt_ids:
+            prompt = f"l.prompt_id IN {in_list(list(self._prompt_ids))}"
+        else:
+            prompt = "FALSE"
         return (
             "SELECT l.*, a.subject_end_id AS a_subject_end_id, "  # nosec B608 - values go through sql.literal
             "a.target_end_id AS a_target_end_id, "
             "b.subject_end_id AS b_subject_end_id, "
-            "b.target_end_id AS b_target_end_id "
+            "b.target_end_id AS b_target_end_id, "
+            "a.source AS a_source, b.source AS b_source "
             "FROM claim_links l "
             "JOIN pair_judgements j ON j.judgement_id = l.judgement_id "
             "AND j.status = 'succeeded' AND j.link = l.argo_name "

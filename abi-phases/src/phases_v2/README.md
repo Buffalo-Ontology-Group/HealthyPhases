@@ -102,7 +102,7 @@ Namespace `phases_v2`. Every one is keyed and written only with `mode="upsert"`.
 | `extracted_items` | extracted claim | `item_id` |
 | `extraction_runs` | invocation | `run_id` |
 | `probabilistic_relations` | relation of a `relations` item | `relation_id` |
-| `claims` | claim the pairing reads (source `relation`) | `claim_id` |
+| `claims` | claim the pairing reads (source `relation`, `argument` or `conditional`) | `claim_id` |
 | `claim_ends` | distinct normalized subject or target text | `end_id` |
 | `claim_pairs` | candidate pair: two claims of one model from two papers | `pair_id` |
 | `pair_judgements` | claim A + claim B + model + pair prompt: raw and parsed answer | `judgement_id` |
@@ -193,7 +193,8 @@ exist. Ports: `search.interfaces.IClaimLinksPort` and `IEndMatchPort`; adapters:
 - **Which rows are links.** One filter, `DatasetClaimLinksAdapter._shown`,
   decides which rows of `claim_links` show; the results, the totals, the
   arguers and the CSV all read through it. A row shows when:
-  - its prompt is the current pair prompt (see Filters);
+  - its prompt is one of the current pair prompts, one per class of pairs
+    (`prompts.pair.current_pair_prompts()`; see Filters);
   - its `match_score` is `disagreements.domain.LINK_MIN_MATCH_SCORE` or more
     (today the candidate threshold, `DEFAULT_THRESHOLD` = 0.75, which keeps
     every current link). `claim_links` is upsert only, so when a rule with a
@@ -241,11 +242,12 @@ exist. Ports: `search.interfaces.IClaimLinksPort` and `IEndMatchPort`; adapters:
   searched, the search and the export give 503 "Matching by meaning is
   unavailable" (the cause is logged). An empty `q` needs no embedding.
   `link` and `arguer` values count once each.
-- **Filters.** The links of one pair prompt only: the current one
-  (`prompts.pair.pair_prompt().prompt_id`), so two versions of the prompt
-  never show the same pair twice. Known limit: the prompt id comes from the
-  text of `prompts/templates/pair_judgement.txt`, so after a change of that
-  text the tab is empty until a judging run with the new prompt. `link`: the
+- **Filters.** The links of the current pair prompts only, one per class of
+  pairs (`prompts.pair.current_pair_prompts()`: two effects; a conditional or
+  a statement in the pair), so two versions of a prompt never show the same
+  pair twice. Known limit: a prompt id comes from the text of its template,
+  so after a change of that text its links are gone from the tab until a
+  judging run with the new prompt. `link`: the
   ARGO name. `arguer`: each claim of the link must have one of the chosen
   arguers (see "One arguer per claim"); `this_paper` alone gives the links
   between the papers' own claims. `model`: the model of the link (the model of
@@ -816,7 +818,10 @@ thing, or the opposite. Package `disagreements/`; one stage, three steps, each
 incremental.
 
 1. **Claims.** Each `probabilistic_relations` row of one declared model becomes a
-   `claims` row: `claim_id` from the relation id (source `relation`), the
+   `claims` row (the pass-1 arguments and the conditional statements become
+   claims too: see
+   [Claims of the other sources](#claims-of-the-other-sources-pass-1-arguments-and-conditional-statements)):
+   `claim_id` from the relation id (source `relation`), the
    relation's provenance (paper, chunk, extraction, model, prompt), its raw
    subject, participant, target and direction, the quote (`evidence_text`), and
    the normalized subject and target end ids and direction. The ledger target is
@@ -887,6 +892,110 @@ stage (config: `model_id`, and optionally `k`, the thresholds, `max_usd`,
 pipeline. A second run on the same data makes no embedding call and writes no
 rows.
 
+### Claims of the other sources: pass-1 arguments and conditional statements
+
+More sources give more links (#1265). The same stage makes claims of three
+sources (`interfaces.SOURCES`), each with a ledger target of its own,
+`claims_<source>_<normalizer_id>`, and a claim id from its source row
+(`identity.claim_id(source, id)`):
+
+| Source | Rows read | Claim |
+|---|---|---|
+| `relation` | `probabilistic_relations` of the model, every prompt | an effect: subject, direction, target, quote |
+| `argument` | `arguments` of the model, current `arguments` version | an effect when the argument gives a subject, a direction and a target; else a statement: the conclusion is its one end |
+| `conditional` | succeeded `extracted_items` of the current `conditional_statement` version, model of the extraction | "If X, then Y.": X as subject, Y as target, direction `if-then`, no quote |
+
+- **Columns.** `claims` has two more columns (`datasets.store.ADDED_COLUMNS`,
+  added on the first engine start; existing rows read NULL): `kind`
+  (`effect`, `conditional`, `statement`; NULL on the relation claims made
+  before, which are effects) and `statement` (the argument's conclusion, or
+  the conditional sentence; NULL for a relation). A statement has
+  `subject_text` = its conclusion, `subject_end_id` = its one end, and NULL
+  `target_text`, `target_end_id` and `direction`. An argument claim has the
+  id of its `arguers` row (#1263).
+- **The split.** `disagreements/conditionals.py` splits "If X, then Y." at the
+  last ", then" (a dash or a quote before "then" is accepted), or, with no
+  comma, at the first " then". It uses only the standard library: the offline
+  script `scripts/term_clustering/split_conditionals.py` loads the same file
+  (through `declared.py`). A sentence not in the form is invalid: it is
+  reported (`invalid_by_source`) and left outstanding.
+- **Normalizer.** The halves of a conditional go through the same rules as
+  the ends of a relation, so "If people spend time alone" can meet "spending
+  time alone". When the words of one half reverse it ("If lower X, then Y"),
+  `normalized_direction` is `if-then-reversed`. A statement is only cleaned
+  (lower case, one space, no final period): the word rules are for the start
+  of a process name, and "No gender differences were found" keeps its "no".
+  These rules give the same ends for every relation, so the normalizer id
+  (`claim_end_1_cb0068a9c195`) and the claims made before stay.
+- **Nearest ends, per source.** Each end gets its `k` nearest ends among the
+  ends of each source of the rule (`EndIndex.nearest(..., among=groups)`):
+  subjects among subjects, targets among targets, statements among
+  statements. So about 50,000 conditional halves do not push the relation
+  ends out of a relation's `k` neighbours. A statement is paired only with
+  statements, by its one end; its `target_similarity` is NULL and its score
+  is the similarity of the two ends. An effect and a conditional pair as two
+  effects do.
+- **Rule.** `CandidateRule.sources` (default: all three) and
+  `statement_threshold` (default 0.75, provisional) are in the rule id. A rule
+  of the relations alone keeps the id it had before (`claim_pairs_1_2c2eea10fbfa`)
+  and finds the same pairs. A rule with more sources finds these pairs again,
+  under its own id: they are not judged again (the anti-join on the claims,
+  model and prompt).
+- **Memory.** The nearest ends are read in one block of queries against every
+  end of a role: about 750 MiB of vectors for the 60,000 subjects of the three
+  sources of GPT-4.1 mini.
+
+```sh
+uv run abi run script src/phases_v2/disagreements/find_claim_pairs.py -- \
+    --model openai/gpt-4.1-mini --estimate [--sources relation argument conditional]
+uv run abi run script src/phases_v2/disagreements/find_claim_pairs.py -- \
+    --model openai/gpt-4.1-mini [--statement-threshold 0.75] [--max-usd 1]
+```
+
+The Dagster job `phases_v2_find_claim_pairs` takes `sources` and
+`statement_threshold` too.
+
+**Two pair prompts.** The pair prompt of #1259 asks about effects: "increases,
+decreases or has no effect". A conditional or a statement does not fit it. So
+each candidate pair has a class, and each class its own pair prompt
+(`prompts/pair.py`, `PairPrompt.pairs`):
+
+- `effect` (two claims of kind `effect`: two relations, or a relation and an
+  argument that states an effect): `pair_judgement`, unchanged
+  (`pair_judgement_4643b4e1c2ef`). The pairs it judged before are never sent
+  again.
+- `mixed` (a conditional or a statement in the pair):
+  `pair_judgement_mixed` (`templates/pair_judgement_mixed.txt`). It shows the
+  kind of each claim and the claim as one sentence (`{claim_a_kind}`,
+  `{claim_a_statement}`), says that a conditional is "If subject, then target"
+  (an `if-then` goes with `increases`) with no quote, and that two statements
+  compare their sentences (`target_match` = `subject_match`). Same tool, same
+  contract, same answer fields.
+
+The outstanding query and the count read the class of the prompt
+(`DatasetJudgementStore._pair_class`), so a pair is judged by one prompt
+only. `judgement_factory.judge_all` (the script and the Dagster job) runs every
+current pair prompt under one cap: first the estimate of each, with no call
+(above the cap, it stops before any call); then each prompt with the part of
+the cap the prompts before it left. `--pairs effect|mixed` (job: `pairs`)
+judges one class only; `--limit` holds for each prompt. The script prints one
+JSON report per prompt.
+
+**Arguers.** A conditional statement is `unattributed` (`kind_from`
+`conditional_statement`, reason `no_quote`): the prompt states it in its own
+words, with no quote, so nothing shows who argues it. The mixed prompt asks
+for its arguer anyway (the tool needs a value): "this_paper". The arguers stage
+and the Disagreements tab do not count that answer. A conditional is thus
+never shown as a paper's own claim, and never part of a paper's complex
+argument (#1264). Run `find_arguers.py --model ...` after the judgements: the
+argument claims that a judgement calls cited become cited, and the conditional
+claims that a judgement names get their row.
+
+**Disagreements tab.** It reads the links of the current pair prompts of both
+classes. Each claim of a result gives its `source`, `kind` and `statement`
+(also in the CSV): a conditional shows as "If … then …" with no quote, a
+statement as its sentence, an argument with its conclusion.
+
 ### Pair judgements and claim links
 
 The second half of pass 2 (#1257): a short prompt judges each candidate pair
@@ -906,7 +1015,10 @@ of `claim_pairs`, and the judged links are stored with their ARGO name. Package
   the same model"). A model with no candidate pairs makes no call, and the
   run says "no candidate pairs of claims of X under rule ...".
 - **Pair prompt.** `prompts/templates/pair_judgement.txt`, declared in
-  `prompts/pair.py`, with a placeholder per field of each claim
+  `prompts/pair.py` (the pairs of two effects; a second prompt judges the
+  pairs with a conditional or a statement, see
+  [Claims of the other sources](#claims-of-the-other-sources-pass-1-arguments-and-conditional-statements)),
+  with a placeholder per field of each claim
   (`{claim_a_subject}`, `{claim_a_participant}`, `{claim_a_direction}`,
   `{claim_a_target}`, `{claim_a_quote}`, `{claim_a_paper}`, and the same for
   `claim_b`). The paper is its PubMed title, or its file name. Its id is its
@@ -1139,10 +1251,12 @@ paper cites (`cited`), or no one the text names (`unattributed`). Package
 The stage makes no call: it reads stored data only.
 
 - **Claims.** For one model: every pass-1 argument (`arguments`; its claim id is
-  `identity.claim_id("argument", argument_id)`, the id the pairing gives it when
-  pass-1 claims become pair inputs) and every relation claim of `claims` that a
-  succeeded pair judgement names. A relation claim that no judgement names has no
-  arguer to read, and no row.
+  `identity.claim_id("argument", argument_id)`, the id the pairing gives it as a
+  pair input) and every relation claim and conditional statement of `claims`
+  that a succeeded pair judgement names. A relation claim that no judgement
+  names has no arguer to read, and no row. A conditional statement is
+  `unattributed` (`no_quote`, `kind_from` `conditional_statement`), whatever
+  its judgements say.
 - **Kind.** A pass-1 argument keeps its `arguer`. A relation claim takes the
   reported flags of its pair judgements (`arguer_a`, `arguer_b` of every succeeded
   judgement of the model, whatever the pair prompt): `cited` when any judgement

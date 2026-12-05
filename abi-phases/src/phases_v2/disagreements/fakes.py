@@ -5,33 +5,55 @@ from __future__ import annotations
 import math
 from typing import Any
 
-from phases_v2.disagreements.interfaces import ENDS_MODEL, VECTOR_CLAIM_ENDS
+from phases_v2.disagreements.interfaces import (
+    ENDS_MODEL,
+    SOURCE_ARGUMENT,
+    SOURCE_CONDITIONAL,
+    SOURCE_KEYS,
+    SOURCE_RELATION,
+    VECTOR_CLAIM_ENDS,
+)
 
 
 class FakeClaimStore:
     """The claim datasets and the ledger as dictionaries, keyed as the real
     schemas are, so a write of the same key replaces the row."""
 
-    def __init__(self, relations: list[dict[str, Any]] | None = None) -> None:
-        self.relations = list(relations or [])
+    def __init__(
+        self,
+        relations: list[dict[str, Any]] | None = None,
+        arguments: list[dict[str, Any]] | None = None,
+        conditionals: list[dict[str, Any]] | None = None,
+    ) -> None:
+        self.rows: dict[str, list[dict[str, Any]]] = {
+            SOURCE_RELATION: list(relations or []),
+            SOURCE_ARGUMENT: list(arguments or []),
+            SOURCE_CONDITIONAL: list(conditionals or []),
+        }
         self.claims_by_id: dict[str, dict[str, Any]] = {}
         self.ends: dict[str, dict[str, Any]] = {}
         self.pairs: dict[str, dict[str, Any]] = {}
         self.ledger: dict[str, set[str]] = {}
         self.writes: list[str] = []
 
-    def outstanding_relations(self, model_id, target, paper_ids, after, limit):
+    @property
+    def relations(self) -> list[dict[str, Any]]:
+        return self.rows[SOURCE_RELATION]
+
+    def outstanding(self, source, model_id, prompt_id, target, paper_ids, after, limit):
         done = self.ledger.get(target, set())
+        key = SOURCE_KEYS[source]
         rows = sorted(
             (
                 r
-                for r in self.relations
+                for r in self.rows[source]
                 if r["model_id"] == model_id
-                and r["relation_id"] > after
-                and r["relation_id"] not in done
+                and (prompt_id is None or r["prompt_id"] == prompt_id)
+                and r[key] > after
+                and r[key] not in done
                 and (paper_ids is None or r["paper_id"] in paper_ids)
             ),
-            key=lambda r: r["relation_id"],
+            key=lambda r: r[key],
         )
         return rows[:limit]
 
@@ -56,12 +78,14 @@ class FakeClaimStore:
             self.writes.append("projections")
         self.ledger.setdefault(target, set()).update(keys)
 
-    def claims(self, model_id, paper_ids):
+    def claims(self, model_id, paper_ids, sources):
         return [
             dict(c)
             for c in self.claims_by_id.values()
             if c["model_id"] == model_id
             and (paper_ids is None or c["paper_id"] in paper_ids)
+            and c["source"] in sources
+            and (sources[c["source"]] is None or c["prompt_id"] == sources[c["source"]])
         ]
 
     def end_texts(self, end_ids):
@@ -128,6 +152,8 @@ class FakeEndIndex:
         self.vectors: dict[str, list[float]] = {}
         self.dimension: int | None = None
         self.stores = 0
+        #: ``(end_ids, groups)`` of each ``nearest`` call.
+        self.calls: list[tuple[list[str], list[list[str]]]] = []
 
     def ensure_collection(self, dimension: int) -> None:
         self.dimension = dimension
@@ -140,20 +166,27 @@ class FakeEndIndex:
     def missing(self, end_ids):
         return {key for key in end_ids if key not in self.vectors}
 
-    def nearest(self, end_ids, k, threshold):
-        missing = [key for key in end_ids if key not in self.vectors]
+    def nearest(self, end_ids, k, threshold, among=None):
+        groups = [list(end_ids)] if among is None else among
+        everything = set(end_ids).union(*map(set, groups))
+        missing = [key for key in everything if key not in self.vectors]
         if missing:
             raise KeyError(f"{len(missing)} ends have no vector")
+        self.calls.append((list(end_ids), [list(g) for g in groups]))
         out = {}
         for key in end_ids:
-            scored = [
-                (other, _cosine(self.vectors[key], self.vectors[other]))
-                for other in end_ids
-                if other != key
-            ]
-            scored = [item for item in scored if item[1] >= threshold]
-            scored.sort(key=lambda item: (-item[1], item[0]))
-            out[key] = scored[:k]
+            best: dict[str, float] = {}
+            for group in groups:
+                scored = [
+                    (other, _cosine(self.vectors[key], self.vectors[other]))
+                    for other in group
+                    if other != key
+                ]
+                scored = [item for item in scored if item[1] >= threshold]
+                scored.sort(key=lambda item: (-item[1], item[0]))
+                for other, similarity in scored[:k]:
+                    best[other] = max(similarity, best.get(other, -1.0))
+            out[key] = sorted(best.items(), key=lambda item: (-item[1], item[0]))
         return out
 
 
@@ -189,9 +222,13 @@ class FakeJudgementStore:
             for p in self.pairs
         }
 
-    def _in_scope(self, pair, rule_id, model_id, paper_ids) -> bool:
+    def _in_scope(self, pair, rule_id, model_id, paper_ids, pairs="effect") -> bool:
+        effects = all(
+            (pair.get(f"{side}_kind") or "effect") == "effect" for side in ("a", "b")
+        )
         return (
-            pair["rule_id"] == rule_id
+            effects == (pairs == "effect")
+            and pair["rule_id"] == rule_id
             and pair["model_id"] == model_id
             and (
                 paper_ids is None
@@ -199,7 +236,9 @@ class FakeJudgementStore:
             )
         )
 
-    def outstanding_pairs(self, rule_id, model_id, prompt_id, paper_ids, limit):
+    def outstanding_pairs(
+        self, rule_id, model_id, prompt_id, paper_ids, limit, pairs="effect"
+    ):
         done = {
             (j["claim_a_id"], j["claim_b_id"])
             for j in self.judgements.values()
@@ -211,15 +250,17 @@ class FakeJudgementStore:
             (
                 dict(p)
                 for p in self.pairs
-                if self._in_scope(p, rule_id, model_id, paper_ids)
+                if self._in_scope(p, rule_id, model_id, paper_ids, pairs)
                 and (p["claim_a_id"], p["claim_b_id"]) not in done
             ),
             key=lambda p: p["pair_id"],
         )
         return rows if limit is None else rows[:limit]
 
-    def count_pairs(self, rule_id, model_id, paper_ids):
-        return sum(self._in_scope(p, rule_id, model_id, paper_ids) for p in self.pairs)
+    def count_pairs(self, rule_id, model_id, paper_ids, pairs="effect"):
+        return sum(
+            self._in_scope(p, rule_id, model_id, paper_ids, pairs) for p in self.pairs
+        )
 
     def is_registered(self, prompt_id):
         return prompt_id in self.prompts
@@ -346,15 +387,21 @@ class FakeArguerStore:
         return [a for a in self.arguments if a["model_id"] == model_id]
 
     def relation_claims(self, model_id):
+        return self._judged_claims(model_id, "relation")
+
+    def conditional_claims(self, model_id):
+        return self._judged_claims(model_id, "conditional")
+
+    def _judged_claims(self, model_id, source):
         judged = {claim for claim, _ in self._sides(model_id)}
         return [
             {
-                k: c[k]
+                k: c.get(k)
                 for k in ("claim_id", "source_id", "paper_id", "chunk_id", "quote")
             }
             for c in self.claims
             if c["model_id"] == model_id
-            and c["source"] == "relation"
+            and c["source"] == source
             and c["claim_id"] in judged
         ]
 

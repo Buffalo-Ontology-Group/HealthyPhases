@@ -53,6 +53,9 @@ CSV_COLUMNS = [
 #: claim B with their papers.
 _LINK_SIDE = [
     "claim_id",
+    "source",
+    "kind",
+    "statement",
     "subject",
     "direction",
     "target",

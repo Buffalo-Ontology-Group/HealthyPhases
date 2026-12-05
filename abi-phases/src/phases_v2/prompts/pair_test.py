@@ -179,3 +179,38 @@ def test_the_extraction_stage_refuses_a_prompt_that_is_not_run_on_chunks():
             model_id="openai/gpt-4.1-mini",
             chunker_id="c",
         )
+
+
+def test_the_mixed_prompt_asks_for_every_value_and_shows_kind_and_statement():
+    from phases_v2.disagreements import judgement
+    from phases_v2.prompts.pair import (
+        MIXED_PAIRS,
+        current_pair_prompts,
+        mixed_pair_prompt,
+    )
+
+    prompt = mixed_pair_prompt()
+    assert prompt.pairs == MIXED_PAIRS
+    assert prompt.prompt_id.startswith("pair_judgement_mixed_")
+    assert prompt.output_key == PAIR_JUDGEMENT_OUTPUT_KEY
+    for placeholder in (*PLACEHOLDERS, "{claim_a_kind}", "{claim_b_statement}"):
+        assert placeholder in prompt.template
+    for value in (
+        *judgement.MATCHES,
+        *judgement.LINKS,
+        *judgement.DIRECTIONS,
+        *judgement.ARGUERS,
+        "effect",
+        "conditional",
+        "statement",
+        "if-then",
+    ):
+        assert f'"{value}"' in prompt.template, value
+    assert [p.pairs for p in current_pair_prompts()] == ["effect", "mixed"]
+    # The pairs the effect prompt judged before #1265 keep their prompt id.
+    assert pair_prompt().prompt_id == "pair_judgement_4643b4e1c2ef"
+
+
+def test_a_pair_prompt_of_an_unknown_class_is_refused():
+    with pytest.raises(ValueError, match="pairs"):
+        PairPrompt("p", " ".join(PLACEHOLDERS), pairs="other")

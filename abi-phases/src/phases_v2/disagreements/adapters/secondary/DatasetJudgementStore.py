@@ -12,23 +12,34 @@ from __future__ import annotations
 
 from typing import Any
 
+from phases_v2.disagreements.interfaces import KIND_EFFECT
 from phases_v2.disagreements.judgement import ARGO_LINKS
 from phases_v2.extraction.interfaces import SUCCEEDED
 from phases_v2.ports import RowStore
-from phases_v2.prompts.pair import PairPrompt, register_pair_prompt
+from phases_v2.prompts.pair import (
+    EFFECT_PAIRS,
+    MIXED_PAIRS,
+    PairPrompt,
+    register_pair_prompt,
+)
 from phases_v2.sources.library_links import linked_schemas, pubmed_by_hash
 from phases_v2.sql import batches, in_list, literal
 
-#: The columns of one claim in a pair row, and where they come from.
+#: The columns of one claim in a pair row, and where they come from. ``{s}``
+#: is the claim's table alias.
 CLAIM_COLUMNS = {
-    "paper_id": "paper_id",
-    "chunk_id": "chunk_id",
-    "extraction_id": "extraction_id",
-    "subject": "subject_text",
-    "participant": "participant_text",
-    "direction": "direction",
-    "target": "target_text",
-    "quote": "quote",
+    "paper_id": "{s}.paper_id",
+    "chunk_id": "{s}.chunk_id",
+    "extraction_id": "{s}.extraction_id",
+    "source": "{s}.source",
+    # NULL on the relation claims written before ``kind`` existed: effects.
+    "kind": f"coalesce({{s}}.kind, '{KIND_EFFECT}')",
+    "statement": "{s}.statement",
+    "subject": "{s}.subject_text",
+    "participant": "{s}.participant_text",
+    "direction": "{s}.direction",
+    "target": "{s}.target_text",
+    "quote": "{s}.quote",
 }
 
 
@@ -41,17 +52,33 @@ def _scope(paper_ids: list[str] | None) -> str:
     return f"AND p.paper_a_id IN {papers} AND p.paper_b_id IN {papers} "
 
 
+def _pair_class(pairs: str) -> str:
+    """SQL over the claims ``a`` and ``b`` of a pair: the pairs one prompt
+    judges (``prompts.pair.PAIR_CLASSES``)."""
+    effects = " AND ".join(
+        f"coalesce({side}.kind, '{KIND_EFFECT}') = '{KIND_EFFECT}'"
+        for side in ("a", "b")
+    )
+    if pairs == EFFECT_PAIRS:
+        return f"AND {effects} "
+    if pairs == MIXED_PAIRS:
+        return f"AND NOT ({effects}) "
+    raise ValueError(f"unknown class of pairs {pairs!r}")
+
+
 class DatasetJudgementStore:
     def __init__(self, rows: RowStore):
         self._rows = rows
 
-    def outstanding_pairs(self, rule_id, model_id, prompt_id, paper_ids, limit):
+    def outstanding_pairs(
+        self, rule_id, model_id, prompt_id, paper_ids, limit, pairs=EFFECT_PAIRS
+    ):
         sides = []
         joins = []
         titles = pubmed_by_hash(linked_schemas(self._rows))
         for side in ("a", "b"):
             sides += [
-                f"{side}.{column} AS {side}_{name}"
+                f"{column.format(s=side)} AS {side}_{name}"
                 for name, column in CLAIM_COLUMNS.items()
             ]
             sides.append(
@@ -71,7 +98,7 @@ class DatasetJudgementStore:
             f"FROM claim_pairs p {''.join(joins)}"
             f"WHERE p.rule_id = {literal(rule_id)} "
             f"AND p.model_id = {literal(model_id)} "
-            f"{_scope(paper_ids)}"
+            f"{_scope(paper_ids)}{_pair_class(pairs)}"
             "AND NOT EXISTS (SELECT 1 FROM pair_judgements j "
             "WHERE j.claim_a_id = p.claim_a_id AND j.claim_b_id = p.claim_b_id "
             f"AND j.model_id = {literal(model_id)} "
@@ -80,11 +107,14 @@ class DatasetJudgementStore:
             f"ORDER BY p.pair_id {bound}"
         )
 
-    def count_pairs(self, rule_id, model_id, paper_ids):
+    def count_pairs(self, rule_id, model_id, paper_ids, pairs=EFFECT_PAIRS):
         rows = self._rows.query(
             "SELECT count(*) AS n FROM claim_pairs p "  # nosec B608
+            "JOIN claims a ON a.claim_id = p.claim_a_id "
+            "JOIN claims b ON b.claim_id = p.claim_b_id "
             f"WHERE p.rule_id = {literal(rule_id)} "
             f"AND p.model_id = {literal(model_id)} {_scope(paper_ids)}"
+            f"{_pair_class(pairs)}"
         )
         return int(rows[0]["n"])
 

@@ -117,3 +117,39 @@ def test_the_no_vector_error_says_how_to_recover(client):
     index = stored(client)
     with pytest.raises(KeyError, match="Run the stage again"):
         index.nearest(["solitude", "never embedded"], k=10, threshold=0.5)
+
+
+@pytest.mark.parametrize("block_rows", [1, 3, 1024])
+def test_each_group_gives_its_own_k_nearest(client, block_rows):
+    index = stored(client, block_rows=block_rows)
+    keys = [key for key, _ in ENDS]
+    # k = 1 in each group: "solitude" gets its nearest of each group.
+    near = index.nearest(
+        keys,
+        k=1,
+        threshold=0.0,
+        among=[["solitude", "being alone"], ["time alone", "noise"]],
+    )
+    assert [n for n, _ in near["solitude"]] == ["being alone", "time alone"]
+    # An end of a group is never its own neighbour; one found in two groups
+    # is listed once.
+    near = index.nearest(
+        ["solitude"], k=1, threshold=0.0, among=[["solitude"], ["time alone"]]
+    )
+    assert [n for n, _ in near["solitude"]] == ["time alone"]
+    near = index.nearest(
+        ["solitude"],
+        k=2,
+        threshold=0.0,
+        among=[["being alone", "time alone"], ["being alone"]],
+    )
+    assert [n for n, _ in near["solitude"]] == ["being alone", "time alone"]
+
+
+def test_a_group_of_ends_not_asked_for_is_read_too(client):
+    index = stored(client)
+    near = index.nearest(["solitude"], k=10, threshold=0.5, among=[["time alone"]])
+    assert [n for n, _ in near["solitude"]] == ["time alone"]
+    assert index.nearest(["solitude"], k=10, threshold=0.5, among=[]) == {
+        "solitude": []
+    }

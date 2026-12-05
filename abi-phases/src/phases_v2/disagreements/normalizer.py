@@ -23,6 +23,20 @@ A word is removed only when text stays after it: "experiencing" alone stays
 "experiencing". A ``no-effect`` claim stays ``no-effect``: reversing no effect
 gives no effect.
 
+A conditional statement, "If X, then Y.", has the direction ``if-then``. Its
+halves go through the same rules, so that "If people spend time alone, then
+..." and "spending time alone increases ..." can meet. When the words of one
+half reverse it ("If lower X, then Y"), the direction becomes
+``if-then-reversed``: Y goes with less of X. Two reversed halves cancel.
+
+A statement (a pass-1 conclusion with no effect) has one end: its text, only
+cleaned (:func:`normalize_statement`). The word rules are for the start of a
+process name, not of a sentence: "No gender differences were found" must keep
+its "no".
+
+These rules give the same ends as before for every relation: the id does not
+change, so the claims, ends and pairs made before stay valid.
+
 These are the words of English papers about processes. They are not a glossary
 of one field: they name quantity and occurrence, not what is measured.
 """
@@ -40,7 +54,12 @@ VERSION = "1"
 INCREASES = "increases"
 DECREASES = "decreases"
 NO_EFFECT = "no-effect"
-DIRECTIONS = (INCREASES, DECREASES, NO_EFFECT)
+#: "If X, then Y.": X goes with Y.
+IF_THEN = "if-then"
+#: A conditional whose halves' words reverse it: Y goes with less of X.
+IF_THEN_REVERSED = "if-then-reversed"
+EFFECT_DIRECTIONS = (INCREASES, DECREASES, NO_EFFECT)
+DIRECTIONS = (*EFFECT_DIRECTIONS, IF_THEN)
 
 ARTICLES: tuple[str, ...] = ("a", "an", "the")
 
@@ -188,12 +207,25 @@ def normalize_end(text: str) -> End:
             return End(current, reversed_)
 
 
+_REVERSED = {
+    INCREASES: DECREASES,
+    DECREASES: INCREASES,
+    IF_THEN: IF_THEN_REVERSED,
+    IF_THEN_REVERSED: IF_THEN,
+}
+
+
 def reverse(direction: str) -> str:
-    if direction == INCREASES:
-        return DECREASES
-    if direction == DECREASES:
-        return INCREASES
-    return direction
+    return _REVERSED.get(direction, direction)
+
+
+def normalize_statement(text: str) -> str:
+    """The one end of a statement: its text, cleaned. Raises ``ValueError``
+    when it is empty."""
+    cleaned = clean(text)
+    if not cleaned:
+        raise ValueError("The statement is empty once cleaned")
+    return cleaned
 
 
 def normalize_claim(subject: str, target: str, direction: str) -> NormalizedClaim:

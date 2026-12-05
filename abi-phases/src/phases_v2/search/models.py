@@ -160,6 +160,9 @@ class LinkHit:
     target_match: str | None = None
 
     a_claim_id: str | None = None
+    a_source: str | None = None
+    a_kind: str | None = None
+    a_statement: str | None = None
     a_subject: str | None = None
     a_direction: str | None = None
     a_target: str | None = None
@@ -184,6 +187,9 @@ class LinkHit:
     a_chunk_text: str | None = None
 
     b_claim_id: str | None = None
+    b_source: str | None = None
+    b_kind: str | None = None
+    b_statement: str | None = None
     b_subject: str | None = None
     b_direction: str | None = None
     b_target: str | None = None

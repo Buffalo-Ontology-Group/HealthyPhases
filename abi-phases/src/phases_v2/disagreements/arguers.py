@@ -7,8 +7,8 @@ each claim of one model one ``arguers`` row, with names where the data has
 them.
 
 **Which claims.** The pass-1 arguments (``arguments``: claim id
-``claim_id("argument", argument_id)``) and the relation claims of ``claims``
-that a succeeded pair judgement names.
+``claim_id("argument", argument_id)``), and the relation claims and the
+conditional statements of ``claims`` that a succeeded pair judgement names.
 
 **The kind.** A pass-1 argument keeps the arguer of its ``arguments`` row. A
 relation claim takes the reported flags of its pair judgements. Each
@@ -16,7 +16,9 @@ judgement gives the arguer again from the same quote, and the answers differ
 (on production, 2026-12-05, 82 of 1,348 linked claims were cited in some
 links and the paper's own in others), so a claim that any succeeded judgement
 calls ``cited`` is ``cited``: a claim that a paper only reports is never shown
-as the paper's own.
+as the paper's own. A conditional statement is ``unattributed``
+(``no_quote``): the prompt states it in its own words, with no quote, so
+nothing shows who argues it, and the pair judgements cannot tell either.
 
 **The names.**
 
@@ -59,6 +61,7 @@ from phases_v2.disagreements.citations import (
 )
 from phases_v2.disagreements.interfaces import (
     SOURCE_ARGUMENT,
+    SOURCE_CONDITIONAL,
     SOURCE_RELATION,
     ArguerStore,
 )
@@ -80,6 +83,7 @@ METHODS = (OPENALEX, PUBMED, REFERENCE_MATCH, UNRESOLVED)
 #: Why a claim has no names.
 NO_AUTHOR_RECORD = "no_author_record"  # this_paper: no PubMed or OpenAlex authors
 NOT_NAMED = "unattributed"  # no one the text names
+NO_QUOTE = "no_quote"  # a conditional statement: no text shows who argues it
 NO_CITATION = "no_citation"  # cited, with no citation text
 NUMBERED_CITATION = "numbered"  # "[12]": needs the reference list
 NO_YEAR = "no_year"  # "Smith et al." with no year
@@ -93,6 +97,7 @@ AMBIGUOUS = "ambiguous"  # several cited works have them
 REASONS = (
     NO_AUTHOR_RECORD,
     NOT_NAMED,
+    NO_QUOTE,
     NO_CITATION,
     NUMBERED_CITATION,
     NO_YEAR,
@@ -302,7 +307,9 @@ def arguer_row(
         row["citation"] = citation
         row.update(resolve_citation(citation, record, works, missing))
     else:
-        row["unresolved_reason"] = NOT_NAMED
+        row["unresolved_reason"] = (
+            NO_QUOTE if claim["source"] == SOURCE_CONDITIONAL else NOT_NAMED
+        )
     row["author_names"] = "; ".join(a["name"] for a in row["authors"]) or None
     validate_arguer(row)
     row["digest"] = digest(row)
@@ -371,6 +378,9 @@ def find_arguers(
         claim = {**relation, "source": SOURCE_RELATION}
         citation = citations_in(relation.get("quote")) if kind == CITED else None
         claims.append((claim, kind, "pair_judgements", citation))
+    for conditional in store.conditional_claims(model_id):
+        claim = {**conditional, "source": SOURCE_CONDITIONAL}
+        claims.append((claim, UNATTRIBUTED, "conditional_statement", None))
 
     records = store.papers(sorted({c["paper_id"] for c, *_ in claims}))
     cited_ids = sorted(
