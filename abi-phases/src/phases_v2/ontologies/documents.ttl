@@ -453,3 +453,139 @@ phases-doc:ExtractedItemShape rdf:type sh:NodeShape ;
     sh:maxCount 1 ;
   ] ;
   rdfs:label "Extracted item shape"@en .
+#################################################################
+#    Arguments (phases_v2, graph phases/v2/arguments)
+#
+#    ARGO (argo.ttl) names the claims, arguments, acts and links. These
+#    terms are the ones ARGO lacks: where a claim is stated, who argues it,
+#    and the judgement that gives a link between two claims.
+#################################################################
+
+phases-doc:Author rdf:type owl:Class ;
+  rdfs:subClassOf obo:BFO_0000040 ;
+  rdfs:label "author"@en ;
+  rdfs:comment "A person who wrote a paper or a cited work, and so argues its claims. The model that reads a paper is never an author."@en .
+
+phases-doc:Work rdf:type owl:Class ;
+  rdfs:subClassOf obo:BFO_0000031 ;
+  rdfs:label "work"@en ;
+  rdfs:comment "A published work that a paper cites (an OpenAlex work), the source of a claim that the paper only reports."@en .
+
+phases-doc:LinkJudgement rdf:type owl:Class ;
+  rdfs:subClassOf obo:BFO_0000031 ;
+  rdfs:label "link judgement"@en ;
+  rdfs:comment "The answer of a model, given a prompt version, that two claims of two papers stand in an ARGO link (supports, contradicts or undermines). Provenance only: the model is not an arguer."@en .
+
+phases-doc:stated_in rdf:type owl:ObjectProperty ;
+  rdfs:label "stated in"@en ;
+  rdfs:comment "Relates a sentence content to a chunk or a paper whose text states it. BFO 'generically depends on' is not used: its bearer must be an independent continuant, and chunks and papers here are generically dependent continuants."@en .
+
+phases-doc:from_extraction rdf:type owl:ObjectProperty ;
+  rdfs:range phases-doc:Extraction ;
+  rdfs:label "from extraction"@en ;
+  rdfs:comment "Relates a claim to the Extraction (chunk, model and prompt version) that found it. Provenance only."@en .
+
+phases-doc:has_arguer rdf:type owl:ObjectProperty ;
+  rdfs:subPropertyOf obo:BFO_0000057 ;
+  rdfs:range phases-doc:Author ;
+  rdfs:label "has arguer"@en ;
+  rdfs:comment "Relates an ARGO act (of argument creation, affirming or accepting) to an author who performs it: the authors of the paper, or of the work it cites."@en .
+
+phases-doc:argued_in_work rdf:type owl:ObjectProperty ;
+  rdfs:range phases-doc:Work ;
+  rdfs:label "argued in work"@en ;
+  rdfs:comment "Relates the act of argument creation of a cited claim to the cited work that argues it."@en .
+
+phases-doc:argument_of_paper rdf:type owl:ObjectProperty ;
+  rdfs:range phases-doc:PDFPaperFile ;
+  rdfs:label "argument of paper"@en ;
+  rdfs:comment "Relates the ARGO complex argument of a paper to the paper. Its proper parts are the arguments of the claims the paper's authors make; claims the paper only reports (cited) are not parts."@en .
+
+phases-doc:claim_a rdf:type owl:ObjectProperty ;
+  rdfs:domain phases-doc:LinkJudgement ;
+  rdfs:label "claim a"@en ;
+  rdfs:comment "Relates a link judgement to its claim A, the claim with the lower claim id."@en .
+
+phases-doc:claim_b rdf:type owl:ObjectProperty ;
+  rdfs:domain phases-doc:LinkJudgement ;
+  rdfs:label "claim b"@en ;
+  rdfs:comment "Relates a link judgement to its claim B."@en .
+
+phases-doc:statement_text rdf:type owl:DatatypeProperty ;
+  rdfs:range xsd:string ;
+  rdfs:label "statement text"@en ;
+  rdfs:comment "The text of a sentence content (a claim, a premise or a supposition), as the paper or the extraction states it."@en .
+
+phases-doc:quote rdf:type owl:DatatypeProperty ;
+  rdfs:range xsd:string ;
+  rdfs:label "quote"@en ;
+  rdfs:comment "The words of the chunk, verbatim, that state a sentence content."@en .
+
+phases-doc:arguer_kind rdf:type owl:DatatypeProperty ;
+  rdfs:range xsd:string ;
+  rdfs:label "arguer kind"@en ;
+  rdfs:comment "Who argues a claim: this_paper (the paper's authors), cited (a source the paper cites) or unattributed."@en .
+
+phases-doc:citation rdf:type owl:DatatypeProperty ;
+  rdfs:range xsd:string ;
+  rdfs:label "citation"@en ;
+  rdfs:comment "The citation of a cited claim, as the paper writes it."@en .
+
+phases-doc:orcid rdf:type owl:DatatypeProperty ;
+  rdfs:domain phases-doc:Author ;
+  rdfs:range xsd:string ;
+  rdfs:label "ORCID"@en ;
+  rdfs:comment "The ORCID URL of an author."@en .
+
+phases-doc:publication_year rdf:type owl:DatatypeProperty ;
+  rdfs:domain phases-doc:Work ;
+  rdfs:range xsd:integer ;
+  rdfs:label "publication year"@en .
+
+phases-doc:link_name rdf:type owl:DatatypeProperty ;
+  rdfs:domain phases-doc:LinkJudgement ;
+  rdfs:range xsd:string ;
+  rdfs:label "link name"@en ;
+  rdfs:comment "The ARGO local name of the judged link: supports, contradicts or undermines."@en .
+
+phases-doc:link_direction rdf:type owl:DatatypeProperty ;
+  rdfs:domain phases-doc:LinkJudgement ;
+  rdfs:range xsd:string ;
+  rdfs:label "link direction"@en ;
+  rdfs:comment "a_to_b (claim A is the subject of the link), b_to_a, or both."@en .
+
+phases-doc:match_method rdf:type owl:DatatypeProperty ;
+  rdfs:domain phases-doc:LinkJudgement ;
+  rdfs:range xsd:string ;
+  rdfs:label "match method"@en ;
+  rdfs:comment "How the two claims were found as a candidate pair (embedding_knn)."@en .
+
+phases-doc:match_score rdf:type owl:DatatypeProperty ;
+  rdfs:domain phases-doc:LinkJudgement ;
+  rdfs:range xsd:double ;
+  rdfs:label "match score"@en ;
+  rdfs:comment "How near the ends (subject and target) of the two claims are."@en .
+
+phases-doc:subject_match rdf:type owl:DatatypeProperty ;
+  rdfs:domain phases-doc:LinkJudgement ;
+  rdfs:range xsd:string ;
+  rdfs:label "subject match"@en ;
+  rdfs:comment "Whether the subjects of the two claims are the same thing: same, broader, narrower or different."@en .
+
+phases-doc:target_match rdf:type owl:DatatypeProperty ;
+  rdfs:domain phases-doc:LinkJudgement ;
+  rdfs:range xsd:string ;
+  rdfs:label "target match"@en ;
+  rdfs:comment "Whether the targets of the two claims are the same thing: same, broader, narrower or different."@en .
+
+phases-doc:judged_by_model rdf:type owl:DatatypeProperty ;
+  rdfs:domain phases-doc:LinkJudgement ;
+  rdfs:range xsd:string ;
+  rdfs:label "judged by model"@en ;
+  rdfs:comment "The declared model id that gave the judgement."@en .
+
+phases-doc:judged_with_prompt rdf:type owl:DatatypeProperty ;
+  rdfs:domain phases-doc:LinkJudgement ;
+  rdfs:range xsd:string ;
+  rdfs:label "judged with prompt"@en ;
+  rdfs:comment "The prompt version (prompt id) of the judgement."@en .

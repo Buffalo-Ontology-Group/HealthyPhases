@@ -144,3 +144,18 @@ def test_link_id_comes_from_its_judgement():
     assert identity.link_id("j1") == identity.link_id("j1")
     assert identity.link_id("j1") != identity.link_id("j2")
     assert identity.link_id("j1") != identity.end_id("j1")
+
+
+def test_a_content_is_its_chunk_and_its_text_whatever_the_spaces():
+    from phases_v2.identity import content_id
+
+    assert content_id("c1", "being  alone\n helps") == content_id(
+        "c1", "being alone helps"
+    )
+    assert content_id("c1", "x") != content_id("c2", "x")
+
+
+def test_an_author_known_by_name_only_is_named_within_a_scope():
+    from phases_v2.identity import named_author_id
+
+    assert named_author_id("p1", "J Smith") != named_author_id("p2", "J Smith")

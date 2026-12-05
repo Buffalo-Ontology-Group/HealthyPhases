@@ -123,3 +123,16 @@ def judgement_id(claim_a: str, claim_b: str, model: str, prompt: str) -> str:
 def link_id(judgement: str) -> str:
     """The link one judgement gives: a judgement gives at most one."""
     return _sha256(_join("link", judgement).encode())
+
+
+def content_id(chunk: str, text: str) -> str:
+    """A premise or a supposition: a sentence content stated in a chunk. The
+    same text in one chunk is one content, whichever argument uses it (ARGO:
+    one sentence content can be a premise in several arguments)."""
+    return _sha256(_join("content", chunk, " ".join(text.split())).encode())
+
+
+def named_author_id(scope: str, name: str) -> str:
+    """An author known by name only, within the paper or the work that names
+    them: two people can share a name, so a name alone names no one."""
+    return _sha256(_join("author", scope, name).encode())
