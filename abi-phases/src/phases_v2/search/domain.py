@@ -10,11 +10,13 @@ from __future__ import annotations
 from collections.abc import Iterator
 
 from phases_v2.search.interfaces import (
+    IClaimLinksPort,
+    IEndMatchPort,
     IExtractedItemsPort,
     INativeSemanticIndexPort,
     ISemanticIndexPort,
 )
-from phases_v2.search.models import SearchHit
+from phases_v2.search.models import LinkHit, LinkQuery, SearchHit
 from phases_v2.search.paths import matches_path
 from phases_v2.search.result_cache import SearchResultCache
 from phases_v2.search.search_keywords import tokenize
@@ -23,6 +25,16 @@ from phases_v2.search.search_keywords import tokenize
 # facet doesn't starve the result set.
 _SEMANTIC_OVERFETCH = 4
 _MAX_K = 100
+#: The Disagreements search matches the query to a claim end by embedding at
+#: this cosine similarity or above, unless the request gives its own minimum
+#: score. Provisional, like the candidate threshold of the pairs: checked on
+#: the known case ("loneliness", "spending time alone"), see the README.
+DEFAULT_END_THRESHOLD = 0.6
+_EXPORT_PAGE = 500
+
+
+class DisagreementsUnavailable(RuntimeError):
+    """This deployment has no claim links to search."""
 
 
 class SearchService:
@@ -33,12 +45,18 @@ class SearchService:
         cache: SearchResultCache | None = None,
         snapshot: int | None = None,
         native_index: INativeSemanticIndexPort | None = None,
+        claim_links: IClaimLinksPort | None = None,
+        end_match: IEndMatchPort | None = None,
+        end_threshold: float = DEFAULT_END_THRESHOLD,
     ):
         self._index = semantic_index
         self._items = extracted_items
         self._cache = cache if cache is not None else SearchResultCache()
         self._snapshot = snapshot
         self._native_index = native_index
+        self._links = claim_links
+        self._end_match = end_match
+        self._end_threshold = end_threshold
 
     def download_paper(self, item_id: str) -> tuple[str, bytes]:
         return self._items.download_paper(item_id)
@@ -136,7 +154,70 @@ class SearchService:
             self._cache,
             version,
             self._native_index,
+            None if self._links is None else self._links.at_snapshot(version),
+            self._end_match,
+            self._end_threshold,
         ), version
+
+    def _link_query(
+        self, query, score_threshold, links, arguers, models, paths, papers
+    ) -> tuple[IClaimLinksPort, LinkQuery] | None:
+        """The links port and what it needs, or ``None`` when no paper is in
+        scope.
+
+        The query is embedded once per query and minimum score, then reused
+        by every page and the export while the cache keeps it.
+        """
+        port = self._links
+        if port is None:
+            raise DisagreementsUnavailable(
+                "Disagreements search needs the claim links datasets."
+            )
+        query = (query or "").strip()
+        scope = _scope(
+            self._items.paper_ids_for_paths(paths) if paths else None, papers
+        )
+        if scope == []:
+            return None
+        ends: tuple[tuple[str, float], ...] = ()
+        if query and self._end_match is not None:
+            threshold = (
+                self._end_threshold if score_threshold is None else score_threshold
+            )
+            matcher = self._end_match
+            ends = self._cache.get_or_compute(
+                ("claim_ends", query, threshold),
+                lambda: tuple(matcher.match(query, threshold)),
+            )
+        return port, LinkQuery(
+            tokens=tuple(tokenize(query)),
+            end_scores=ends,
+            matches_all=not query,
+            links=tuple(sorted(set(links or []))),
+            arguers=tuple(sorted(set(arguers or []))),
+            models=tuple(sorted(set(models or []))),
+            papers=None if scope is None else tuple(scope),
+        )
+
+    def _links_page(
+        self,
+        query,
+        limit,
+        offset,
+        score_threshold,
+        links,
+        arguers,
+        models,
+        paths,
+        papers,
+    ) -> tuple[list[LinkHit], int]:
+        found = self._link_query(
+            query, score_threshold, links, arguers, models, paths, papers
+        )
+        if found is None:
+            return [], 0
+        port, link_query = found
+        return port.links_page(link_query, limit, offset)
 
     def _key(self, mode, query, threshold, prompts, models, paths, papers=None):
         return (
@@ -219,14 +300,29 @@ class SearchService:
         subject="",
         participant="",
         papers=None,
-    ) -> tuple[list[SearchHit], int]:
+        links=None,
+        arguers=None,
+    ) -> tuple[list[SearchHit] | list[LinkHit], int]:
         """One page of results. ``papers`` limits them to those paper ids.
 
         ``None`` means every paper; an empty list means none, so a collection
         with no ingested papers finds nothing rather than everything.
+        ``links`` and ``arguers`` filter the ``disagreements`` mode only.
         """
         if papers is not None and not papers:
             return [], 0
+        if mode == "disagreements":
+            return self._links_page(
+                query,
+                limit,
+                offset,
+                score_threshold,
+                links,
+                arguers,
+                models,
+                paths,
+                papers,
+            )
         if mode == "effects":
             return self._items.effects_page(
                 query,
@@ -289,8 +385,15 @@ class SearchService:
         subject="",
         participant="",
         papers=None,
-    ) -> Iterator[SearchHit]:
+        links=None,
+        arguers=None,
+    ) -> Iterator[SearchHit] | Iterator[LinkHit]:
         if papers is not None and not papers:
+            return
+        if mode == "disagreements":
+            yield from self._all_links(
+                query, score_threshold, links, arguers, models, paths, papers
+            )
             return
         if mode == "effects":
             offset = 0
@@ -360,6 +463,25 @@ class SearchService:
             if len(rows) < 500:
                 break
             offset += len(rows)
+
+    def _all_links(
+        self, query, score_threshold, links, arguers, models, paths, papers
+    ) -> Iterator[LinkHit]:
+        found = self._link_query(
+            query, score_threshold, links, arguers, models, paths, papers
+        )
+        if found is None:
+            return
+        port, link_query = found
+        offset = 0
+        while True:
+            hits, total = port.links_page(link_query, _EXPORT_PAGE, offset)
+            yield from hits
+            offset += len(hits)
+            if offset >= total:
+                return
+            if not hits:
+                raise RuntimeError("Links changed during export; please retry")
 
     def list_prompts(self) -> list[str]:
         return self._items.list_prompts()
