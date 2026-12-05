@@ -831,6 +831,11 @@ def test_claims_of_different_sources_pair_and_statements_pair_only_together():
     statements = pairs[frozenset((a2, a3))]
     assert statements["subject_similarity"] == statements["score"] == 1.0
     assert statements["target_similarity"] is None
+    assert statements["subject_threshold"] == CandidateRule().statement_threshold
+    assert statements["target_threshold"] is None
+    effects = pairs[frozenset((r1, a1))]
+    assert effects["subject_threshold"] == CandidateRule().subject_threshold
+    assert effects["target_threshold"] == CandidateRule().target_threshold
     assert report.candidates == 4 and report.pairs_written == 4
 
     writes, calls = len(store.writes), embedder.calls
@@ -839,6 +844,19 @@ def test_claims_of_different_sources_pair_and_statements_pair_only_together():
     assert embedder.calls == calls, "a second run must embed nothing"
     assert second.claims_new == 0 and second.pairs_new == 0
     assert second.candidates == 4
+
+
+def test_two_statements_store_the_statement_threshold_that_found_them():
+    store = FakeClaimStore(
+        arguments=[
+            argument("a1", "p1", "Solitude helps."),
+            argument("a2", "p2", "Solitude helps."),
+        ]
+    )
+    rule = CandidateRule(sources=(SOURCE_ARGUMENT,), statement_threshold=0.9)
+    run(store, rule=rule)
+    [pair] = store.pairs.values()
+    assert pair["subject_threshold"] == 0.9 and pair["target_threshold"] is None
 
 
 def test_a_statement_never_pairs_with_an_effect_of_the_same_text():

@@ -417,3 +417,39 @@ def test_judge_all_estimates_every_prompt_then_runs_each_under_one_cap(rows):
     assert [r.estimate.calls for r in again] == [0, 0] and model.calls == 3
     only = judge_all(engine, pairs="mixed", estimate_only=True, **common)
     assert [r.prompt_id for r in only] == [reports[1].prompt_id]
+
+
+def test_judge_all_stops_a_later_prompt_with_a_report_when_the_cap_left_is_short(
+    rows,
+):
+    """The effect prompt spends more than its estimate (each pair is asked
+    again after an invalid answer), so the cap left is below the estimate of
+    the mixed prompt: that prompt stops before any call, with a report, and
+    the rows of the effect prompt stay written."""
+    from phases_v2.disagreements.judgement_factory import judge_all
+
+    rows.write_rows(
+        "claims",
+        [claim("c4", "p4") | {"kind": "conditional", "direction": "if-then"}],
+    )
+    rows.write_rows("claim_pairs", [candidate("c1", "c4", "p1", "p4")])
+    engine = SimpleNamespace(services=SimpleNamespace(dataset=rows._dataset))
+    invalid = json.dumps(LINK | {"link": "maybe"})
+    model = ScriptedPairModel(lambda prompt, n: invalid if n <= 2 else json.dumps(LINK))
+    common = dict(
+        model_id=MODEL, model=model, count_tokens=lambda texts: 1000 * len(texts),
+        log=lambda _m: None, workers=1,
+    )  # fmt: skip
+    estimates = judge_all(engine, estimate_only=True, **common)
+    # Room for both estimates, but not for the answers asked again.
+    cap = sum(r.estimate.usd for r in estimates) * 1.01
+
+    reports = judge_all(engine, max_usd=cap, **common)
+
+    effect, mixed = reports
+    assert effect.succeeded == 2 and effect.usd > estimates[0].estimate.usd
+    assert mixed.stopped == "estimate above the cap"
+    assert mixed.calls == 0 and mixed.judgements_written == 0
+    assert model.calls == 4
+    left = judge_all(engine, estimate_only=True, **common)
+    assert [r.estimate.calls for r in left] == [0, 1]

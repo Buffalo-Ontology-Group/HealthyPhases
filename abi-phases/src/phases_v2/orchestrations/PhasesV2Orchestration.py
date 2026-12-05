@@ -668,6 +668,10 @@ def judge_claim_pairs_op(context: dg.OpExecutionContext, config: JudgeClaimPairs
             "failed": sum(r.failed for r in reports),
             "links_written": sum(r.links_written for r in reports),
             "prompts": ", ".join(r.prompt_id for r in reports),
+            # A prompt stopped by the cap left: its pairs wait for a next run.
+            "stopped": ", ".join(
+                f"{r.prompt_id}: {r.stopped}" for r in reports if r.stopped
+            ),
         }
     )
 

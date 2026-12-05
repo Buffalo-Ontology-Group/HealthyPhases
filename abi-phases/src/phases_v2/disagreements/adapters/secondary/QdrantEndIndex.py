@@ -118,7 +118,7 @@ class QdrantEndIndex:
         groups = [list(end_ids)] if among is None else [list(g) for g in among]
         # The queries first, so that their rows are the first rows.
         keys = list(dict.fromkeys([*end_ids, *(key for g in groups for key in g)]))
-        if len(keys) < len(end_ids):
+        if len(set(end_ids)) != len(end_ids):
             raise ValueError("end_ids must not repeat an end")
         matrix = self.vectors(keys)
         row_of = {key: row for row, key in enumerate(keys)}

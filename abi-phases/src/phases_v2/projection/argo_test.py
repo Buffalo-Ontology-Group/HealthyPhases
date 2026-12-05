@@ -279,6 +279,59 @@ def test_a_conditional_is_its_sentence_with_no_premise_and_links_like_a_relation
     assert report.links == 4
 
 
+def test_a_link_never_marks_a_conditional_cited():
+    """The mixed prompt can answer ``cited`` for a conditional; the search
+    ignores that vote, and so does the graph."""
+    reader = argo_fixture()
+    reader.claim_rows.append(
+        dict(
+            reader.claim_rows[0],
+            claim_id="cond",
+            source="conditional",
+            source_id="item-cond",
+            kind="conditional",
+            statement="If adults spend time alone, then adults feel lonely.",
+            direction="if-then",
+            quote=None,
+        )
+    )
+    reader.arguer_rows.append(
+        {
+            "claim_id": "cond",
+            "paper_id": "pA",
+            "kind": "unattributed",
+            "citation": None,
+            "cited_work_id": None,
+            "cited_work_title": None,
+            "cited_work_year": None,
+            "authors": [],
+        }
+    )
+    reader.link_rows.append(
+        dict(
+            reader.link_rows[0],
+            link_id="lm",
+            judgement_id="j-lm",
+            argo_name="supports",
+            claim_a_id="b1",
+            claim_b_id="cond",
+            arguer_a="this_paper",
+            arguer_b="cited",
+        )
+    )
+
+    _report, _reader, store, _ledger = _run(reader)
+    graph = store.triples(ARGUMENTS)
+
+    kinds = [
+        o
+        for s, p, o in graph
+        if s == v.act_uri("creation", "cond") and p == DOC.arguer_kind
+    ]
+    assert kinds == [Literal("unattributed")]
+    assert (v.claim_uri("b1"), ARGO.supports, v.claim_uri("cond")) in graph
+
+
 def test_a_link_of_a_prompt_not_named_does_not_show():
     report, _reader, store, _ledger = _run(prompt_ids=("pair_judgement_other",))
 
