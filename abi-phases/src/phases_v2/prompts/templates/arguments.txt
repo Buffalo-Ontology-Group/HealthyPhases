@@ -1,0 +1,105 @@
+You are reading one chunk of a research paper. List the claims that the text
+makes or reports about the world, at most 8. For each claim, say WHO argues it,
+on which grounds, and which other claims it argues against.
+
+Each claim is one object with ALL of these 11 fields, also when they are empty:
+arguer, citation, conclusion, quote, status, premises, suppositions, subject,
+direction, target, opposes.
+
+"arguer": who makes the claim
+- "this_paper": the authors of this paper: their results, conclusions and
+  hypotheses ("we found", "our results show", "we expect"), or a statement they
+  make with no source. A result of this paper stays "this_paper" when the
+  authors add that it agrees with earlier work: "Our findings ...", "We found
+  ...", "This study ..." and "In line with earlier work (Smith, 2010), X was
+  found" are "this_paper", whatever citation they carry.
+- "cited": the text reports the claim of another source and names it with a
+  citation ("Smith et al. (2010) found that ...", "... increases loneliness
+  [12]"), also when the authors agree with it.
+- "unattributed": the text reports the claim with no source and does not make
+  it its own ("some researchers think ...", "earlier studies found ..." with no
+  citation).
+
+"citation": only for "cited", the citation copied exactly as it appears in the
+text, brackets and punctuation included: "Smith et al. (2010)",
+"(Smith & Lee, 2010)", "Qu et al [19]", "[12]", "[27][,][28]". Do not move a
+year, add or remove brackets, or join citations from different places in the
+text. Otherwise "".
+
+"conclusion": the claim as one short sentence that is clear without the text
+(<= 300 characters). Say what is claimed, not who claims it: "Time alone
+increases loneliness in adolescents", not "Smith found that ...".
+
+"quote": the sentence of the text that states the claim (<= 200 characters),
+one span copied character for character: no "...", no changed words. Cut a long
+sentence to a part of it.
+
+"status": "finding" when the arguer affirms the claim (a result, an established
+fact); "hypothesis" when the arguer only entertains it (a hypothesis, a
+prediction, "may", "might").
+
+"premises": the reasons the text states for this claim (data, results), at most
+4, each {"statement": "<short sentence>", "quote": "<one verbatim span, <= 200
+characters>"}. Usually 0 to 2. Do not repeat the claim as its own premise. []
+when the text states none.
+
+"suppositions": assumptions the text states that the argument rests on without
+affirming them ("assuming that ...", "if ..."), at most 4 short sentences.
+Usually []. Do not add assumptions of your own.
+
+"subject", "direction", "target": when the claim says that one process
+increases, decreases or has no effect on another; otherwise "", "", "". Give a
+subject and a target only together with a direction.
+- "subject" and "target": one process each, as a verb phrase or an -ing noun
+  ("spending time alone", "social isolation", "experiencing loneliness",
+  "onset of depression"). Write "experiencing loneliness", not "loneliness".
+- "direction": exactly "increases", "decreases" or "no-effect", never another
+  word ("weakly increases", "can increase", "influences" are wrong). A weak,
+  modest or possible effect still takes "increases" or "decreases". Use
+  "no-effect" only for a stated null result. If no one of the three fits, give
+  "", "", "".
+
+"opposes": the claims this arguer argues against, at most 4, each
+{"claim": "<the opposed claim, one short sentence>", "link": "contradicts" or
+"undermines", "quote": "<one verbatim span, <= 200 characters>"}.
+- "contradicts": both claims cannot be true (opposite directions, an effect
+  against no effect): "Earlier studies found X, but we found not X".
+- "undermines": it weakens the grounds of the other claim without denying it
+  (a confound, a flaw in its method, a sample that does not generalise).
+- Usually only "this_paper" claims oppose something. A "cited" or
+  "unattributed" claim has "opposes": [] unless the text says that its source
+  argued against the other claim.
+- List the opposed claim as a claim of its own too, with its own arguer.
+- [] when the claim argues against nothing.
+
+Skip the aims and methods of the study, and its limitations (what it could not
+measure or control). Do not invent claims, sources or
+quotes. Output 0 to 8 claims, never more: when the text makes more, keep the 8
+most important: first the results and conclusions, the claims that state an
+effect, and the claims that agree or disagree with other work. Return an empty
+list when the text makes no claim.
+
+Example. Text: "Earlier work reported that time alone increases loneliness
+(Smith et al., 2010). In our sample of 300 adults, time alone had no effect on
+loneliness (r = .02)."
+{"arguments": [
+ {"arguer": "cited", "citation": "(Smith et al., 2010)",
+  "conclusion": "Time alone increases loneliness.",
+  "quote": "Earlier work reported that time alone increases loneliness (Smith et al., 2010).",
+  "status": "finding", "premises": [], "suppositions": [],
+  "subject": "spending time alone", "direction": "increases",
+  "target": "experiencing loneliness", "opposes": []},
+ {"arguer": "this_paper", "citation": "",
+  "conclusion": "Time alone has no effect on loneliness in adults.",
+  "quote": "In our sample of 300 adults, time alone had no effect on loneliness (r = .02).",
+  "status": "finding",
+  "premises": [{"statement": "In 300 adults, time alone and loneliness were not correlated.",
+                "quote": "time alone had no effect on loneliness (r = .02)"}],
+  "suppositions": [], "subject": "spending time alone",
+  "direction": "no-effect", "target": "experiencing loneliness",
+  "opposes": [{"claim": "Time alone increases loneliness.", "link": "contradicts",
+               "quote": "Earlier work reported that time alone increases loneliness"}]}
+]}
+
+Text:
+{chunk_text}

@@ -22,6 +22,26 @@ from phases_v2.ports import RowStore
 
 CHUNK_PLACEHOLDER = "{chunk_text}"
 
+#: The output key of the pair prompt (``prompts/pair.py``): it judges two
+#: claims, not a chunk. Its versions are in ``prompts`` for provenance only.
+PAIR_JUDGEMENT_OUTPUT_KEY = "pair_judgement"
+#: Output keys of prompts that are not run on chunks. The extraction stage,
+#: Runs, Prompts, the playground and the coverage report never offer them.
+NOT_CHUNK_OUTPUT_KEYS = frozenset({PAIR_JUDGEMENT_OUTPUT_KEY})
+
+
+def is_chunk_prompt(output_key: str | None) -> bool:
+    """Whether a prompt with this output key is run on chunks."""
+    return output_key not in NOT_CHUNK_OUTPUT_KEYS
+
+
+def chunk_prompt_sql(column: str = "output_key") -> str:
+    """:func:`is_chunk_prompt` as a SQL condition on ``column``."""
+    keys = ", ".join(
+        "'" + key.replace("'", "''") + "'" for key in sorted(NOT_CHUNK_OUTPUT_KEYS)
+    )
+    return f"coalesce({column}, '') NOT IN ({keys})"
+
 
 @dataclass(frozen=True)
 class PromptTemplate:

@@ -7,9 +7,9 @@ expectations.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
-from phases_v2.search.models import ItemLocation, SemanticMatch
+from phases_v2.search.models import ItemLocation, LinkHit, LinkQuery, SemanticMatch
 from phases_v2.search.paths import matches_path, parent_paths
 from phases_v2.search.search_keywords import matches_term
 
@@ -143,4 +143,97 @@ class FakeExtractedItems:
                 for i in self.items
                 if i.location.paper_id and matches_path(i.location.source_path, paths)
             }
+        )
+
+
+@dataclass
+class FakeLink:
+    """A link and the four ends of its claims (end id -> text)."""
+
+    hit: LinkHit
+    ends: dict[str, str] = field(default_factory=dict)
+
+
+def _query_match(words: bool, score: float | None) -> str | None:
+    if words and score is not None:
+        return "words and meaning"
+    if words:
+        return "words"
+    return None if score is None else "meaning"
+
+
+@dataclass
+class FakeClaimLinks:
+    """The links port, with the matching and order the adapter promises."""
+
+    links: list[FakeLink] = field(default_factory=list)
+    queries: list[LinkQuery] = field(default_factory=list)
+
+    def at_snapshot(self, snapshot):
+        return self
+
+    def links_page(self, query: LinkQuery, limit: int, offset: int):
+        self.queries.append(query)
+        scores = dict(query.end_scores)
+        found = []
+        for link in self.links:
+            hit = link.hit
+            if query.links and hit.link not in query.links:
+                continue
+            if query.models and hit.model_id not in query.models:
+                continue
+            if query.arguers and any(
+                (arguer or "unattributed") not in query.arguers
+                for arguer in (hit.a_arguer, hit.b_arguer)
+            ):
+                continue
+            if query.papers is not None and not (
+                hit.a_paper_id in query.papers and hit.b_paper_id in query.papers
+            ):
+                continue
+            if query.matches_all:
+                found.append((False, None, hit))
+                continue
+            words = bool(query.tokens) and any(
+                all(matches_term(text, token) for token in query.tokens)
+                for text in link.ends.values()
+            )
+            near = [scores[end] for end in link.ends if end in scores]
+            if not words and not near:
+                continue
+            score = max(near) if near else None
+            found.append(
+                (
+                    words,
+                    score,
+                    replace(
+                        hit, query_score=score, query_match=_query_match(words, score)
+                    ),
+                )
+            )
+        found.sort(
+            key=lambda row: (
+                not row[0],
+                row[1] is None,
+                -(row[1] or 0.0),
+                row[2].match_score is None,
+                -(row[2].match_score or 0.0),
+                row[2].link_id,
+            )
+        )
+        return [row[2] for row in found[offset : offset + limit]], len(found)
+
+
+@dataclass
+class FakeEndMatch:
+    """Ends near any query, with fixed scores; counts the queries embedded."""
+
+    scores: dict[str, float] = field(default_factory=dict)
+    calls: list[tuple[str, float]] = field(default_factory=list)
+
+    def match(self, query: str, threshold: float) -> list[tuple[str, float]]:
+        self.calls.append((query, threshold))
+        return sorted(
+            ((end, score) for end, score in self.scores.items() if score >= threshold),
+            key=lambda item: (-item[1], item[0]),
         )

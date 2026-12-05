@@ -18,6 +18,7 @@ state no run is working on.
 
 import dagster as dg
 from naas_abi_core.orchestrations.DagsterOrchestration import DagsterOrchestration
+from pydantic import model_validator
 
 SENSOR_INTERVAL_SECONDS = 30
 REQUEST_TAG = "phases_v2/request_id"
@@ -192,6 +193,17 @@ def project_relations_op(context: dg.OpExecutionContext, after: dict) -> dict:
 
 
 @dg.op
+def project_arguments_op(context: dg.OpExecutionContext, after: dict) -> dict:
+    from dataclasses import asdict
+
+    from phases_v2.projection.factory import project_to_arguments
+
+    report = project_to_arguments(_engine(), paper_ids=after.get("paper_ids"))
+    context.log.info(f"Arguments: {asdict(report)}")
+    return {**asdict(report), "paper_ids": after.get("paper_ids")}
+
+
+@dg.op
 def project_graph_op(context: dg.OpExecutionContext, after: dict) -> dict:
     from phases_v2.projection.factory import project_to_graph
 
@@ -220,6 +232,11 @@ def backfill_relations_job():
     project_relations_op(after=start_op())
 
 
+@dg.job(name="phases_v2_backfill_arguments")
+def backfill_arguments_job():
+    project_arguments_op(after=start_op())
+
+
 @dg.job(name="phases_v2_ingest_papers")
 def ingest_papers_job():
     ingest_papers_op(after=start_op())
@@ -238,7 +255,9 @@ def chunk_papers_job():
     tags={"dagster/concurrency_key": "phases_v2_extraction"},
 )
 def run_extraction_job():
-    project_relations_op(after=run_extraction_op(after=start_op()))
+    project_arguments_op(
+        after=project_relations_op(after=run_extraction_op(after=start_op()))
+    )
 
 
 @dg.job(name="phases_v2_project_graph")
@@ -293,7 +312,8 @@ def full_pipeline_job():
     chunked = chunk_papers_op(after=ingested)
     extracted = run_extraction_op(after=chunked)
     relations = project_relations_op(after=extracted)
-    projected = project_graph_op(after=relations)
+    arguments = project_arguments_op(after=relations)
+    projected = project_graph_op(after=arguments)
     embedded = project_vectors_op(after=projected)
     complete_request_op(after=embedded)
 
@@ -416,6 +436,246 @@ def refresh_vector_metadata_job():
     refresh_vector_metadata_op()
 
 
+class ClaimPairsConfig(dg.Config):
+    """One model's relations, pass-1 arguments and conditional statements
+    into claims, ends and candidate pairs.
+
+    ``model_id`` has no default: the model comes from the declared models,
+    never from a literal here. Thresholds, k and the sources default to the
+    provisional rule in ``disagreements.domain``.
+    """
+
+    model_id: str
+    k: int | None = None
+    subject_threshold: float | None = None
+    target_threshold: float | None = None
+    statement_threshold: float | None = None
+    sources: list[str] | None = None
+    max_usd: float | None = None
+    paper_ids: list[str] | None = None
+    collection_id: str = ""
+    dry_run: bool = False
+    ends_only: bool = False
+
+    @model_validator(mode="after")
+    def _one_mode(self) -> "ClaimPairsConfig":
+        if self.dry_run and self.ends_only:
+            raise ValueError("dry_run and ends_only cannot be combined")
+        return self
+
+
+@dg.op
+def find_claim_pairs_op(context: dg.OpExecutionContext, config: ClaimPairsConfig):
+    from dataclasses import asdict
+
+    from phases_v2.disagreements.factory import find_pairs
+
+    options = {
+        name: value
+        for name in (
+            "k",
+            "subject_threshold",
+            "target_threshold",
+            "statement_threshold",
+            "max_usd",
+        )
+        if (value := getattr(config, name)) is not None
+    }
+    if config.sources is not None:
+        options["sources"] = tuple(config.sources)
+    report = find_pairs(
+        _engine(),
+        model_id=config.model_id,
+        paper_ids=config.paper_ids,
+        collection_id=config.collection_id or None,
+        dry_run=config.dry_run,
+        ends_only=config.ends_only,
+        log=context.log.info,
+        **options,
+    )
+    context.log.info(f"Claim pairs: {asdict(report)}")
+    context.add_output_metadata(
+        {
+            "claims_written": report.claims_written,
+            "ends_embedded": report.embedded,
+            "embedding_usd_estimate": report.estimate.usd,
+            "candidates": report.candidates,
+            "pairs_written": report.pairs_written,
+        }
+    )
+
+
+@dg.job(
+    name="phases_v2_find_claim_pairs",
+    # Started by hand only: it is not part of the full pipeline. It shares
+    # the extraction runs' concurrency key, so a limit on that key keeps it
+    # from writing while they write.
+    tags={"dagster/concurrency_key": "phases_v2_extraction"},
+)
+def find_claim_pairs_job():
+    find_claim_pairs_op()
+
+
+class JudgeClaimPairsConfig(dg.Config):
+    """The candidate pairs of one rule judged by one model with the current
+    pair prompts (two effects; pairs with a conditional or a statement).
+
+    ``model_id`` has no default: the model comes from the declared models
+    (with a price), never from a literal here. ``rule_id`` defaults to the
+    current candidate rule; ``max_usd`` to the stage's cap, for every prompt
+    together; ``pairs`` ("effect" or "mixed") to every class of pairs.
+    """
+
+    model_id: str
+    pairs: str = ""
+    rule_id: str = ""
+    max_usd: float | None = None
+    limit: int | None = None
+    workers: int | None = None
+    paper_ids: list[str] | None = None
+    collection_id: str = ""
+    dry_run: bool = False
+
+
+@dg.op
+def judge_claim_pairs_op(context: dg.OpExecutionContext, config: JudgeClaimPairsConfig):
+    from dataclasses import asdict
+
+    from phases_v2.disagreements.judgement_factory import judge_all
+
+    options = {
+        name: value
+        for name in ("max_usd", "limit", "workers")
+        if (value := getattr(config, name)) is not None
+    }
+    reports = judge_all(
+        _engine(),
+        model_id=config.model_id,
+        pairs=config.pairs or None,
+        rule_id=config.rule_id or None,
+        paper_ids=config.paper_ids,
+        collection_id=config.collection_id or None,
+        dry_run=config.dry_run,
+        log=context.log.info,
+        **options,
+    )
+    for report in reports:
+        context.log.info(f"Pair judgements: {asdict(report)}")
+    context.add_output_metadata(
+        {
+            "usd_estimate": sum(r.estimate.usd for r in reports),
+            "usd": sum(r.usd for r in reports),
+            "calls": sum(r.calls for r in reports),
+            "succeeded": sum(r.succeeded for r in reports),
+            "failed": sum(r.failed for r in reports),
+            "links_written": sum(r.links_written for r in reports),
+            "prompts": ", ".join(r.prompt_id for r in reports),
+            # A prompt stopped by the cap left: its pairs wait for a next run.
+            "stopped": ", ".join(
+                f"{r.prompt_id}: {r.stopped}" for r in reports if r.stopped
+            ),
+        }
+    )
+
+
+@dg.job(
+    name="phases_v2_judge_claim_pairs",
+    # Started by hand only: it is not part of the full pipeline. It shares
+    # the extraction runs' concurrency key, so a limit on that key keeps it
+    # from writing while they write.
+    tags={"dagster/concurrency_key": "phases_v2_extraction"},
+)
+def judge_claim_pairs_job():
+    judge_claim_pairs_op()
+
+
+class FindArguersConfig(dg.Config):
+    """Who argues each claim of one model (``disagreements.arguers``).
+
+    ``model_id`` has no default: the model comes from the declared models,
+    never from a literal here. The stage makes no call.
+    """
+
+    model_id: str
+    dry_run: bool = False
+
+
+@dg.op
+def find_arguers_op(context: dg.OpExecutionContext, config: FindArguersConfig):
+    from dataclasses import asdict
+
+    from phases_v2.disagreements.factory import arguers
+
+    report = arguers(
+        _engine(),
+        model_id=config.model_id,
+        dry_run=config.dry_run,
+        log=context.log.info,
+    )
+    context.log.info(f"Arguers: {asdict(report)}")
+    context.add_output_metadata(
+        {
+            "claims": report.claims,
+            "with_names": report.with_names,
+            "cited": report.cited,
+            "cited_resolved": report.cited_resolved,
+            "written": report.written,
+        }
+    )
+
+
+@dg.job(
+    name="phases_v2_find_arguers",
+    # Started by hand only: it is not part of the full pipeline. It shares
+    # the extraction runs' concurrency key, so a limit on that key keeps it
+    # from writing while they write.
+    tags={"dagster/concurrency_key": "phases_v2_extraction"},
+)
+def find_arguers_job():
+    find_arguers_op()
+
+
+class ProjectArgoConfig(dg.Config):
+    """The ARGO graph and its blueprint rules (``projection/argo.py``). The
+    stage makes no model call."""
+
+    dry_run: bool = False
+
+
+@dg.op
+def project_argo_op(context: dg.OpExecutionContext, config: ProjectArgoConfig):
+    from dataclasses import asdict
+
+    from phases_v2.projection.factory import project_to_argo
+
+    report = project_to_argo(_engine(), dry_run=config.dry_run, log=context.log.info)
+    context.log.info(f"ARGO graph: {asdict(report)}")
+    context.add_output_metadata(
+        {
+            "claims": report.claims,
+            "projected": report.projected,
+            "links": report.links,
+            "paper_parts": report.paper_parts,
+            "changed_inserted": report.changed_inserted,
+            "changed_removed": report.changed_removed,
+            "inferred": report.inferred,
+            "inferred_inserted": report.inferred_inserted,
+            "inferred_removed": report.inferred_removed,
+        }
+    )
+
+
+@dg.job(
+    name="phases_v2_project_argo_graph",
+    # Started by hand only: it is not part of the full pipeline. It shares
+    # the extraction runs' concurrency key, so a limit on that key keeps it
+    # from writing while they write.
+    tags={"dagster/concurrency_key": "phases_v2_extraction"},
+)
+def project_argo_job():
+    project_argo_op()
+
+
 class PhasesV2Orchestration(DagsterOrchestration):
     @classmethod
     def New(cls) -> "PhasesV2Orchestration":
@@ -427,8 +687,13 @@ class PhasesV2Orchestration(DagsterOrchestration):
                     run_extraction_job,
                     project_graph_job,
                     backfill_relations_job,
+                    backfill_arguments_job,
                     project_vectors_job,
                     refresh_vector_metadata_job,
+                    find_claim_pairs_job,
+                    judge_claim_pairs_job,
+                    find_arguers_job,
+                    project_argo_job,
                     full_pipeline_job,
                 ],
                 sensors=[run_request_sensor, run_failure_sensor],

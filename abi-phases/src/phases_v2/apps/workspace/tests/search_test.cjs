@@ -70,6 +70,37 @@ test('untrusted node text and evidence stay escaped in keyword mode', async () =
   assert.match(rendered, /&amp; <mark>mark<\/mark>/);
 });
 
+const argument = {
+  arguer: 'cited', citation: '[27][,][28]', conclusion: 'Being alone induces loneliness.',
+  quote: 'Being alone can of course induce loneliness[27][,][28]', status: 'finding',
+  premises: [{ statement: 'Two cohort studies.', quote: 'in two cohorts' }], suppositions: ['Loneliness is self-reported.'],
+  subject: 'spending time alone', direction: 'increases', target: 'experiencing loneliness',
+  opposes: [{ claim: 'Solitude is restful.', link: 'contradicts', quote: 'not restful' }],
+};
+
+test('arguments render as a claim with its arguer, effect, premises and what it argues against', async () => {
+  const { render } = await search();
+  const rendered = render.renderExtraction(JSON.stringify(argument), '');
+  for (const text of [/Cited: \[27\]\[,\]\[28\] · Finding/, /argument-conclusion">Being alone induces loneliness\./,
+    /<strong>spending time alone<\/strong> <span class="relation-edge increases">increases<\/span> <strong>experiencing loneliness<\/strong>/,
+    /Quote from the paper/, /Premises[^]*Two cohort studies\. <q>in two cohorts<\/q>/, /Suppositions[^]*Loneliness is self-reported\./,
+    /Argues against[^]*<strong>Contradicts<\/strong>: Solitude is restful\./]) {
+    assert.match(rendered, text);
+  }
+  const own = render.renderExtraction(JSON.stringify({ ...argument, arguer: 'this_paper', citation: '', status: 'hypothesis', subject: '', direction: '', target: '', premises: [], suppositions: [], opposes: [] }), '');
+  assert.match(own, /<figcaption>This paper · Hypothesis<\/figcaption>/);
+  for (const absent of [/argument-effect/, /Premises/, /Suppositions/, /Argues against/]) assert.doesNotMatch(own, absent);
+  assert.match(render.renderExtraction(JSON.stringify({ ...argument, arguer: 'unknown' }), ''), /json-payload/);
+});
+
+test('argument text stays escaped in keyword mode', async () => {
+  const { render } = await search();
+  const malicious = '<img src=x onerror=alert(1)> & mark';
+  const rendered = render.renderExtraction(JSON.stringify({ ...argument, conclusion: malicious, citation: malicious, opposes: [{ claim: malicious, link: '<b>', quote: malicious }] }), 'mark img', 'keyword');
+  assert.doesNotMatch(rendered, /<img|<b>/);
+  assert.match(rendered, /&lt;<mark>img<\/mark>/);
+});
+
 test('quoted words highlight whole words and quoted phrases stay together', async () => {
   const { render } = await search();
   const { highlight } = render;
@@ -319,4 +350,199 @@ test('search can be limited to a collection, combined with the other filters, an
   assert.match(linked.$('sr-collection').options.at(-1).textContent, /Archived or unknown collection/);
   assert.equal(linked.$('sr-filters').open, true);
   assert.equal(lastSearch(linked.calls).searchParams.get('collection'), 'c0');
+});
+
+// ---- Disagreements ----
+
+const linkHit = (extra = {}) => ({
+  link_id: 'link-1', link: 'undermines', link_direction: 'b_to_a', match_score: 0.912, query_score: 0.8, query_match: 'words and meaning',
+  model_id: 'model-a', prompt_id: 'pair_judgement_x', reason: 'Chosen time alone lowers loneliness.', subject_match: 'same', target_match: 'same',
+  a_subject: 'spending time alone', a_direction: 'increases', a_target: 'experiencing loneliness', a_participant: 'adult', a_quote: 'Being alone can of course induce loneliness[27]',
+  a_arguer: 'cited', a_paper_id: 'paper-a', a_paper_title: 'Solitude & health', a_pmid: '123', a_paper_name: 'a.pdf', a_source_path: 'pubmed/papers/PMC1', a_chunk_seq: 4, a_chunk_text: 'Chunk A',
+  b_subject: 'spending time alone volitionally', b_direction: 'decreases', b_target: 'experiencing loneliness', b_participant: 'adolescent', b_quote: 'Chosen solitude reduced loneliness.',
+  b_arguer: 'this_paper', b_paper_id: 'paper-b', b_paper_title: null, b_pmid: null, b_paper_name: 'b.pdf', b_source_path: 'phases_v2/solitude', b_chunk_seq: 2, b_chunk_text: 'Chunk B',
+  ...extra,
+});
+const lastDisagreements = (calls) => new URL(calls.filter((c) => c.url.includes('/disagreements?')).at(-1).url, 'http://local');
+
+test('the Disagreements tab shows its own filters and hides the prompt filter', async () => {
+  const { $, a } = await search();
+  a.setMode('disagreements');
+  assert.equal($('sr-mode-disagreements').attributes['aria-pressed'], 'true');
+  assert.equal($('sr-disagreements').hidden, false);
+  assert.equal($('sr-prompt-facets').hidden, true);
+  assert.equal($('sr-threshold-wrap').hidden, false);
+  assert.equal($('sr-threshold').min, '0.4');
+  assert.equal($('sr-q-label').textContent, 'Subject or target (optional)');
+  assert.equal($('sr-size').value, 25);
+  assert.deepEqual($('sr-link-facets').children.slice(1).map((b) => b.textContent), ['Any link', 'Supports', 'Contradicts', 'Undermines']);
+  assert.deepEqual($('sr-arguer-facets').children.slice(1).map((b) => b.textContent), ['Anyone', 'This paper', 'Cited', 'Unattributed']);
+  a.setMode('semantic');
+  assert.equal($('sr-threshold').min, '0');
+  a.setMode('effects');
+  assert.equal($('sr-disagreements').hidden, true);
+  assert.equal($('sr-prompt-facets').hidden, false);
+  assert.equal($('sr-threshold-wrap').hidden, true);
+});
+
+test('an empty Disagreements query browses every link, with the chosen link types and arguers', async () => {
+  const { $, a, calls, ctx, section } = await search({ '/search/disagreements': page({ mode: 'disagreements', total: 1, hits: [linkHit()] }) });
+  a.setMode('disagreements');
+  // Press Contradicts and This paper, then Any link clears the link types again.
+  const press = (box, label) => box.children.find((b) => b.textContent === label).listeners.click[0]();
+  press($('sr-link-facets'), 'Contradicts');
+  press($('sr-link-facets'), 'Undermines');
+  press($('sr-arguer-facets'), 'This paper');
+  // A prompt chosen in another tab does not filter links.
+  section.state.selected.add('Effects');
+  await a.search();
+  const sent = lastDisagreements(calls).searchParams;
+  assert.equal(sent.get('q'), '');
+  assert.deepEqual(sent.getAll('link'), ['contradicts', 'undermines']);
+  assert.deepEqual(sent.getAll('arguer'), ['this_paper']);
+  assert.equal(sent.get('limit'), '25');
+  assert.equal(sent.has('prompt'), false);
+  assert.match($('sr-status').textContent, /Showing 1 of 1 matches for “all links” · disagreements search/);
+  assert.match(ctx.replaced.at(-1), /mode=disagreements/);
+  press($('sr-link-facets'), 'Any link');
+  await a.search();
+  assert.deepEqual(lastDisagreements(calls).searchParams.getAll('link'), []);
+});
+
+test('a Disagreements link fills the form and runs the search', async () => {
+  const { $, section, calls, parse } = await search({ '/search/disagreements': page({ mode: 'disagreements', query: 'loneliness' }) });
+  await section.show(parse('#/search?mode=disagreements&q=loneliness&link=contradicts&link=bogus&arguer=cited&score_threshold=0.7'));
+  assert.equal($('sr-mode-disagreements').attributes['aria-pressed'], 'true');
+  assert.equal($('sr-q').value, 'loneliness');
+  assert.deepEqual([...section.state.selectedLinks], ['contradicts']);
+  assert.deepEqual([...section.state.selectedArguers], ['cited']);
+  const sent = lastDisagreements(calls).searchParams;
+  assert.equal(sent.get('q'), 'loneliness');
+  assert.deepEqual(sent.getAll('link'), ['contradicts']);
+  assert.deepEqual(sent.getAll('arguer'), ['cited']);
+  assert.equal(sent.get('score_threshold'), '0.7');
+  assert.match($('sr-results').innerHTML, /No matches for “loneliness”/);
+});
+
+test('a link shows both claims, marks the cited one as cited, and links each paper', async () => {
+  const { $, a } = await search();
+  a.renderHits({ query: 'loneliness', mode: 'disagreements', total: 1, hits: [linkHit(), linkHit()] });
+  assert.equal($('sr-results').children.length, 1, 'a link shows once');
+  const card = $('sr-results').children[0].innerHTML;
+  assert.match(card, /class="badge link-type undermines">Undermines</);
+  assert.match(card, /Claim B undermines claim A/);
+  assert.match(card, /Cited: the paper reports this claim from another source/);
+  assert.match(card, /Quote \(cited by the paper\)/);
+  assert.match(card, /This paper’s own claim/);
+  assert.ok(card.indexOf('Cited:') < card.indexOf('This paper’s own claim'), 'claim A is the cited one');
+  assert.match(card, /experiencing <mark>loneliness<\/mark>/);
+  assert.match(card, /Solitude &amp; health/);
+  assert.match(card, /href="https:\/\/pubmed\.ncbi\.nlm\.nih\.gov\/123\/"[^>]*>PMID 123</);
+  assert.match(card, />b\.pdf</, 'no title: the file name');
+  assert.match(card, /href="#\/results\/paper-a">Open paper/);
+  assert.match(card, /href="#\/results\/paper-b">Open paper/);
+  assert.equal(card.match(/Download paper/g).length, 2);
+  assert.match(card, /match score 0\.912/);
+  assert.match(card, /query match: words and meaning 0\.800/);
+  assert.match(card, /Why this link/);
+  assert.match(card, /Chosen time alone lowers loneliness\./);
+  assert.match(card, /Model: Model A|Model: model-a/);
+  assert.match(card, /pair_judgement_x/);
+  assert.match(card, /Participant: adolescent/);
+});
+
+test('each claim names its arguers: the paper’s authors, or the cited work and its authors', async () => {
+  const { render } = await search();
+  const html = render.renderLink(linkHit({
+    a_citation: 'Smith et al., 2010', a_cited_work_id: 'W1', a_cited_work_title: 'Alone & well', a_cited_work_year: 2010,
+    a_authors: 'Ann Smith; Bo Lee', a_arguer_method: 'reference_match',
+    b_authors: 'Jane Doe; Rob Roe', b_arguer_method: 'openalex',
+  }), '');
+  const [a, b] = html.split('data-side="b"');
+  assert.match(a, /Citation: Smith et al\., 2010/);
+  assert.match(a, /href="https:\/\/openalex\.org\/W1"[^>]*>Alone &amp; well<\/a> \(2010\)/);
+  assert.match(a, /Cited authors: Ann Smith; Bo Lee <span class="names-from">\(from the paper’s references in OpenAlex\)/);
+  assert.match(b, /Authors: Jane Doe; Rob Roe <span class="names-from">\(from OpenAlex\)/);
+  assert.doesNotMatch(b, /Citation:|Cited work:/);
+  // No names known: nothing more than the arguer.
+  const bare = render.renderLink(linkHit(), '');
+  assert.doesNotMatch(bare, /Authors:|Citation:|Cited work:/);
+  const escaped = render.renderLink(linkHit({ a_citation: '<b>x</b>', b_authors: '<i>y</i>' }), '');
+  assert.doesNotMatch(escaped, /<b>x|<i>y/);
+});
+
+test('link text from papers stays escaped', async () => {
+  const { render } = await search();
+  const html = render.renderLink(linkHit({ a_subject: '<img src=x onerror=alert(1)>', a_quote: '<script>x</script>', reason: '<b>r</b>', b_paper_title: '<i>t</i>' }), 'img');
+  assert.doesNotMatch(html, /<img|<script|<b>r|<i>t/);
+});
+
+test('each direction of a link is said in words', async () => {
+  const { render } = await search();
+  assert.equal(render.linkSentence('supports', 'a_to_b'), 'Claim A supports claim B');
+  assert.equal(render.linkSentence('contradicts', 'both'), 'Claims A and B contradict each other');
+  assert.equal(render.linkSentence('undermines', 'b_to_a'), 'Claim B undermines claim A');
+  assert.match(render.arguerLabel(undefined), /Unattributed/);
+});
+
+test('a claim’s paper downloads by its paper id', async () => {
+  const { a } = await search();
+  let requested;
+  globalThis.fetch = async (url) => { requested = url; return { ok: false, status: 404 }; };
+  const button = {};
+  const status = {};
+  await a.downloadPaper({ paper_id: 'paper-b', paper_name: 'b.pdf' }, button, status);
+  const sent = new URL(requested, 'http://localhost').searchParams;
+  assert.equal(sent.get('paper_id'), 'paper-b');
+  assert.equal(sent.has('item_id'), false);
+  assert.match(status.textContent, /Source PDF is unavailable/);
+});
+
+test('the Disagreements export sends the same filters and snapshot, without paging', async () => {
+  const { $, a, calls } = await search({
+    '/search/disagreements': page({ mode: 'disagreements', total: 2, snapshot: 9, hits: [linkHit()] }),
+    '/search/export': () => response('query,mode\n', { type: 'text/csv; charset=utf-8' }),
+  });
+  globalThis.URL.createObjectURL = () => 'blob:x';
+  globalThis.URL.revokeObjectURL = () => {};
+  a.setMode('disagreements');
+  $('sr-q').value = 'spending time alone';
+  await a.search();
+  await a.exportCsv();
+  const exported = new URL(calls.at(-1).url, 'http://local').searchParams;
+  assert.equal(exported.get('mode'), 'disagreements');
+  assert.equal(exported.get('q'), 'spending time alone');
+  assert.equal(exported.get('snapshot'), '9');
+  assert.equal(exported.has('limit'), false);
+  assert.equal(exported.has('offset'), false);
+  assert.match($('sr-export-status').textContent, /CSV downloaded/);
+});
+
+test('each claim of a link says its source, and a conditional or a statement shows as such', async () => {
+  const { render } = await search();
+  const html = render.renderLink(linkHit({
+    a_source: 'relation', a_kind: 'effect',
+    b_source: 'conditional', b_kind: 'conditional', b_direction: 'if-then', b_quote: null,
+    b_subject: 'adults spend time alone', b_target: 'adults feel lonely',
+    b_statement: 'If adults spend time alone, then adults feel lonely.', b_arguer: 'unattributed',
+  }), '');
+  const [a, b] = html.split('data-side="b"');
+  assert.match(a, /Source: <span class="badge">Relation<\/span>/);
+  assert.match(b, /Source: <span class="badge">Conditional statement<\/span>/);
+  assert.match(b, /If<\/span> <strong>adults spend time alone<\/strong>,/);
+  assert.match(b, /then<\/span> <strong>adults feel lonely<\/strong>/);
+  assert.match(b, /No quote: the model wrote this conditional statement/);
+  assert.doesNotMatch(b, /Unknown direction/);
+
+  const statements = render.renderLink(linkHit({
+    a_source: 'argument', a_kind: 'statement', a_statement: 'Solitude can be <b>restorative</b>.', a_target: null, a_direction: null,
+    b_source: 'argument', b_kind: 'effect', b_statement: 'Time alone increases loneliness.',
+  }), '');
+  const [sa, sb] = statements.split('data-side="b"');
+  assert.match(sa, /Pass-1 argument/);
+  assert.match(sa, /claim-statement">Solitude can be &lt;b&gt;restorative&lt;\/b&gt;\./);
+  assert.doesNotMatch(sa, /Unknown direction/);
+  assert.match(sb, /Conclusion: Time alone increases loneliness\./);
+  // A link of a relation alone (no source given) renders as before.
+  assert.doesNotMatch(render.renderLink(linkHit(), ''), /Source:|Conclusion:/);
 });

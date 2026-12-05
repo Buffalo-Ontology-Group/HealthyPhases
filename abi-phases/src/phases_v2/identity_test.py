@@ -93,3 +93,69 @@ def test_ids_are_safe_as_uri_local_names_and_vector_ids():
     for value in ids:
         assert value
         assert all(ch.isalnum() or ch in "_-" for ch in value), value
+
+
+def test_claim_id_is_stable_and_depends_on_source_and_source_id():
+    assert identity.claim_id("relation", "r1") == identity.claim_id("relation", "r1")
+    assert identity.claim_id("relation", "r1") != identity.claim_id("relation", "r2")
+    assert identity.claim_id("relation", "r1") != identity.claim_id("argument", "r1")
+
+
+def test_end_id_is_derived_from_the_text_alone():
+    assert identity.end_id("loneliness") == identity.end_id("loneliness")
+    assert identity.end_id("loneliness") != identity.end_id("solitude")
+    assert identity.end_id("loneliness") != identity.claim_id("relation", "loneliness")
+
+
+def test_pair_id_does_not_depend_on_claim_order_but_on_the_rule():
+    assert identity.pair_id("a", "b", "rule") == identity.pair_id("b", "a", "rule")
+    assert identity.pair_id("a", "b", "rule") != identity.pair_id("a", "b", "other")
+    assert identity.pair_id("a", "b", "rule") != identity.pair_id("a", "c", "rule")
+
+
+def test_rule_and_normalizer_ids_change_with_their_parameters():
+    rule = identity.candidate_rule_id("claim_pairs", "1", {"k": 10, "t": 0.8})
+    assert rule == identity.candidate_rule_id("claim_pairs", "1", {"t": 0.8, "k": 10})
+    assert rule != identity.candidate_rule_id("claim_pairs", "1", {"k": 5, "t": 0.8})
+    assert rule.startswith("claim_pairs_1_")
+    assert identity.normalizer_id("claim_end", "1", {}) != identity.normalizer_id(
+        "claim_end", "2", {}
+    )
+
+
+def test_judgement_id_is_one_unit_whatever_the_claim_order():
+    unit = identity.judgement_id("a", "b", "openai/gpt-4.1-mini", "pair_judgement_1")
+    assert unit == identity.judgement_id(
+        "b", "a", "openai/gpt-4.1-mini", "pair_judgement_1"
+    )
+    assert unit != identity.judgement_id(
+        "a", "b", "openai/gpt-5-mini", "pair_judgement_1"
+    )
+    assert unit != identity.judgement_id(
+        "a", "b", "openai/gpt-4.1-mini", "pair_judgement_2"
+    )
+    assert unit != identity.judgement_id(
+        "a", "c", "openai/gpt-4.1-mini", "pair_judgement_1"
+    )
+    assert unit != identity.pair_id("a", "b", "openai/gpt-4.1-mini")
+
+
+def test_link_id_comes_from_its_judgement():
+    assert identity.link_id("j1") == identity.link_id("j1")
+    assert identity.link_id("j1") != identity.link_id("j2")
+    assert identity.link_id("j1") != identity.end_id("j1")
+
+
+def test_a_content_is_its_chunk_and_its_text_whatever_the_spaces():
+    from phases_v2.identity import content_id
+
+    assert content_id("c1", "being  alone\n helps") == content_id(
+        "c1", "being alone helps"
+    )
+    assert content_id("c1", "x") != content_id("c2", "x")
+
+
+def test_an_author_known_by_name_only_is_named_within_a_scope():
+    from phases_v2.identity import named_author_id
+
+    assert named_author_id("p1", "J Smith") != named_author_id("p2", "J Smith")

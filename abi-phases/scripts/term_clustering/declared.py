@@ -10,7 +10,8 @@ default follows the code when the conditional prompt gets a new version:
 
 The scripts run outside the project environment, where ``phases_v2`` cannot be
 imported (its package imports the platform), so this module reads those files
-as source and loads ``identity.py`` on its own (it needs only the standard
+as source and loads ``identity.py`` (and ``disagreements/conditionals.py``, the
+split of "If X, then Y.") on its own (they need only the standard
 library). ``tests/term_clustering_declared_test.py`` checks the result against
 ``current_prompts()`` and ``DEFAULT_MODEL`` in the project environment.
 """
@@ -27,6 +28,7 @@ SRC = Path(__file__).resolve().parents[2] / "src" / "phases_v2"
 TEMPLATES = SRC / "prompts" / "templates.py"
 TEMPLATE_DIR = SRC / "prompts" / "templates"
 IDENTITY = SRC / "identity.py"
+CONDITIONALS = SRC / "disagreements" / "conditionals.py"
 COVERAGE = SRC / "coverage" / "interfaces.py"
 
 CONDITIONAL_PROMPT = "conditional_statement"
@@ -46,14 +48,25 @@ def module_constant(path: Path, name: str):
     raise LookupError(f"{name} is not assigned a literal at the top level of {path}")
 
 
-@lru_cache(maxsize=1)
-def _identity() -> ModuleType:
-    spec = importlib.util.spec_from_file_location("term_clustering_identity", IDENTITY)
+def _load(name: str, path: Path) -> ModuleType:
+    spec = importlib.util.spec_from_file_location(name, path)
     if spec is None or spec.loader is None:
-        raise ImportError(f"cannot load {IDENTITY}")
+        raise ImportError(f"cannot load {path}")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+@lru_cache(maxsize=1)
+def _identity() -> ModuleType:
+    return _load("term_clustering_identity", IDENTITY)
+
+
+@lru_cache(maxsize=1)
+def conditionals() -> ModuleType:
+    """``phases_v2/disagreements/conditionals.py``: the split of "If X, then
+    Y." (standard library only)."""
+    return _load("term_clustering_conditionals", CONDITIONALS)
 
 
 def declared_versions(name: str = CONDITIONAL_PROMPT) -> list[str]:

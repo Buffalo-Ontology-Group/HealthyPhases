@@ -21,6 +21,7 @@ from hashlib import sha256
 from typing import Any
 
 from phases_v2.coverage.interfaces import (
+    ARGUMENTS,
     FAILED_CALL,
     GRAPH,
     INVALID_ANSWER,
@@ -44,6 +45,7 @@ from phases_v2.datasets.schemas import DATASETS
 from phases_v2.extraction.interfaces import failed_call_sql
 from phases_v2.paper_collections.interfaces import Artifact, MemberSources
 from phases_v2.ports import RowStore
+from phases_v2.prompts.domain import chunk_prompt_sql
 from phases_v2.sources.library_links import PUBMED, linked_schemas
 from phases_v2.sql import literal
 
@@ -100,6 +102,10 @@ _SUCCEEDED_ITEMS = (
 _RELATION_ITEMS = (
     f"{_SUCCEEDED_ITEMS}JOIN prompts p ON p.prompt_id = ei.prompt_id "
     "AND p.output_key = 'relations' "
+)
+_ARGUMENT_ITEMS = (
+    f"{_SUCCEEDED_ITEMS}JOIN prompts p ON p.prompt_id = ei.prompt_id "
+    "AND p.output_key = 'arguments' "
 )
 
 
@@ -315,7 +321,8 @@ class DatasetCoverageReader:
             for r in self._rows.query(
                 "SELECT coalesce(p.prompt_id, e.prompt_id) AS prompt_id, p.name, "
                 "coalesce(e.n, 0) AS extractions, coalesce(e.ok, 0) AS succeeded "
-                "FROM prompts p FULL OUTER JOIN (SELECT prompt_id, count(*) AS n, "
+                f"FROM (SELECT * FROM prompts WHERE {chunk_prompt_sql()}) p "
+                "FULL OUTER JOIN (SELECT prompt_id, count(*) AS n, "
                 "count(*) FILTER (WHERE status = 'succeeded') AS ok "
                 "FROM extractions GROUP BY prompt_id) e ON e.prompt_id = p.prompt_id"
             )
@@ -330,8 +337,8 @@ class DatasetCoverageReader:
         chosen = f"count(*) FILTER (WHERE {_chosen(selection)})"
         # Each target as its projector reads it: the graph takes succeeded
         # extractions, the vectors every chunk and the items of succeeded
-        # extractions, the relations those items whose prompt answers with
-        # relations. Every ledger key is the row id.
+        # extractions, the relations and arguments those items whose prompt
+        # answers with relations or arguments. Every ledger key is the row id.
         rows = self._rows.query(
             f"WITH selected(model_id, prompt_id) AS {_selected(selection)} "  # nosec B608
             f"SELECT {literal(GRAPH)} AS target, count(*) AS outstanding, "
@@ -347,7 +354,9 @@ class DatasetCoverageReader:
             f"UNION ALL SELECT {literal(VECTOR_ITEMS)}, count(*), {chosen} "
             f"{_SUCCEEDED_ITEMS}WHERE {_pending(VECTOR_ITEMS, 'ei.item_id')} "
             f"UNION ALL SELECT {literal(RELATIONS)}, count(*), {chosen} "
-            f"{_RELATION_ITEMS}WHERE {_pending(RELATIONS, 'ei.item_id')}"
+            f"{_RELATION_ITEMS}WHERE {_pending(RELATIONS, 'ei.item_id')} "
+            f"UNION ALL SELECT {literal(ARGUMENTS)}, count(*), {chosen} "
+            f"{_ARGUMENT_ITEMS}WHERE {_pending(ARGUMENTS, 'ei.item_id')}"
         )
         return [
             Backlog(r["target"], int(r["outstanding"]), int(r["selected"]))
