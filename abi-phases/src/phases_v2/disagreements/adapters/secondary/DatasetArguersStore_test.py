@@ -290,3 +290,22 @@ def test_a_pubmed_record_with_no_openalex_work_gives_pubmed_names(dataset):
     run(dataset)
     own = stored(dataset)["arg-own"]
     assert (own["method"], own["author_names"]) == ("pubmed", "Doe J; Roe R")
+
+
+def test_a_failed_refresh_keeps_the_matched_work_as_the_cited_works_fetch_does(
+    dataset,
+):
+    with_libraries(dataset)
+    OpenalexDatasetStore(dataset).save(
+        "paper_enrichments",
+        [{"pmid": "11", "status": "failed", "work_id": "W100", "contract_version": 1}],
+    )
+    # The cited-works fetch reads the same paper: W100 cites W1 and W2.
+    assert {ref for _, ref in OpenalexDatasetStore(dataset).cited_work_ids(["11"])} == {
+        "W1",
+        "W2",
+    }
+    run(dataset)
+    rows = stored(dataset)
+    assert rows["arg-own"]["method"] == "openalex"
+    assert rows["arg-smith"]["cited_work_id"] == "W1"

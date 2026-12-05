@@ -37,7 +37,8 @@ class OpenalexSource:
 
     def works(self, ids, before_request):
         """The works of these OpenAlex ids, in one call. A work that OpenAlex
-        does not return is absent from the list: the caller compares ids."""
+        does not return is absent from the list: the caller compares ids. A
+        404 for the whole list raises :class:`OpenalexUnavailable`."""
         ids = sorted({work_id(value) for value in ids})
         if not ids:
             return []
@@ -48,7 +49,11 @@ class OpenalexSource:
             before_request,
         )
         if payload is None:
-            return []
+            # A 404 on a list is a wrong request, not 50 absent works: they
+            # must not go to ``missing_works``.
+            raise OpenalexUnavailable(
+                "OpenAlex returned HTTP 404 for a work list; check the request"
+            )
         try:
             results = payload["results"]
             for result in results:

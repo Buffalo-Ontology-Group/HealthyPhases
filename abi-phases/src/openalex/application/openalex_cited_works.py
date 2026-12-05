@@ -10,7 +10,8 @@ no call and writes no row when nothing new is cited.
 Before any call it gives its estimate (ids to fetch, calls) and stops when the
 calls are above ``max_requests``. Every HTTP attempt, retries and redirects
 included, counts against the same allowance: when it is used up, the run
-writes what it has fetched and stops; the next run goes on from there.
+writes what it has fetched and stops; the next run goes on from there. Any
+other error also writes what was fetched before it, then goes up.
 """
 
 import math
@@ -130,7 +131,8 @@ def fetch_cited_works(
                 key = work_id(raw["id"])
                 if key in batch:
                     found[key] = raw
-            works.extend(normalize_work(raw, now) for raw in found.values())
+            normalized = [normalize_work(raw, now) for raw in found.values()]
+            works.extend(normalized)
             absent.extend(
                 {"work_id": key, "checked_at": now, "contract_version": 1}
                 for key in batch
@@ -142,7 +144,10 @@ def fetch_cited_works(
                 flush()
     except (OpenalexUnavailable, RequestBudgetExceeded) as exc:
         report.stopped = str(exc)
-    flush()
+    finally:
+        # Any other error goes up, but only after the works fetched before
+        # it are written: the next run does not ask for them again.
+        flush()
     log(
         f"Cited works: {report.fetched} fetched, {report.missing} missing, "
         f"{report.requests} requests"

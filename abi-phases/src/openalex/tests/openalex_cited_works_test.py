@@ -94,8 +94,10 @@ def test_works_failures_are_actionable_errors():
     session.get.return_value = response(200, {"meta": {}})
     with pytest.raises(OpenalexUnavailable, match="invalid work list"):
         source.works(["W1"], budget)
+    # A 404 on the list is a wrong request: no work is taken as missing.
     session.get.return_value = response(404)
-    assert source.works(["W1"], budget) == []
+    with pytest.raises(OpenalexUnavailable, match="HTTP 404"):
+        source.works(["W1"], budget)
     with pytest.raises(ValueError, match="At most 50"):
         source.works([f"W{n}" for n in range(51)], budget)
     with pytest.raises(ValueError):
@@ -120,15 +122,18 @@ def test_works_stops_when_the_budget_refuses_a_request():
 class Source:
     """OpenAlex holds every work but the ``missing`` ones."""
 
-    def __init__(self, missing=(), fail_after=None):
+    def __init__(self, missing=(), fail_after=None, error=None):
         self.calls: list[list[str]] = []
         self.missing = set(missing)
         self.fail_after = fail_after
+        self.error = error or OpenalexUnavailable(
+            "OpenAlex unavailable or rate limited"
+        )
 
     def works(self, ids, before_request):
         before_request()
         if self.fail_after is not None and len(self.calls) >= self.fail_after:
-            raise OpenalexUnavailable("OpenAlex unavailable or rate limited")
+            raise self.error
         self.calls.append(list(ids))
         return [work(i, year=2000 + int(i[1:])) for i in ids if i not in self.missing]
 
@@ -240,6 +245,39 @@ def test_an_interrupted_run_keeps_what_it_fetched_and_the_next_run_goes_on(datas
     assert after.to_fetch == 4 and rest.calls == [["W4", "W5", "W6"], ["W7"]]
 
 
+def test_an_unexpected_error_keeps_the_works_fetched_before_it(dataset):
+    store = seed(dataset)
+    failing = Source(fail_after=1, error=KeyError("id"))
+    with pytest.raises(KeyError):
+        fetch_cited_works(
+            store, failing, max_requests=10, batch_size=3, flush_every=1000, log=Mock()
+        )
+    assert {row["work_id"] for row in store.rows("works")} >= {"W1", "W2", "W3"}
+    assert store.rows("missing_works") == []
+    rest = Source()
+    after = fetch_cited_works(store, rest, max_requests=10, batch_size=3, log=Mock())
+    assert after.to_fetch == 4 and rest.calls == [["W4", "W5", "W6"], ["W7"]]
+
+
+def test_a_failed_refresh_keeps_its_work_and_its_cited_works(dataset):
+    store = seed(dataset)
+    store.save("works", [normalize_work(work("W300", refs=["W8"]), "t")])
+    store.save(
+        "paper_enrichments",
+        [
+            # A refresh failed after a match: the work of the match stays.
+            {"pmid": "4", "status": "failed", "work_id": "W300", "contract_version": 1},
+            # A first lookup failed: no work.
+            {"pmid": "5", "status": "failed", "contract_version": 1},
+        ],
+    )
+    source = Source()
+    report = fetch_cited_works(
+        store, source, max_requests=10, pmids=["4", "5"], log=Mock()
+    )
+    assert report.citing_works == 1 and source.calls == [["W8"]]
+
+
 def test_the_allowance_counts_retries_and_stops_the_run(dataset):
     store = seed(dataset)
 
@@ -252,6 +290,13 @@ def test_the_allowance_counts_retries_and_stops_the_run(dataset):
     report = fetch_cited_works(store, source, max_requests=3, batch_size=3, log=Mock())
     assert report.requests == 3 and "allowance" in report.stopped
     assert report.works_written == 3
+
+
+def test_catalog_members_without_the_pubmed_tables_is_a_clear_error(dataset):
+    from openalex.domain.openalex_errors import EnrichmentNotFound
+
+    with pytest.raises(EnrichmentNotFound, match="PubMed dataset is unavailable"):
+        PubmedCatalog(dataset).members(str(uuid4()))
 
 
 def test_catalog_members_and_the_pdf_filter(dataset):

@@ -1148,10 +1148,15 @@ The stage makes no call: it reads stored data only.
   calls it cited, else `this_paper`. A pass-1 argument that a judgement calls cited
   is cited too. `cited_votes` and `this_paper_votes` keep the counts, `kind_from`
   the sources (`arguments`, `pair_judgements`, or both).
+  The votes count judgements that the Disagreements tab never shows (older pair
+  prompts, link `none`), on purpose: one more judgement can only move a claim to
+  `cited`, never to `this_paper`, so a cited claim is never shown as the citing
+  paper's own claim. A reader of `arguers` (#1264, #1265) gets this kind, not the
+  kind of the shown links only.
 - **This paper.** The paper's authors. The paper's content hash finds its PubMed
   record (`pubmed.artifacts`, status `ready`), its PMID its OpenAlex work
   (`openalex.paper_enrichments`, status `enriched`, or `failed` with the last
-  matched work). OpenAlex `authorships` give the name, the author id and the ORCID
+  matched work: the same filter as the cited-works fetch of the openalex module). OpenAlex `authorships` give the name, the author id and the ORCID
   (`method` `openalex`); else `pubmed.papers.authors` give the names (`pubmed`). An
   uploaded PDF with no record keeps `this_paper` with no names
   (`unresolved_reason` `no_author_record`).
