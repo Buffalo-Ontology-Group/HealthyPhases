@@ -104,6 +104,7 @@ def test_the_definitions_expose_every_stage_and_the_pipeline():
         "phases_v2_project_vectors",
         "phases_v2_refresh_vector_metadata",
         "phases_v2_full_pipeline",
+        "phases_v2_collection_schedule_refresh",
     }
 
 
@@ -207,6 +208,7 @@ def test_the_failure_sensor_is_registered():
     assert {s.name for s in definitions.sensors} == {
         "phases_v2_run_request_sensor",
         "phases_v2_run_failure_sensor",
+        "phases_v2_collection_schedule_sensor",
     }
 
 
@@ -424,3 +426,65 @@ def test_a_collection_request_ingests_only_its_manifest(monkeypatch):
     assert ingest.call_args.args[1] == ["phases_v2/mine", "pubmed/papers"]
     assert ingest.call_args.kwargs["artifacts"] == manifest
     assert result["paper_ids"] == ["a", "b"]
+
+
+# -- collection schedules ------------------------------------------------------
+
+
+def test_a_schedule_refresh_is_keyed_and_tagged_by_its_run():
+    from phases_v2.collection_schedules.interfaces import Launch
+    from phases_v2.orchestrations.PhasesV2Orchestration import (
+        SCHEDULE_CYCLE_TAG,
+        SCHEDULE_TAG,
+        build_schedule_run_requests,
+        schedule_refresh_job,
+    )
+
+    [run_request] = build_schedule_run_requests([Launch("sched-1", "cycle-1")])
+
+    # Asked again at each tick, the refresh starts once per run.
+    assert run_request.run_key == "cycle-1"
+    assert run_request.tags == {SCHEDULE_CYCLE_TAG: "cycle-1", SCHEDULE_TAG: "sched-1"}
+    assert dg.validate_run_config(schedule_refresh_job, run_request.run_config)
+
+
+def test_the_schedule_sensor_moves_the_cycle_on_with_the_dagster_instance(
+    monkeypatch,
+):
+    from phases_v2.collection_schedules.interfaces import Launch
+    from phases_v2.orchestrations.PhasesV2Orchestration import (
+        ScheduleRefreshConfig,
+        collection_schedule_sensor,
+        refresh_schedule_op,
+    )
+
+    entrypoint = ModuleType("naas_abi_core.apps.dagster.dagster")
+    entrypoint.engine = SimpleNamespace(
+        services=SimpleNamespace(dataset_available=lambda: True)
+    )
+    monkeypatch.setitem(sys.modules, entrypoint.__name__, entrypoint)
+    built = []
+    cycle = Mock()
+    cycle.tick.side_effect = [[Launch("sched-1", "cycle-1")], []]
+    cycle.refresh.return_value = None
+
+    def schedule_cycle(engine, instance=None):
+        built.append((engine, instance))
+        return cycle
+
+    monkeypatch.setattr(
+        "phases_v2.collection_schedules.factory.schedule_cycle", schedule_cycle
+    )
+
+    with dg.build_sensor_context(instance=dg.DagsterInstance.ephemeral()) as context:
+        [run_request] = collection_schedule_sensor(context)
+        assert isinstance(collection_schedule_sensor(context), dg.SkipReason)
+        assert built[0] == (entrypoint.engine, context.instance)
+    assert run_request.run_key == "cycle-1"
+
+    with dg.build_op_context() as context:
+        refresh_schedule_op(
+            context, ScheduleRefreshConfig(schedule_id="sched-1", cycle_id="cycle-1")
+        )
+    cycle.refresh.assert_called_once_with("sched-1", "cycle-1")
+    assert built[-1] == (entrypoint.engine, None)

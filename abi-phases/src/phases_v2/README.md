@@ -107,6 +107,8 @@ Namespace `phases_v2`. Every one is keyed and written only with `mode="upsert"`.
 | `paper_paths` | storage path a paper was read from | `path` |
 | `source_manifests` | exact artifacts a manifest-sourced request reads | `request_id` |
 | `app_users` | person who used the app, named as Nexus names them | `user_id` |
+| `collection_schedules` | schedule of a collection, as the user chose it | `schedule_id` |
+| `collection_schedule_states` | where a schedule is in its run cycle, and its last results | `schedule_id` |
 
 `prompts`, `paper_collections` and `pipelines` carry an `owner_id`, and `run_requests` a
 `requested_by`: see [Owners](#owners).
@@ -192,6 +194,7 @@ phases_v2/
 ├── requests/               #  │
 ├── search/                 # ─┘ reverse search: semantic + keyword, over extracted_items
 ├── paper_collections/      # collections of papers and resolving one into exact documents
+├── collection_schedules/   # daily or weekly PubMed ingestion and Phase v2 runs of a collection
 ├── prompts/                # templates declared in code + their text
 ├── playground/             # trying a prompt on a few chunks of one paper; writes nothing
 ├── models/                 # the models a run may use
@@ -242,6 +245,7 @@ phases_v2_run_extraction     phases_v2_full_pipeline
     config:
       papers_root: "phases_v2"   # object-storage prefix papers are read from
       openai_api_key: "{{ secret.OPENAI_API_KEY }}"
+      schedule_disk_path: "storage"  # schedules stop below 5 GB free on this disk
 ```
 
 `papers_root` matters: the object-storage root is shared with every other module, so scanning it
@@ -682,6 +686,53 @@ cannot create duplicate relation IDs. Invalid payloads are reported (counts and
 up to 20 item IDs/errors), left untouched, and retried by later runs. The backfill
 never rewrites source extractions or calls a model. API startup only creates the
 empty dataset; it does not run a potentially large backfill during startup.
+
+## Collection schedules
+
+A schedule belongs to a collection. It has a source (a PubMed query and optional
+publication dates; PubMed Central papers only, with no limit), a process (chunker, prompt
+versions and model) and a frequency (every 24 or every 168 hours). The rules are in
+`collection_schedules/domain.py` and `collection_schedules/cycle.py`, behind ports; the
+adapters wrap Dagster, the datasets, the PubMed module and the app's collections.
+
+Routes, under `/phases_v2/api/collections/{collection_id}/schedules`:
+
+- `GET` lists the schedules with their state, last results and `next_run_at`. Anyone signed
+  in reads them; `can_change` says whether the caller may change them.
+- `POST .../count` with `{query, start_date, end_date}` gives the PMC match count now.
+- `POST` with `{source, process, interval_hours, enabled?, accept_large?}` adds a schedule.
+  Above 1,000 PMC matches the answer is a 409 with `{message, matches, limit}` until the
+  request has `accept_large: true`. The source becomes a tracked saved search, which joins
+  the collection as a `pubmed_query` member. The first run is due at once.
+- `PATCH .../{schedule_id}` with `{process?, interval_hours?, enabled?}` changes them. The
+  source does not change: delete the schedule and add a new one. A new process records
+  `process_changed_at`.
+- `DELETE .../{schedule_id}` removes the schedule. The member and its papers stay.
+
+Only who may change the collection adds, changes or deletes its schedules. A PubMed error
+is a 502 with its reason. An archived collection's schedules stop.
+
+The sensor `phases_v2_collection_schedule_sensor` moves one schedule at a time through its
+run, and keeps the state in `collection_schedule_states`: no job waits in a loop.
+
+1. Due: below 5 GB free on `schedule_disk_path`, the run fails and downloads nothing.
+   Else the job `phases_v2_collection_schedule_refresh` refreshes the saved search: it adds
+   the new PMC matches and queues downloads, never again within 30 days for a paper with
+   no PDF.
+2. When those download requests end, there is new work if no scheduled run completed yet,
+   if the process changed since the last completed run was queued, or if the collection
+   holds papers that the last completed run did not read (its source manifest). A failed
+   run is not completed; a run with some failed chunks is.
+3. With new work, when no Phase v2 request is pending or running (from any source), it
+   queues `submit_collection_run` with the pinned process, requested by the schedule's
+   owner, and follows that request to its end.
+
+Every error (PubMed, model, a collection above 10,000 papers, the disk, a lost Dagster run)
+puts the schedule in `failed` with a plain message; the next run is one interval after the
+start of this one. A Dagster run is lost when Dagster says it ended while its work is still
+pending or running, or when it was created before the `dagster` container started (a
+deploy recreates the container and stops its runs). Its request is then marked failed, so
+that nothing waits for it.
 
 ## Owners
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from phases_v2.requests.interfaces import (
     PENDING,
+    RUNNING,
     RequestNotFound,
     RunRequest,
 )
@@ -27,6 +28,9 @@ class FakeRequestStore:
 
     def pending(self) -> list[RunRequest]:
         return [r for r in self.requests.values() if r.status == PENDING]
+
+    def active(self) -> list[RunRequest]:
+        return [r for r in self.requests.values() if r.status in (PENDING, RUNNING)]
 
     def recent(self, limit: int = 50, requested_by=None) -> list[RunRequest]:
         found = list(self.requests.values())

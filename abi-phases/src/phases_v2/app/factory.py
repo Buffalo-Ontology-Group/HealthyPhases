@@ -56,7 +56,29 @@ def app_service(engine, papers_root: str = "phases_v2") -> PipelineAppService:
         model_factory=lambda model_id, output_key: _model_for(
             engine, model_id, output_key
         ),
+        schedule_searches=schedule_searches(engine),
     )
+
+
+def schedule_searches(engine):
+    """The PubMed module, as collection schedules use it; built on first use."""
+    from phases_v2.collection_schedules.adapters.secondary.PubmedScheduleSearches import (
+        PubmedScheduleSearches,
+    )
+    from phases_v2.collection_schedules.interfaces import SourceUnavailable
+
+    def publisher():
+        from pubmed.pubmed_factory import service
+
+        module = engine.modules.get("pubmed")
+        if module is None:
+            raise SourceUnavailable(
+                "The PubMed module is not enabled on this deployment, so "
+                "schedules cannot search PubMed."
+            )
+        return service(engine, module._configuration)
+
+    return PubmedScheduleSearches(publisher)
 
 
 def _model_for(engine, model_id: str, output_key: str):

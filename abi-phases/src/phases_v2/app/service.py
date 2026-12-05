@@ -12,12 +12,24 @@ from datetime import datetime
 from typing import Any
 
 from phases_v2.app.app_resources import AppResources
+from phases_v2.app.app_schedules import AppSchedules
 from phases_v2.app.app_users import AppUsers
 from phases_v2.app.paper_results import PaperResults
 from phases_v2.app.papers_catalog import PapersCatalog
 from phases_v2.app.pipeline_management import ManagementUnavailable, PipelineManagement
 from phases_v2.app.prompt_versions import PromptVersions
 from phases_v2.chunking.chunkers import DECLARED_CHUNKERS
+from phases_v2.collection_schedules.adapters.secondary.AppSchedulePorts import (
+    AppCollections,
+    AppProcessCheck,
+)
+from phases_v2.collection_schedules.adapters.secondary.DatasetScheduleStore import (
+    DatasetScheduleStore,
+)
+from phases_v2.collection_schedules.adapters.secondary.PubmedScheduleSearches import (
+    UnavailableSearches,
+)
+from phases_v2.collection_schedules.domain import CollectionSchedules
 from phases_v2.models.catalog import DECLARED_MODELS
 from phases_v2.ownership import (
     EVERYONE,
@@ -51,6 +63,7 @@ class PipelineAppService:
         collection_sources=None,
         model_factory=None,
         try_timeout_seconds: float = 90.0,
+        schedule_searches=None,
     ):
         self._pubmed = pubmed_catalog
         #: Builds a model for a prompt try: ``(model_id, output_key) -> model``.
@@ -94,6 +107,20 @@ class PipelineAppService:
         self.papers = PapersCatalog(rows)
         self.paper_results = PaperResults(rows)
         self.versions = PromptVersions(rows)
+        #: Each collection's schedules; see ``phases_v2.collection_schedules``.
+        self.schedules = AppSchedules(
+            CollectionSchedules(
+                DatasetScheduleStore(rows) if rows is not None else _NoStore(),
+                schedule_searches
+                or UnavailableSearches(
+                    "PubMed is not set up on this deployment, so schedules "
+                    "cannot search it."
+                ),
+                AppCollections(self.resources),
+                AppProcessCheck(self.management),
+            ),
+            users=self.users,
+        )
 
     def pubmed_queries(self):
         if self._pubmed is None:
@@ -598,6 +625,18 @@ class PipelineAppService:
             f"{', '.join(sorted(existing))}. Running with {chunker_id} will "
             "chunk the selected documents and may require new extractions."
         )
+
+
+class _NoStore:
+    """No dataset service: schedules can be neither read nor saved."""
+
+    def __getattr__(self, name: str):
+        def refuse(*_args, **_kwargs):
+            raise ManagementUnavailable(
+                "Schedule storage is unavailable in this deployment."
+            )
+
+        return refuse
 
 
 def _iso(value: Any) -> Any:
