@@ -790,6 +790,10 @@ of `claim_pairs`, and the judged links are stored with their ARGO name. Package
   `pair_judgements` (two claims, model, prompt, status `succeeded`), so a pair
   that another rule finds again is not judged again. Failed judgements are
   outstanding again on the next run.
+- **Model.** The judging model is the model of the claims: a run with
+  `--model X` judges the candidate pairs of claims of `X` (#1257, "claims of
+  the same model"). A model with no candidate pairs makes no call, and the
+  run says "no candidate pairs of claims of X under rule ...".
 - **Pair prompt.** `prompts/templates/pair_judgement.txt`, declared in
   `prompts/pair.py`, with a placeholder per field of each claim
   (`{claim_a_subject}`, `{claim_a_participant}`, `{claim_a_direction}`,
@@ -821,9 +825,14 @@ of `claim_pairs`, and the judged links are stored with their ARGO name. Package
   for transient failures, `extraction.domain.ask` for the invalid-answer
   retries (3 answers in all), `extraction.domain.pooled` for the workers
   (default 10). Only the calls run in workers. The coordinating thread writes
-  in batches, every 100 judgements or 10 s: the links of the batch, then its
-  judgements, so a crash loses at most one batch, which the next run sends
-  again.
+  in batches, every 100 judgements or 10 s: the judgements of the batch, then
+  their links. A crash loses at most one batch, which the next run sends
+  again. The judgement is the source of truth: a link is never stored before
+  its judgement, so an answer asked for again (models do not always give the
+  same answer) cannot leave an old link behind. A crash between the two
+  writes leaves judgements with no link; each run (not a dry run) first
+  writes the links that succeeded judgements give and `claim_links` lacks,
+  with no call (`links_missing`, `links_repaired` in the report).
 - **`pair_judgements`.** Status, `response` (JSON), `raw_response`, `error`,
   the parsed fields (`reason`, `subject_match`, `target_match`, `link`,
   `direction`, `arguer_a`, `arguer_b`), the pair, rule and score that asked
@@ -841,14 +850,19 @@ of `claim_pairs`, and the judged links are stored with their ARGO name. Package
   any call the stage prints its estimate (calls; input tokens of the
   rendered prompts, the tool and the request framing; 150 output tokens a
   call; USD) and stops when it is above the cap (default USD 10). While it
-  runs, it starts no call once the real cost (the tokens the provider reports)
-  and one more call would pass the cap; the rest waits for the next run. The
+  runs, it starts a pair only while the real cost (the tokens the provider
+  reports) and one call for each pair in flight, the new one included, stay
+  within the cap; the rest waits for the next run. A pair can make more than
+  one call (3 answers at most, and the transient retries of each), so a run
+  can pass the cap by at most these extra calls of the pairs in flight
+  (`workers` of them). The
   report gives calls, tokens and the real cost, failures by reason and
   judgements by link. A model with no price cannot judge pairs.
 - **Re-check.** `migrations/recheck_pair_judgements.py` reads the stored
   failed answers again with no calls (as `recheck_failed_extractions.py`);
-  `--links` writes the link of every succeeded judgement again from its stored
-  answer, for when the columns or rules of `claim_links` change.
+  `--links` makes the link of every succeeded judgement again from its stored
+  answer and writes the ones missing or changed, for when the columns or rules
+  of `claim_links` change. A second run writes nothing.
 
 ```sh
 cd abi-phases

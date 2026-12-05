@@ -146,7 +146,7 @@ def run_extraction(
     work — a run request, say — can find this run's counts later by that id
     rather than guessing which of several runs was theirs.
     """
-    _check_workers(workers)
+    check_workers(workers)
     if not is_chunk_prompt(prompt.output_key):
         raise ValueError(
             f"{prompt.name!r} answers with {prompt.output_key!r}: it is not run on chunks"
@@ -202,7 +202,8 @@ def run_extraction(
     return report
 
 
-def _check_workers(workers: object) -> None:
+def check_workers(workers: object) -> None:
+    """Refuse a worker count that is not a positive integer."""
     if isinstance(workers, bool) or not isinstance(workers, int) or workers < 1:
         raise ValueError("workers must be a positive integer")
 
@@ -225,7 +226,7 @@ def pooled[T, R](
     Only the calls run in workers: whatever the caller does with a result
     (writes, counts) runs on its own thread, one result at a time.
     """
-    _check_workers(workers)
+    check_workers(workers)
     source = iter(items)
     with ThreadPoolExecutor(max_workers=workers) as pool:
         pending = set()

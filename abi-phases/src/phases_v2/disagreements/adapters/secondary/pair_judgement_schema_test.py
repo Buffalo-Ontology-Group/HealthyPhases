@@ -172,3 +172,20 @@ def test_an_invalid_answer_keeps_the_message_and_still_counts_its_tokens():
             PAIR_JUDGEMENT_OUTPUT_KEY,
             pair_judgement_schema(),
         )
+
+
+def test_a_provider_failure_names_the_pair_tool():
+    from phases_v2.extraction.interfaces import ModelFailed
+
+    class _Down(_Chat):
+        def invoke(self, prompt):
+            raise TimeoutError("read timed out")
+
+    model = LangchainExtractionModel(
+        _Down(None), PAIR_JUDGEMENT_OUTPUT_KEY, schema=pair_judgement_schema()
+    )
+    with pytest.raises(
+        ModelFailed, match="^pair judgement tool call failed: read"
+    ) as failure:
+        model.complete("Judge the pair")
+    assert failure.value.transient

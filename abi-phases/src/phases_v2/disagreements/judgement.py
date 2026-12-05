@@ -12,18 +12,32 @@ The calls follow the rules of the extraction stage, with its code:
 :func:`~phases_v2.extraction.domain.ask` for the invalid-answer retries, and
 :func:`~phases_v2.extraction.domain.pooled` for the workers. Only the calls
 run in workers. The coordinating thread writes in batches (every
-:data:`BATCH_SIZE` judgements or :data:`BATCH_SECONDS`), links before their
-judgements, so a crash loses at most one batch, which the next run sends again.
+:data:`BATCH_SIZE` judgements or :data:`BATCH_SECONDS`): the judgements of the
+batch, then their links. A crash loses at most one batch, which the next run
+sends again.
 
-Each succeeded judgement whose link is not ``none`` gives one ``claim_links``
-row: a typed projection with the ARGO local name of the link. Failed
-judgements keep the model's raw answer, which
-``migrations/recheck_pair_judgements.py`` reads again with no calls.
+The judgement is the source of truth. Each succeeded judgement whose link is
+not ``none`` gives one ``claim_links`` row, a typed projection with the ARGO
+local name of the link, made from stored data only. A link is never written
+before its judgement, so no link can stay behind a judgement that a new answer
+changed. A crash between the two writes of a batch leaves judgements with no
+link: each run (not a dry run) first writes the links that succeeded
+judgements give and ``claim_links`` lacks, with no call. Failed judgements
+keep the model's raw answer, which ``migrations/recheck_pair_judgements.py``
+reads again with no calls.
+
+The pairs judged are the candidate pairs of claims of the judging model: the
+model that judges is the model of the claims (#1257, "claims of the same
+model").
 
 Before any call, the stage estimates the calls, the tokens and the cost from
 the declared model's price, and stops when the estimate is above the cap.
-While it runs, it starts no call once the real cost (the tokens the provider
-reports) and one more call would pass the cap.
+While it runs, it starts a unit only while the real cost (the tokens the
+provider reports) and one call for each unit in flight, this one included,
+stay within the cap. A unit can make more than one call (invalid answers are
+asked for again, transient failures retried), so a run can pass the cap by at
+most the extra calls of the units in flight: ``workers`` × (answers − 1 +
+transient retries) calls.
 
 The domain imports no adapter: it gets its store, model and token counter as
 arguments.
@@ -54,6 +68,7 @@ from phases_v2.extraction.domain import (
     RetryPolicy,
     UnusableResponse,
     ask,
+    check_workers,
     pooled,
 )
 from phases_v2.extraction.interfaces import (
@@ -135,6 +150,13 @@ class Report:
     candidates: int = 0
     #: Distinct units of work not judged yet (a pair two rules found is one).
     outstanding: int = 0
+    #: Outstanding units that ``limit`` leaves for a later run.
+    left_by_limit: int = 0
+    #: Succeeded judgements with a link and no ``claim_links`` row (a crash
+    #: between the two writes of a batch), and how many of these links this
+    #: run wrote (0 in a dry run).
+    links_missing: int = 0
+    links_repaired: int = 0
     estimate: Estimate = field(default_factory=Estimate)
     prompt_registered: bool = False
     #: Answers the provider returned, and the tokens and cost it reported.
@@ -208,6 +230,7 @@ def parse_judgement(raw: str) -> tuple[dict[str, Any], dict[str, str]]:
 
 
 _GAVE_UP = re.compile(r" \(gave up after \d+ attempts\)$")
+_TOOL_CALL_FAILED = re.compile(r"^[\w ]*tool call failed: ")
 
 
 def failure_reason(error: str | None) -> str:
@@ -217,8 +240,11 @@ def failure_reason(error: str | None) -> str:
         return "(no error)"
     text = _GAVE_UP.sub("", error)
     if text.startswith(PROVIDER_FAILURE):
-        detail = text[len(PROVIDER_FAILURE) :]
-        return PROVIDER_FAILURE + detail.split(":")[0][:80]
+        # "<tool> tool call failed: Error code: 429 - {...}" gives
+        # "Error code: 429": the provider's own words, not the adapter's.
+        detail = _TOOL_CALL_FAILED.sub("", text[len(PROVIDER_FAILURE) :])
+        detail = re.split(r" - |\{|\n", detail)[0].strip()
+        return PROVIDER_FAILURE + (detail[:80] or "(no detail)")
     head, _, rest = text.partition(": ")
     text = f"{head}: {rest.split('; ')[0]}" if rest else head
     text = re.sub(r"length \d+", "length N", text)
@@ -405,7 +431,10 @@ def judge_claim_pairs(
     they give the real cost and the tool's share of the estimate.
     ``estimate_only`` stops after the estimate; ``dry_run`` writes nothing
     and makes no call. ``limit``: at most this many pairs, for a first try.
+    The pairs are those of claims of ``model_id``: the judging model is the
+    model of the claims.
     """
+    check_workers(workers)
     if not 1 <= batch_size <= 1000:
         raise ValueError("batch_size must be between 1 and 1000")
     if max_usd < 0:
@@ -428,24 +457,41 @@ def judge_claim_pairs(
         dry_run=dry_run or estimate_only,
     )
     report.candidates = store.count_pairs(rule_id, model_id, paper_ids)
+    if not report.candidates:
+        report.stopped = (
+            f"no candidate pairs of claims of {model_id} under rule {rule_id}"
+            + (" in this scope" if paper_ids is not None else "")
+            + ": the judging model is the model of the claims"
+        )
+        log(report.stopped)
     pairs = store.outstanding_pairs(
-        rule_id, model_id, prompt.prompt_id, paper_ids, limit
+        rule_id, model_id, prompt.prompt_id, paper_ids, None
     )
     units = units_of(pairs, model_id, prompt)
     report.outstanding = len(units)
+    if limit is not None and len(units) > limit:
+        report.left_by_limit = len(units) - limit
+        units = units[:limit]
     report.estimate = estimate_calls(
         units, count_tokens, price, max_usd, getattr(model, "tool", None)
     )
+    left = (
+        f", {report.left_by_limit} left for a later run by the limit"
+        if report.left_by_limit
+        else ""
+    )
     log(
         f"Pair judgement estimate: {report.estimate.calls} calls of {model_id} "
-        f"({report.candidates} candidates, {report.candidates - len(units)} "
-        f"judged already or named twice), {report.estimate.input_tokens} input "
+        f"({report.candidates} candidates, "
+        f"{report.candidates - report.outstanding} judged already or named "
+        f"twice{left}), {report.estimate.input_tokens} input "
         f"and {report.estimate.output_tokens} output tokens, USD "
         f"{report.estimate.usd:.4f} (cap USD {max_usd:.2f})"
     )
     if estimate_only:
-        report.stopped = "estimate only"
+        report.stopped = report.stopped or "estimate only"
         return report
+    _repair_links(store, report, model_id, prompt.prompt_id, log)
     if report.estimate.over_cap:
         if not report.dry_run:
             raise CostCapExceeded(
@@ -484,6 +530,30 @@ def judge_claim_pairs(
     return report
 
 
+def _repair_links(
+    store: JudgementStore,
+    report: Report,
+    model_id: str,
+    prompt_id: str,
+    log: Callable[[str], None],
+) -> None:
+    """Write the links that succeeded judgements give and ``claim_links``
+    lacks: the second write of a batch that a crash stopped. No call."""
+    now = datetime.now(UTC)
+    links = [
+        link
+        for row in store.judgements_without_link(model_id, prompt_id)
+        if (link := link_row(row, row, now)) is not None
+    ]
+    report.links_missing = len(links)
+    if not links:
+        return
+    log(f"{len(links)} succeeded judgements have no link row: written again")
+    if not report.dry_run:
+        store.write_links(links)
+        report.links_repaired = len(links)
+
+
 def _run(
     store: JudgementStore,
     model: ExtractionModel,
@@ -504,6 +574,7 @@ def _run(
     per_call = report.estimate.usd / report.estimate.calls
     usage = getattr(model, "usage", None)
     done = 0
+    started = 0
 
     def spent() -> float:
         if usage is None:
@@ -513,7 +584,12 @@ def _run(
         return price.usd(current.input_tokens, current.output_tokens)
 
     def keep_going() -> bool:
-        return spent() + per_call <= max_usd
+        # One call for each unit in flight, and one for the unit to start.
+        nonlocal started
+        if spent() + (started - done + 1) * per_call > max_usd:
+            return False
+        started += 1
+        return True
 
     def judge(unit: Unit) -> tuple[Unit, Answer, datetime, datetime]:
         started_at = datetime.now(UTC)

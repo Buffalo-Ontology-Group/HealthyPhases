@@ -211,6 +211,7 @@ class ToolSchema:
         *,
         tool_name: str,
         description: str,
+        label: str,
     ):
         descriptor = ask_pool.FindMessageTypeByName(full_name)
         self._name = full_name.rsplit(".", 1)[-1]
@@ -218,6 +219,8 @@ class ToolSchema:
             accept_pool.FindMessageTypeByName(full_name)
         )
         self.tool_name = tool_name
+        #: Names the tool in error texts: "<label> tool call failed: ...".
+        self.label = label
         # Sent to the model: derived from the proto as checked in, so it asks
         # for the stricter limits.
         self.parameters = _object_schema(descriptor)
@@ -291,6 +294,7 @@ class ExtractionToolSchema(ToolSchema):
                 f"{_PACKAGE}.{name}",
                 tool_name="submit_extraction",
                 description="Submit the claims extracted from the provided text.",
+                label="extraction",
             )
         except KeyError as failure:
             raise UnknownOutput(f"No extraction schema for {output_key!r}") from failure

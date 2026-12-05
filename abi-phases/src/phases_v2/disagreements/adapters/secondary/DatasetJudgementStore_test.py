@@ -31,6 +31,7 @@ from phases_v2.extraction.adapters.secondary.LangchainExtractionModel import (
 from phases_v2.identity import judgement_id, link_id
 from phases_v2.migrations.recheck_pair_judgements import (
     ACCEPTED,
+    LINK_UNCHANGED,
     NO_ANSWER,
     NOT_A_MESSAGE,
     UNCHANGED,
@@ -316,7 +317,37 @@ def test_the_recheck_reads_stored_answers_again_with_no_call(rows):
     assert again.judgements_written == 0 and again.links_written == 0
     assert rows.snapshot() == snapshot
 
-    # The links can be written again from the stored answers alone.
+    # The links can be made again from the stored answers alone: an
+    # unchanged link is not written again.
     rebuilt = recheck(store, _reader, links=True)
-    assert rebuilt.links_written == 1 and rebuilt.judgements_written == 0
+    assert rebuilt.links_written == 0 and rebuilt.outcomes == {LINK_UNCHANGED: 1}
     assert json.loads(accepted["raw_response"]) == LINK
+    # A link whose rules changed (here: a row that differs) is written once.
+    rows.write_rows("claim_links", [{**link, "argo_name": "supports"}])
+    rebuilt = recheck(store, _reader, links=True)
+    assert rebuilt.links_written == 1
+    [link] = rows.query("SELECT argo_name FROM claim_links")
+    assert link["argo_name"] == "contradicts"
+    snapshot = rows.snapshot()
+    assert recheck(store, _reader, links=True).links_written == 0
+    assert rows.snapshot() == snapshot
+
+
+def test_judgements_are_written_before_their_links_and_a_missing_link_is_found(rows):
+    from datetime import UTC, datetime
+
+    from phases_v2.disagreements.judgement import link_row
+
+    store = DatasetJudgementStore(rows)
+    judged = _failed("c1", "c2", json.dumps(LINK), None) | {"status": "succeeded"}
+    judged |= {key: LINK[key] for key in LINK}
+    # As if the run stopped between the two writes of the batch.
+    store.write_batch([judged], [])
+    [missing] = store.judgements_without_link(MODEL, PROMPT.prompt_id)
+    assert missing["judgement_id"] == judged["judgement_id"]
+    assert (missing["a_quote"], missing["b_chunk_id"]) == ("Quote of c1.", "chunk-c2")
+    assert store.judgements_without_link(MODEL, "other_prompt") == []
+    store.write_links([link_row(missing, missing, datetime.now(UTC))])
+    assert store.judgements_without_link(MODEL, PROMPT.prompt_id) == []
+    [link] = rows.query("SELECT judgement_id, argo_name FROM claim_links")
+    assert link == {"judgement_id": judged["judgement_id"], "argo_name": "contradicts"}
