@@ -101,6 +101,10 @@ Namespace `phases_v2`. Every one is keyed and written only with `mode="upsert"`.
 | `extractions` | chunk × model × prompt | `extraction_id` |
 | `extracted_items` | extracted claim | `item_id` |
 | `extraction_runs` | invocation | `run_id` |
+| `probabilistic_relations` | relation of a `relations` item | `relation_id` |
+| `claims` | claim the pairing reads (source `relation`) | `claim_id` |
+| `claim_ends` | distinct normalized subject or target text | `end_id` |
+| `claim_pairs` | candidate pair: two claims of one model from two papers | `pair_id` |
 | `projections` | key already projected to a target | `target` + `key` |
 | `run_requests` | requested run | `request_id` |
 | `paper_collections` | collection of papers | `collection_id` |
@@ -190,7 +194,8 @@ phases_v2/
 ├── extraction/             #  │ adapters/secondary/, factory.py, and a _test.py per file
 ├── projection/             #  │
 ├── requests/               #  │
-├── search/                 # ─┘ reverse search: semantic + keyword, over extracted_items
+├── search/                 #  │ reverse search: semantic + keyword, over extracted_items
+├── disagreements/          # ─┘ claims, their normalized ends, candidate pairs
 ├── paper_collections/      # collections of papers and resolving one into exact documents
 ├── prompts/                # templates declared in code + their text
 ├── playground/             # trying a prompt on a few chunks of one paper; writes nothing
@@ -233,6 +238,9 @@ phases_v2_ingest_papers      phases_v2_project_graph
 phases_v2_chunk_papers       phases_v2_project_vectors
 phases_v2_run_extraction     phases_v2_full_pipeline
 ```
+
+`phases_v2_find_claim_pairs` is started by hand only (see
+[Claims, ends and candidate pairs](#claims-ends-and-candidate-pairs)).
 
 ### Configuration
 
@@ -682,6 +690,71 @@ cannot create duplicate relation IDs. Invalid payloads are reported (counts and
 up to 20 item IDs/errors), left untouched, and retried by later runs. The backfill
 never rewrites source extractions or calls a model. API startup only creates the
 empty dataset; it does not run a potentially large backfill during startup.
+
+### Claims, ends and candidate pairs
+
+The input of the pair judgements (#1257): where two papers may say the same
+thing, or the opposite. Package `disagreements/`; one stage, three steps, each
+incremental.
+
+1. **Claims.** Each `probabilistic_relations` row of one declared model becomes a
+   `claims` row: `claim_id` from the relation id (source `relation`), the
+   relation's provenance (paper, chunk, extraction, model, prompt), its raw
+   subject, participant, target and direction, the quote (`evidence_text`), and
+   the normalized subject and target end ids and direction. The ledger target is
+   `claims_relation_<normalizer_id>`, so a new normalizer makes every claim
+   again, over the same claim ids.
+2. **Ends.** `disagreements/normalizer.py` turns a subject or target into the end
+   it names: lower case, one space, no final period; then, at the start only,
+   it removes articles, process wrappers ("experiencing", "onset of",
+   "occurrence of", ...), negative words ("lower", "reduced", "lack of", ...,
+   which reverse the direction) and positive words ("higher", "increased",
+   "more", ..., no change). "Being alone increases experiencing lower positive
+   affect" is "being alone decreases positive affect". `no-effect` stays
+   `no-effect`. Its id carries its name, version and word lists. Each distinct
+   text is one `claim_ends` row; `end_id` comes from the text alone. Only the
+   ends that the `vector_claim_ends` ledger does not hold are embedded, into
+   the Qdrant collection `phases_v2_claim_ends` (`text-embedding-3-large`, the
+   shared embedder).
+3. **Candidates.** For each end, its `k` nearest ends (default 10) with a cosine
+   similarity of at least the threshold (default 0.75, provisional):
+   subjects among subjects, targets among targets, in scope. Two claims are a
+   candidate when they are of the same model, from different papers, and
+   their subjects are the same end or near, and their targets too. The score
+   is the lower of the two similarities. Claims are looked up by their ends,
+   so all pairs of claims are never compared. `pair_id` comes from the sorted
+   claim ids and the rule id (k, thresholds, normalizer, embedding model);
+   each `claim_pairs` row also states the rule. A pair is never removed: a
+   pair found once stays, and a new rule gives new pair ids.
+
+The nearest ends are exact: the vectors in scope are read back from Qdrant and
+compared in memory, about 12 KiB an end (170 MiB for the 14,151 ends of the
+GPT-4.1 mini relations). Far above that, use Qdrant's own search instead.
+
+Before any embedding call, the stage prints its estimate (ends, tokens, USD)
+and stops when it is above the cap (default USD 1). Scope: all papers, the
+papers named, or a collection's; both claims of a pair must be in it. Pairs
+inside one paper are never made, so the chapters of one book are never paired.
+
+```sh
+cd abi-phases
+uv run abi run script src/phases_v2/disagreements/find_claim_pairs.py -- \
+    --model openai/gpt-4.1-mini --estimate      # the estimate; writes nothing
+uv run abi run script src/phases_v2/disagreements/find_claim_pairs.py -- \
+    --model openai/gpt-4.1-mini --dry-run       # no write, no call
+uv run abi run script src/phases_v2/disagreements/find_claim_pairs.py -- \
+    --model openai/gpt-4.1-mini --ends-only     # claims and ends, no pair
+uv run abi run script src/phases_v2/disagreements/find_claim_pairs.py -- \
+    --model openai/gpt-4.1-mini [--k 10] [--threshold 0.75] [--max-usd 1] \
+    [--collection ID | --paper ID ...]
+```
+
+`--ends-only` and then `--dry-run` with other thresholds compare rules before
+any pair is written. The Dagster job `phases_v2_find_claim_pairs` runs the same
+stage (config: `model_id`, and optionally `k`, the thresholds, `max_usd`,
+`paper_ids` or `collection_id`, `dry_run`, `ends_only`). It is not part of the full
+pipeline. A second run on the same data makes no embedding call and writes no
+rows.
 
 ## Owners
 
