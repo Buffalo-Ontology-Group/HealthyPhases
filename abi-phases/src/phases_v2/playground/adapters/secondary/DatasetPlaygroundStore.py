@@ -10,7 +10,7 @@ import json
 from phases_v2.playground.domain import baseline_extraction_ids
 from phases_v2.playground.interfaces import PaperChunk, StoredExtraction
 from phases_v2.ports import RowStore
-from phases_v2.prompts.domain import PromptTemplate
+from phases_v2.prompts.domain import PromptTemplate, chunk_prompt_sql
 from phases_v2.prompts.templates import declared_prompts
 from phases_v2.sql import in_list, literal
 
@@ -22,7 +22,7 @@ class DatasetPlaygroundStore:
     def prompt(self, prompt_id: str) -> PromptTemplate | None:
         found = self._rows.query(
             "SELECT name, template, output_key FROM prompts "  # nosec B608
-            f"WHERE prompt_id = {literal(prompt_id)}"
+            f"WHERE prompt_id = {literal(prompt_id)} AND {chunk_prompt_sql()}"
         )
         if found:
             return PromptTemplate(**found[0])

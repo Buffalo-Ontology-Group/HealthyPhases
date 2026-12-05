@@ -44,6 +44,7 @@ from phases_v2.datasets.schemas import DATASETS
 from phases_v2.extraction.interfaces import failed_call_sql
 from phases_v2.paper_collections.interfaces import Artifact, MemberSources
 from phases_v2.ports import RowStore
+from phases_v2.prompts.domain import chunk_prompt_sql
 from phases_v2.sources.library_links import PUBMED, linked_schemas
 from phases_v2.sql import literal
 
@@ -315,7 +316,8 @@ class DatasetCoverageReader:
             for r in self._rows.query(
                 "SELECT coalesce(p.prompt_id, e.prompt_id) AS prompt_id, p.name, "
                 "coalesce(e.n, 0) AS extractions, coalesce(e.ok, 0) AS succeeded "
-                "FROM prompts p FULL OUTER JOIN (SELECT prompt_id, count(*) AS n, "
+                f"FROM (SELECT * FROM prompts WHERE {chunk_prompt_sql()}) p "
+                "FULL OUTER JOIN (SELECT prompt_id, count(*) AS n, "
                 "count(*) FILTER (WHERE status = 'succeeded') AS ok "
                 "FROM extractions GROUP BY prompt_id) e ON e.prompt_id = p.prompt_id"
             )

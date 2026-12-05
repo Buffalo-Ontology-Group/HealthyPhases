@@ -104,6 +104,7 @@ def test_the_definitions_expose_every_stage_and_the_pipeline():
         "phases_v2_project_vectors",
         "phases_v2_refresh_vector_metadata",
         "phases_v2_find_claim_pairs",
+        "phases_v2_judge_claim_pairs",
         "phases_v2_full_pipeline",
         "phases_v2_collection_schedule_refresh",
     }
@@ -544,3 +545,57 @@ def test_claim_pairs_config_refuses_a_dry_run_that_embeds():
     assert ClaimPairsConfig(model_id="m", ends_only=True).ends_only
     with pytest.raises(ValidationError, match="cannot be combined"):
         ClaimPairsConfig(model_id="m", dry_run=True, ends_only=True)
+
+
+def test_claim_pairs_are_judged_by_hand_only_and_need_a_model():
+    from phases_v2.orchestrations.PhasesV2Orchestration import judge_claim_pairs_job
+
+    assert "judge_claim_pairs_op" not in {
+        node.name for node in full_pipeline_job.graph.node_defs
+    }
+    assert judge_claim_pairs_job.tags["dagster/concurrency_key"] == (
+        "phases_v2_extraction"
+    )
+    config = {
+        "ops": {
+            "judge_claim_pairs_op": {
+                "config": {"model_id": "openai/gpt-4.1-mini", "max_usd": 8.0}
+            }
+        }
+    }
+    assert dg.validate_run_config(judge_claim_pairs_job, config)
+    with pytest.raises(dg.DagsterInvalidConfigError):
+        dg.validate_run_config(
+            judge_claim_pairs_job, {"ops": {"judge_claim_pairs_op": {"config": {}}}}
+        )
+
+
+def test_the_judge_op_passes_its_config_to_the_stage(monkeypatch):
+    from types import SimpleNamespace
+
+    from phases_v2.disagreements import judgement_factory
+    from phases_v2.disagreements.judgement import Report
+    from phases_v2.orchestrations import PhasesV2Orchestration as orchestration
+
+    seen = {}
+
+    def judge(engine, **kwargs):
+        seen.update(kwargs)
+        return Report(run_id="r", model_id="m", prompt_id="p", rule_id="x")
+
+    monkeypatch.setattr(judgement_factory, "judge", judge)
+    monkeypatch.setattr(orchestration, "_engine", lambda: SimpleNamespace())
+    result = orchestration.judge_claim_pairs_job.execute_in_process(
+        run_config={
+            "ops": {
+                "judge_claim_pairs_op": {
+                    "config": {"model_id": "openai/gpt-4.1-mini", "limit": 5}
+                }
+            }
+        }
+    )
+    assert result.success
+    assert seen["model_id"] == "openai/gpt-4.1-mini"
+    assert seen["limit"] == 5
+    assert seen["rule_id"] is None and seen["dry_run"] is False
+    assert "max_usd" not in seen

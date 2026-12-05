@@ -24,6 +24,32 @@ class UnknownModelError(Exception):
 
 
 @dataclass(frozen=True)
+class ModelPrice:
+    """What the provider bills, in USD per million tokens, as read on
+    ``as_of`` at ``source``. A paid stage estimates its cost from it before
+    any call, and prints its real cost from the tokens the provider reports.
+    Prices change: read the source again before a large run."""
+
+    input_usd_per_million: float
+    output_usd_per_million: float
+    as_of: str
+    source: str
+
+    def __post_init__(self) -> None:
+        if self.input_usd_per_million < 0 or self.output_usd_per_million < 0:
+            raise ValueError("prices must not be negative")
+
+    def usd(self, input_tokens: int, output_tokens: int) -> float:
+        return (
+            input_tokens * self.input_usd_per_million
+            + output_tokens * self.output_usd_per_million
+        ) / 1e6
+
+
+_OPENAI_PRICES = "https://developers.openai.com/api/docs/pricing (Standard tier)"
+
+
+@dataclass(frozen=True)
 class ModelDeclaration:
     #: Recorded against every extraction. Prefixed with the provider so the
     #: route a claim was produced through stays visible.
@@ -35,6 +61,8 @@ class ModelDeclaration:
     #: but the registry is keyed on "claude-sonnet-4.6".
     provider_model_id: str
     display_name: str
+    #: ``None``: no paid stage may run with it, as its cost is unknown.
+    price: ModelPrice | None = None
 
 
 DECLARED_MODELS: tuple[ModelDeclaration, ...] = (
@@ -42,12 +70,14 @@ DECLARED_MODELS: tuple[ModelDeclaration, ...] = (
         model_id="openai/gpt-4.1-mini",
         provider="openai",
         provider_model_id="gpt-4.1-mini",
+        price=ModelPrice(0.40, 1.60, "2026-12-05", _OPENAI_PRICES),
         display_name="GPT-4.1 mini",
     ),
     ModelDeclaration(
         model_id="openai/gpt-5-mini",
         provider="openai",
         provider_model_id="gpt-5-mini",
+        price=ModelPrice(0.25, 2.00, "2026-12-05", _OPENAI_PRICES),
         display_name="GPT-5 mini",
     ),
     # Anthropic is reached through OpenRouter rather than direct: one key
@@ -61,12 +91,21 @@ DECLARED_MODELS: tuple[ModelDeclaration, ...] = (
         model_id="openrouter/claude-sonnet-4.6",
         provider="openrouter",
         provider_model_id="claude-sonnet-4.6",
+        price=ModelPrice(
+            3.00,
+            15.00,
+            "2026-12-05",
+            "https://openrouter.ai/anthropic/claude-sonnet-4.6",
+        ),
         display_name="Claude Sonnet 4.6 (OpenRouter)",
     ),
     ModelDeclaration(
         model_id="openrouter/claude-haiku-4.5",
         provider="openrouter",
         provider_model_id="claude-haiku-4.5",
+        price=ModelPrice(
+            1.00, 5.00, "2026-12-05", "https://openrouter.ai/anthropic/claude-haiku-4.5"
+        ),
         display_name="Claude Haiku 4.5 (OpenRouter)",
     ),
     # Also via OpenRouter: the direct `google` provider registers nothing
@@ -75,6 +114,13 @@ DECLARED_MODELS: tuple[ModelDeclaration, ...] = (
         model_id="openrouter/gemini-3.1-pro-preview",
         provider="openrouter",
         provider_model_id="gemini-3.1-pro-preview",
+        # Prompts up to 200k tokens; longer ones cost more.
+        price=ModelPrice(
+            2.00,
+            12.00,
+            "2026-12-05",
+            "https://openrouter.ai/google/gemini-3.1-pro-preview",
+        ),
         display_name="Gemini 3.1 Pro (OpenRouter)",
     ),
 )

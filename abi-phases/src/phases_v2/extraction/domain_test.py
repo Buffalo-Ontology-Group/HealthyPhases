@@ -2,6 +2,8 @@
 
 import json
 
+import pytest
+
 from phases_v2 import identity
 from phases_v2.extraction.domain import RetryPolicy, attempt, run_extraction
 from phases_v2.extraction.fakes import (
@@ -703,3 +705,37 @@ def test_only_provider_failures_and_rows_without_an_answer_are_failed_calls():
     assert is_failed_call('{"relations": []}', PROVIDER_FAILURE + "Connection error.")
     assert not is_failed_call('{"relations": []}', "invalid RelationsOutput")
     assert not is_failed_call('{"relations": []}', None)
+
+
+def test_pooled_yields_every_result_on_the_callers_thread():
+    import threading
+
+    from phases_v2.extraction.domain import pooled
+
+    caller = threading.get_ident()
+    seen = []
+    for value in pooled(lambda n: (n * 2, threading.get_ident()), range(7), 3):
+        seen.append(value[0])
+        assert threading.get_ident() == caller
+    assert sorted(seen) == [0, 2, 4, 6, 8, 10, 12]
+
+
+def test_pooled_starts_nothing_once_told_to_stop_and_raises_a_failure():
+    from phases_v2.extraction.domain import pooled
+
+    started = []
+
+    def work(n):
+        started.append(n)
+        return n
+
+    results = list(pooled(work, range(10), 1, keep_going=lambda: len(started) < 3))
+    assert results == [0, 1, 2] and started == [0, 1, 2]
+
+    def fail(n):
+        raise RuntimeError(f"bad {n}")
+
+    with pytest.raises(RuntimeError, match="bad"):
+        list(pooled(fail, range(3), 2))
+    with pytest.raises(ValueError, match="workers"):
+        list(pooled(work, range(3), 0))
