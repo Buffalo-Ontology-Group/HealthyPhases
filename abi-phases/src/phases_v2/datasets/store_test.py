@@ -150,6 +150,10 @@ def test_write_rows_rejects_a_column_that_is_not_in_the_schema(dataset):
 # -- the invariant that makes all of the above true ---------------------
 
 
+#: The ``mode`` values of pydantic's validators.
+_VALIDATOR_MODES = frozenset({"before", "after", "wrap", "plain"})
+
+
 def test_store_is_the_only_module_code_that_writes_to_a_dataset():
     # Parsed, not grepped: prose in a docstring that mentions mode="upsert" is
     # not a write, and a guard that cannot tell the difference is one people
@@ -164,7 +168,16 @@ def test_store_is_the_only_module_code_that_writes_to_a_dataset():
             if not isinstance(node, ast.Call):
                 continue
             writes = isinstance(node.func, ast.Attribute) and node.func.attr == "write"
-            passes_mode = any(kw.arg == "mode" for kw in node.keywords)
+            # A write mode of the dataset service, not any `mode=`: pydantic's
+            # `model_validator(mode="after")` is not a write.
+            passes_mode = any(
+                kw.arg == "mode"
+                and not (
+                    isinstance(kw.value, ast.Constant)
+                    and kw.value.value in _VALIDATOR_MODES
+                )
+                for kw in node.keywords
+            )
             if writes or passes_mode:
                 offenders.append(f"{path.relative_to(module_root)}:{node.lineno}")
 

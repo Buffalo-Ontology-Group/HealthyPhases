@@ -8,8 +8,15 @@ from phases_v2.disagreements import interfaces
 from phases_v2.disagreements.adapters.secondary.DatasetClaimStore import (
     DatasetClaimStore,
 )
+from phases_v2.disagreements.adapters.secondary.DatasetJudgementStore import (
+    DatasetJudgementStore,
+)
 from phases_v2.disagreements.adapters.secondary.QdrantEndIndex import QdrantEndIndex
-from phases_v2.disagreements.fakes import FakeClaimStore, FakeEndIndex
+from phases_v2.disagreements.fakes import (
+    FakeClaimStore,
+    FakeEndIndex,
+    FakeJudgementStore,
+)
 
 
 def methods(protocol) -> set[str]:
@@ -25,6 +32,7 @@ def methods(protocol) -> set[str]:
     [
         (interfaces.ClaimStore, (DatasetClaimStore, FakeClaimStore)),
         (interfaces.EndIndex, (QdrantEndIndex, FakeEndIndex)),
+        (interfaces.JudgementStore, (DatasetJudgementStore, FakeJudgementStore)),
     ],
 )
 def test_every_port_method_is_implemented(protocol, implementations):

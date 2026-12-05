@@ -103,3 +103,53 @@ class EndIndex(Protocol):
         with a cosine similarity of at least ``threshold``, nearest first.
         An end is never its own neighbour. Raises if an end has no vector."""
         ...
+
+
+#: How every link of ``claim_links`` was found: the candidate pairs of
+#: ``claim_pairs``, by the nearest neighbours of the claim ends.
+MATCH_METHOD_EMBEDDING_KNN = "embedding_knn"
+
+
+class JudgementStore(Protocol):
+    """What the pair judgements read and write.
+
+    A pair row (:meth:`outstanding_pairs`) holds the pair (``pair_id``,
+    ``rule_id``, ``model_id``, ``score``, ``claim_a_id``, ``claim_b_id``)
+    and, for each claim, ``a_``/``b_`` + ``paper_id``, ``chunk_id``,
+    ``subject``, ``participant``, ``direction``, ``target``, ``quote`` and
+    ``paper`` (the paper's title, or its file name).
+    """
+
+    def outstanding_pairs(
+        self,
+        rule_id: str,
+        model_id: str,
+        prompt_id: str,
+        paper_ids: list[str] | None,
+        limit: int | None,
+    ) -> list[dict[str, Any]]:
+        """Candidate pairs of ``rule_id`` and ``model_id`` whose two claims
+        have no ``succeeded`` judgement for this model and prompt, whatever
+        rule found them; in ``pair_id`` order. ``paper_ids``: both papers in
+        it; ``None`` is every paper."""
+        ...
+
+    def count_pairs(
+        self, rule_id: str, model_id: str, paper_ids: list[str] | None
+    ) -> int:
+        """Candidate pairs in scope, judged or not."""
+        ...
+
+    def is_registered(self, prompt_id: str) -> bool: ...
+
+    def register_prompt(self, prompt: Any) -> None:
+        """Store a :class:`~phases_v2.prompts.pair.PairPrompt` in ``prompts``."""
+        ...
+
+    def write_batch(
+        self, judgements: list[dict[str, Any]], links: list[dict[str, Any]]
+    ) -> None:
+        """Upsert ``links``, then ``judgements``: the judgement is what the
+        outstanding query reads, so a failure between the two leaves the
+        work outstanding, and the next run writes the same link again."""
+        ...

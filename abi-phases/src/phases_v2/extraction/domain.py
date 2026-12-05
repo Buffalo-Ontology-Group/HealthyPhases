@@ -17,7 +17,7 @@ import json
 import random
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -38,7 +38,7 @@ from phases_v2.extraction.interfaces import (
     ModelFailed,
     RunRecord,
 )
-from phases_v2.prompts.domain import PromptTemplate
+from phases_v2.prompts.domain import PromptTemplate, is_chunk_prompt
 
 
 class UnusableResponse(Exception):
@@ -146,8 +146,11 @@ def run_extraction(
     work — a run request, say — can find this run's counts later by that id
     rather than guessing which of several runs was theirs.
     """
-    if isinstance(workers, bool) or not isinstance(workers, int) or workers < 1:
-        raise ValueError("workers must be a positive integer")
+    _check_workers(workers)
+    if not is_chunk_prompt(prompt.output_key):
+        raise ValueError(
+            f"{prompt.name!r} answers with {prompt.output_key!r}: it is not run on chunks"
+        )
     run_id = run_id or str(uuid.uuid4())
     started_at = datetime.now(UTC)
     report = ExtractionReport(run_id=run_id)
@@ -163,45 +166,25 @@ def run_extraction(
     report.skipped = max(candidates - len(outstanding), 0)
 
     # Only model calls run in workers. Persist and update counts on this thread.
-    chunks = iter(outstanding)
-    with ThreadPoolExecutor(max_workers=workers) as pool:
+    def extract(chunk: ChunkRef):
+        return _extract_one(
+            chunk,
+            model=model,
+            prompt=prompt,
+            model_id=model_id,
+            run_id=run_id,
+            retry=retry,
+            answer_attempts=answer_attempts,
+            sleep=sleep,
+        )
 
-        def submit(chunk):
-            return pool.submit(
-                _extract_one,
-                chunk,
-                model=model,
-                prompt=prompt,
-                model_id=model_id,
-                run_id=run_id,
-                retry=retry,
-                answer_attempts=answer_attempts,
-                sleep=sleep,
-            )
-
-        pending = {submit(chunk) for chunk in outstanding[:workers]}
-        for _ in range(min(workers, len(outstanding))):
-            next(chunks)
-        try:
-            while pending:
-                completed, pending = wait(pending, return_when=FIRST_COMPLETED)
-                for future in completed:
-                    record, items = future.result()
-                    _save(store, record, items=items)
-                    if record.status == FAILED:
-                        report.failed += 1
-                        report.errors[record.chunk_id] = (
-                            record.error or "extraction failed"
-                        )
-                    else:
-                        report.succeeded += 1
-                for _ in completed:
-                    chunk = next(chunks, None)
-                    if chunk is not None:
-                        pending.add(submit(chunk))
-        finally:
-            for future in pending:
-                future.cancel()
+    for record, items in pooled(extract, outstanding, workers):
+        _save(store, record, items=items)
+        if record.status == FAILED:
+            report.failed += 1
+            report.errors[record.chunk_id] = record.error or "extraction failed"
+        else:
+            report.succeeded += 1
 
     store.save_run(
         RunRecord(
@@ -217,6 +200,75 @@ def run_extraction(
         )
     )
     return report
+
+
+def _check_workers(workers: object) -> None:
+    if isinstance(workers, bool) or not isinstance(workers, int) or workers < 1:
+        raise ValueError("workers must be a positive integer")
+
+
+def pooled[T, R](
+    work: Callable[[T], R],
+    items: Iterable[T],
+    workers: int,
+    *,
+    keep_going: Callable[[], bool] = lambda: True,
+) -> Iterator[R]:
+    """``work(item)`` for each item in a pool of ``workers`` threads; the
+    results are yielded on the caller's thread as they complete.
+
+    At most ``workers`` items are in flight, so a long input is never
+    submitted at once. ``keep_going`` is asked before each new item is
+    submitted: once it says no, the items in flight finish and the rest are
+    never started. A failure in ``work`` is raised here; the items not yet
+    started are cancelled, the ones in flight finish in the background.
+    Only the calls run in workers: whatever the caller does with a result
+    (writes, counts) runs on its own thread, one result at a time.
+    """
+    _check_workers(workers)
+    source = iter(items)
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        pending = set()
+
+        def fill() -> None:
+            while len(pending) < workers and keep_going():
+                item = next(source, _END)
+                if item is _END:
+                    return
+                pending.add(pool.submit(work, item))
+
+        fill()
+        try:
+            while pending:
+                completed, pending = wait(pending, return_when=FIRST_COMPLETED)
+                for future in completed:
+                    yield future.result()
+                fill()
+        finally:
+            for future in pending:
+                future.cancel()
+
+
+_END = object()
+
+
+@dataclass(frozen=True)
+class Answer:
+    """One request sent to the model, and what came back.
+
+    ``value`` is what the parser made of a valid answer (``None`` when the
+    answer failed); ``response`` the parsed object kept in a JSON column.
+    """
+
+    status: str
+    response: object
+    raw: str | None
+    error: str | None
+    value: object
+
+
+#: Reads a raw answer: ``(response, value)``, or raises UnusableResponse.
+Parser = Callable[[str], tuple[object, object]]
 
 
 @dataclass(frozen=True)
@@ -241,22 +293,46 @@ def attempt(
 ) -> Attempt:
     """Render ``prompt`` for ``text``, call the model and parse its answer.
 
+    The only place a chunk prompt is rendered and its answer parsed, so a
+    run and a try of the same prompt on the same text cannot read the answer
+    differently. The calls and retries are :func:`ask`'s. Writes nothing.
+    """
+    answer = ask(
+        model,
+        prompt.rendered_for(text),
+        lambda raw: parse_items(raw, prompt.output_key),
+        retry=retry,
+        answer_attempts=answer_attempts,
+        sleep=sleep,
+    )
+    items = answer.value if answer.status == SUCCEEDED else []
+    return Attempt(answer.status, answer.response, answer.raw, answer.error, items)  # type: ignore[arg-type]
+
+
+def ask(
+    model: ExtractionModel,
+    rendered: str,
+    parse: Parser,
+    *,
+    retry: RetryPolicy | None = None,
+    answer_attempts: int = 1,
+    sleep: Callable[[float], None] = time.sleep,
+) -> Answer:
+    """Send ``rendered`` to the model and read its answer with ``parse``.
+
     With a ``retry`` policy, transient provider failures are retried before the
     call is given up on; without one the model is called once. An answer that
     fails validation or parsing is asked for again with the identical request,
     up to ``answer_attempts`` answers in all; the last one is kept, also when a
     later attempt ends in a provider failure (whose message is the error).
-
-    The only place a prompt is rendered and its answer parsed, so a run and a
-    try of the same prompt on the same text cannot read the answer differently.
+    The same rules for every unit of work: a chunk and a pair of claims.
     Writes nothing.
     """
     if answer_attempts < 1:
         raise ValueError("answer_attempts must be at least 1")
-    rendered = prompt.rendered_for(text)
     answers = 0
     # The last invalid answer, kept if a later attempt ends at the provider,
-    # so the chunk still has an answer a later re-check can read.
+    # so the unit still has an answer a later re-check can read.
     last_answer: str | None = None
     while True:
         answers += 1
@@ -265,7 +341,7 @@ def attempt(
             raw = _complete_with_retry(
                 model, rendered, retry=retry or _ONCE, sleep=sleep
             )
-            response, items = parse_items(raw, prompt.output_key)
+            response, value = parse(raw)
         except (InvalidAnswer, UnusableResponse) as failure:
             if isinstance(failure, InvalidAnswer):
                 raw = failure.raw_response
@@ -280,21 +356,21 @@ def attempt(
             # matters, so it goes to `raw` verbatim. A last failure with no
             # text keeps the earlier answer, so the row still reads as an
             # invalid answer rather than a failed call.
-            return Attempt(
-                FAILED, None, raw if raw is not None else last_answer, error, []
+            return Answer(
+                FAILED, None, raw if raw is not None else last_answer, error, None
             )
         except ModelFailed as failure:
             kept = failure.raw_response
             # Marked, because an earlier invalid answer may be kept with it:
             # the stored answer alone no longer says the call failed.
-            return Attempt(
+            return Answer(
                 FAILED,
                 None,
                 kept if kept is not None else last_answer,
                 PROVIDER_FAILURE + str(failure),
-                [],
+                None,
             )
-        return Attempt(SUCCEEDED, response, raw, None, items)
+        return Answer(SUCCEEDED, response, raw, None, value)
 
 
 def _extract_one(

@@ -160,3 +160,118 @@ class FakeEndIndex:
 def _cosine(a: list[float], b: list[float]) -> float:
     norm = math.sqrt(sum(x * x for x in a)) * math.sqrt(sum(y * y for y in b))
     return sum(x * y for x, y in zip(a, b)) / norm if norm else 0.0
+
+
+class FakeJudgementStore:
+    """Candidate pairs, the judgements and the links as dictionaries, keyed
+    as the real schemas are. ``fail_on_write``: the write of that number
+    (1 for the first) raises, as a crash between two batches would."""
+
+    def __init__(self, pairs: list[dict[str, Any]] | None = None) -> None:
+        self.pairs = list(pairs or [])
+        self.judgements: dict[str, dict[str, Any]] = {}
+        self.links: dict[str, dict[str, Any]] = {}
+        self.prompts: dict[str, Any] = {}
+        self.writes: list[tuple[int, int]] = []
+        self.fail_on_write: int | None = None
+
+    def _in_scope(self, pair, rule_id, model_id, paper_ids) -> bool:
+        return (
+            pair["rule_id"] == rule_id
+            and pair["model_id"] == model_id
+            and (
+                paper_ids is None
+                or (pair["a_paper_id"] in paper_ids and pair["b_paper_id"] in paper_ids)
+            )
+        )
+
+    def outstanding_pairs(self, rule_id, model_id, prompt_id, paper_ids, limit):
+        done = {
+            (j["claim_a_id"], j["claim_b_id"])
+            for j in self.judgements.values()
+            if j["model_id"] == model_id
+            and j["prompt_id"] == prompt_id
+            and j["status"] == "succeeded"
+        }
+        rows = sorted(
+            (
+                dict(p)
+                for p in self.pairs
+                if self._in_scope(p, rule_id, model_id, paper_ids)
+                and (p["claim_a_id"], p["claim_b_id"]) not in done
+            ),
+            key=lambda p: p["pair_id"],
+        )
+        return rows if limit is None else rows[:limit]
+
+    def count_pairs(self, rule_id, model_id, paper_ids):
+        return sum(self._in_scope(p, rule_id, model_id, paper_ids) for p in self.pairs)
+
+    def is_registered(self, prompt_id):
+        return prompt_id in self.prompts
+
+    def register_prompt(self, prompt):
+        self.prompts[prompt.prompt_id] = prompt
+
+    def write_batch(self, judgements, links):
+        if self.fail_on_write == len(self.writes) + 1:
+            self.fail_on_write = None
+            raise OSError("the store went away")
+        self.writes.append((len(judgements), len(links)))
+        for row in links:
+            self.links[row["link_id"]] = dict(row)
+        for row in judgements:
+            self.judgements[row["judgement_id"]] = dict(row)
+
+
+class ScriptedPairModel:
+    """Answers each rendered prompt from ``answer(prompt, call_number)``,
+    which returns the raw answer or raises a ``ModelFailed``. Thread-safe;
+    reports ``input_tokens`` and ``output_tokens`` per answered call."""
+
+    def __init__(self, answer, input_tokens: int = 1000, output_tokens: int = 100):
+        import threading
+
+        from phases_v2.extraction.adapters.secondary.LangchainExtractionModel import (
+            Usage,
+        )
+
+        self._answer = answer
+        self._lock = threading.Lock()
+        self._usage = Usage()
+        self._make = Usage
+        self._tokens = (input_tokens, output_tokens)
+        self.prompts: list[str] = []
+        self.tool = {"type": "function", "function": {"name": "submit_judgement"}}
+
+    @property
+    def calls(self) -> int:
+        return len(self.prompts)
+
+    def usage(self):
+        with self._lock:
+            return self._usage
+
+    def complete(self, prompt: str) -> str:
+        from phases_v2.extraction.interfaces import InvalidAnswer, ModelFailed
+
+        with self._lock:
+            self.prompts.append(prompt)
+            number = len(self.prompts)
+        try:
+            raw = self._answer(prompt, number)
+        except InvalidAnswer:
+            self._count()
+            raise
+        except ModelFailed:
+            raise
+        self._count()
+        return raw
+
+    def _count(self) -> None:
+        with self._lock:
+            self._usage = self._make(
+                self._usage.calls + 1,
+                self._usage.input_tokens + self._tokens[0],
+                self._usage.output_tokens + self._tokens[1],
+            )
