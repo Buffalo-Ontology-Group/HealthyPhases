@@ -4,14 +4,15 @@ Candidates come from ``claim_pairs``, joined to ``claims`` for both claims and
 to ``papers`` (and the PubMed title, when the PubMed tables exist) for the
 paper each claim shows. The outstanding query is an anti-join on
 ``pair_judgements``: two claims, one model, one prompt, status ``succeeded``,
-whatever rule found the pair. Every write goes through ``write_rows``, which
-upserts.
+whatever rule found the pair. A batch writes its judgements, then their links.
+Every write goes through ``write_rows``, which upserts.
 """
 
 from __future__ import annotations
 
 from typing import Any
 
+from phases_v2.disagreements.judgement import ARGO_LINKS
 from phases_v2.extraction.interfaces import SUCCEEDED
 from phases_v2.ports import RowStore
 from phases_v2.prompts.pair import PairPrompt, register_pair_prompt
@@ -101,10 +102,43 @@ class DatasetJudgementStore:
     def write_batch(
         self, judgements: list[dict[str, Any]], links: list[dict[str, Any]]
     ) -> None:
-        if links:
-            self._rows.write_rows("claim_links", links)
         if judgements:
             self._rows.write_rows("pair_judgements", judgements)
+        self.write_links(links)
+
+    def judgements_without_link(self, model_id, prompt_id):
+        claims = ", ".join(
+            f"{side}.{column} AS {side}_{column}"
+            for side in ("a", "b")
+            for column in ("paper_id", "chunk_id", "quote")
+        )
+        return self._rows.query(
+            f"SELECT j.*, {claims} FROM pair_judgements j "  # nosec B608 - every value goes through sql.literal
+            "JOIN claims a ON a.claim_id = j.claim_a_id "
+            "JOIN claims b ON b.claim_id = j.claim_b_id "
+            f"WHERE j.model_id = {literal(model_id)} "
+            f"AND j.prompt_id = {literal(prompt_id)} "
+            f"AND j.status = {literal(SUCCEEDED)} "
+            f"AND j.link IN {in_list(list(ARGO_LINKS))} "
+            "AND NOT EXISTS (SELECT 1 FROM claim_links l "
+            "WHERE l.judgement_id = j.judgement_id) "
+            "ORDER BY j.judgement_id"
+        )
+
+    def write_links(self, links: list[dict[str, Any]]) -> None:
+        if links:
+            self._rows.write_rows("claim_links", links)
+
+    def links_by_judgement(self, judgement_ids: list[str]) -> dict[str, dict[str, Any]]:
+        """The ``claim_links`` row of each of ``judgement_ids`` that has one."""
+        found: dict[str, dict[str, Any]] = {}
+        for batch in batches(sorted(set(judgement_ids))):
+            for row in self._rows.query(
+                "SELECT * FROM claim_links "  # nosec B608
+                f"WHERE judgement_id IN {in_list(list(batch))}"
+            ):
+                found[row["judgement_id"]] = row
+        return found
 
     # ------------------------------------------------------------------
     # For the re-check of stored answers

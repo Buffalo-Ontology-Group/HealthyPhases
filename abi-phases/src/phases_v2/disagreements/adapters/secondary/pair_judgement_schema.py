@@ -39,4 +39,5 @@ def pair_judgement_schema() -> ToolSchema:
         MESSAGE,
         tool_name=TOOL_NAME,
         description="Submit the judgement of the two claims.",
+        label="pair judgement",
     )

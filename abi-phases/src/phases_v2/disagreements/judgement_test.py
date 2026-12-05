@@ -421,3 +421,152 @@ def test_a_scope_judges_only_pairs_with_both_papers_in_it():
     assert model.calls == 1 and report.candidates == 1
     report = run(store, always(answer()), limit=1)
     assert report.outstanding == 1
+
+
+# --------------------------------------------------------------------------
+# Review round 1
+# --------------------------------------------------------------------------
+
+
+def _links_agree_with_judgements(store) -> None:
+    """Every link has a succeeded judgement that gives it, and every
+    succeeded judgement with a link has its link."""
+    for link in store.links.values():
+        judgement = store.judgements[link["judgement_id"]]
+        assert judgement["status"] == "succeeded"
+        assert judgement["link"] == link["argo_name"]
+        assert judgement["direction"] == link["direction"]
+    for key, judgement in store.judgements.items():
+        if judgement["status"] == "succeeded" and judgement["link"] != "none":
+            assert link_id(key) in store.links
+
+
+def test_a_crash_between_the_two_writes_leaves_no_link_without_its_judgement():
+    store = FakeJudgementStore([pair(n) for n in range(4)])
+    store.fail_between_writes = 1
+    with pytest.raises(OSError, match="after the judgements"):
+        run(store, always(answer()), batch_size=2, workers=1)
+    # The judgements of the batch are stored; their links are not.
+    assert len(store.judgements) == 2 and store.links == {}
+
+    # The next run gives other answers: the stored judgements stay the truth.
+    model = always(answer(link="none", direction="none"))
+    report = run(store, model, batch_size=2, workers=1)
+    assert report.links_missing == 2 and report.links_repaired == 2
+    assert model.calls == 2
+    _links_agree_with_judgements(store)
+    assert len(store.links) == 2
+
+    # Nothing is missing any more: a third run writes nothing.
+    writes = list(store.writes)
+    report = run(store, always(answer()))
+    assert report.links_missing == 0 and store.writes == writes
+
+
+def test_a_dry_run_counts_the_missing_links_and_writes_none():
+    store = FakeJudgementStore([pair(1)])
+    store.fail_between_writes = 1
+    with pytest.raises(OSError):
+        run(store, always(answer()))
+    report = run(store, always(answer()), dry_run=True)
+    assert report.links_missing == 1 and report.links_repaired == 0
+    assert store.links == {}
+
+
+def test_a_model_with_no_candidate_pairs_says_so():
+    messages = []
+    store = FakeJudgementStore([pair(1)])
+    model = always(answer())
+    report = run(store, model, model_id="openai/gpt-5-mini", log=messages.append)
+    assert report.candidates == 0 and model.calls == 0
+    assert report.stopped == (
+        "no candidate pairs of claims of openai/gpt-5-mini under rule "
+        f"{RULE}: the judging model is the model of the claims"
+    )
+    assert messages[0] == report.stopped
+
+
+def test_the_limit_counts_the_pairs_it_leaves_apart_from_the_judged_ones():
+    messages = []
+    store = FakeJudgementStore([pair(n) for n in range(5)])
+    run(store, always(answer()), limit=1)
+    report = run(store, always(answer()), limit=2, log=messages.append)
+    assert (report.candidates, report.outstanding, report.left_by_limit) == (5, 4, 2)
+    assert report.estimate.calls == 2
+    assert (
+        "(5 candidates, 1 judged already or named twice, 2 left for a later "
+        in (messages[0])
+    )
+
+
+def test_workers_are_checked_before_anything_is_written():
+    store = FakeJudgementStore([pair(1)])
+    with pytest.raises(ValueError, match="workers"):
+        run(store, always(answer()), workers=0)
+    assert store.prompts == {} and store.writes == []
+
+
+class FirstCallCostsSix(ScriptedPairModel):
+    """The first call costs six estimated calls and returns once four calls
+    are in flight. The others cost one estimated call each, and wait until
+    the first batch is written: they are in flight when the pool asks for a
+    new unit."""
+
+    def __init__(self):
+        import threading
+
+        self.four_started = threading.Event()
+        self.written = threading.Event()
+
+        def reply(_prompt, number):
+            if number == 4:
+                self.four_started.set()
+            if number == 1:
+                assert self.four_started.wait(5), "four calls never started"
+            else:
+                assert self.written.wait(5), "the first batch was never written"
+            return answer()
+
+        super().__init__(reply, input_tokens=2020, output_tokens=OUTPUT_TOKENS_PER_CALL)
+
+    def _count(self) -> None:
+        with self._lock:
+            times = 6 if self._usage.calls == 0 else 1
+            self._usage = self._make(
+                self._usage.calls + 1,
+                self._usage.input_tokens + times * self._tokens[0],
+                self._usage.output_tokens + times * self._tokens[1],
+            )
+
+
+def test_the_cap_counts_the_units_in_flight():
+    store = FakeJudgementStore([pair(n) for n in range(8)])
+    model = FirstCallCostsSix()
+    per_call = run(store, model, estimate_only=True).estimate.usd / 8
+
+    def log(message: str) -> None:
+        if message.startswith("Wrote"):
+            model.written.set()
+
+    report = run(store, model, max_usd=per_call * 8.5, workers=4, batch_size=1, log=log)
+    # Spent 6 calls, 3 in flight, 1 to start: 10 > 8.5, so no 5th call.
+    # Without the units in flight (6 + 1 = 7), a 5th call would start.
+    assert model.calls == 4 and report.succeeded == 4
+    assert report.usd == pytest.approx(per_call * 9)
+    assert "cost cap" in report.stopped
+
+
+def test_a_provider_failure_keeps_the_providers_words():
+    assert (
+        failure_reason(
+            "provider failure: pair judgement tool call failed: Error code: 429 - "
+            "{'error': {'message': 'Rate limit'}} (gave up after 5 attempts)"
+        )
+        == "provider failure: Error code: 429"
+    )
+    assert (
+        failure_reason(
+            "provider failure: pair judgement tool call failed: Connection error."
+        )
+        == "provider failure: Connection error."
+    )

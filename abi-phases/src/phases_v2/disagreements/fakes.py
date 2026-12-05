@@ -165,7 +165,9 @@ def _cosine(a: list[float], b: list[float]) -> float:
 class FakeJudgementStore:
     """Candidate pairs, the judgements and the links as dictionaries, keyed
     as the real schemas are. ``fail_on_write``: the write of that number
-    (1 for the first) raises, as a crash between two batches would."""
+    (1 for the first) raises, as a crash between two batches would;
+    ``fail_between_writes``: it stores its judgements and raises before its
+    links, as a crash between the two writes of a batch would."""
 
     def __init__(self, pairs: list[dict[str, Any]] | None = None) -> None:
         self.pairs = list(pairs or [])
@@ -174,6 +176,18 @@ class FakeJudgementStore:
         self.prompts: dict[str, Any] = {}
         self.writes: list[tuple[int, int]] = []
         self.fail_on_write: int | None = None
+        #: The write of that number stores its judgements, then raises
+        #: before its links.
+        self.fail_between_writes: int | None = None
+        #: ``a_``/``b_`` + paper, chunk and quote of each pair's claims.
+        self.claims = {
+            (p["claim_a_id"], p["claim_b_id"]): {
+                f"{side}_{key}": p[f"{side}_{key}"]
+                for side in ("a", "b")
+                for key in ("paper_id", "chunk_id", "quote")
+            }
+            for p in self.pairs
+        }
 
     def _in_scope(self, pair, rule_id, model_id, paper_ids) -> bool:
         return (
@@ -217,11 +231,33 @@ class FakeJudgementStore:
         if self.fail_on_write == len(self.writes) + 1:
             self.fail_on_write = None
             raise OSError("the store went away")
-        self.writes.append((len(judgements), len(links)))
-        for row in links:
-            self.links[row["link_id"]] = dict(row)
         for row in judgements:
             self.judgements[row["judgement_id"]] = dict(row)
+        if self.fail_between_writes == len(self.writes) + 1:
+            self.fail_between_writes = None
+            raise OSError("the store went away after the judgements")
+        self.writes.append((len(judgements), len(links)))
+        self.write_links(links)
+
+    def judgements_without_link(self, model_id, prompt_id):
+        linked = {row["judgement_id"] for row in self.links.values()}
+        rows = []
+        for key in sorted(self.judgements):
+            j = self.judgements[key]
+            if (
+                j["model_id"] == model_id
+                and j["prompt_id"] == prompt_id
+                and j["status"] == "succeeded"
+                and j["link"] in ("supports", "contradicts", "undermines")
+                and key not in linked
+            ):
+                pair = self.claims[(j["claim_a_id"], j["claim_b_id"])]
+                rows.append({**j, **pair})
+        return rows
+
+    def write_links(self, links):
+        for row in links:
+            self.links[row["link_id"]] = dict(row)
 
 
 class ScriptedPairModel:

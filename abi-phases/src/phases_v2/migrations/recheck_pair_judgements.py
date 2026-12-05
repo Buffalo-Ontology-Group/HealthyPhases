@@ -6,20 +6,23 @@ As ``recheck_failed_extractions.py`` does for chunks. Two modes:
   tool-call message in ``raw_response``) is read through the same code as a
   live call (:meth:`LangchainExtractionModel.reread` with the pair contract,
   then :func:`~phases_v2.disagreements.judgement.parse_judgement`). An answer
-  that now passes is written as a live success would be: its link first (when
-  it is not ``none``), then the judgement as ``succeeded`` with its fields and
-  ``error`` cleared, and ``raw_response`` the validated answer text, as a live
-  success stores it; ``run_id`` and the times are kept. An
+  that now passes is written as a live success would be: the judgement as
+  ``succeeded`` with its fields and ``error`` cleared, and ``raw_response``
+  the validated answer text, as a live success stores it (``run_id`` and the
+  times are kept); then its link, when it is not ``none``. An
   answer still invalid stays ``failed``; its ``error`` is rewritten only when
   the reason changed. A failed call with no answer, or with an answer that is
   not a tool-call message, is left as it is: the next run calls again.
-- ``--links`` writes the ``claim_links`` row of every ``succeeded``
-  judgement again, from its stored answer: after a change of the links'
-  columns or rules, the table is rebuilt from stored data, never paid again.
-  It upserts: a link whose judgement no longer gives one is not removed.
+- ``--links`` makes the ``claim_links`` row of every ``succeeded``
+  judgement again, from its stored answer, and writes the ones that are
+  missing or differ from the stored row (``linked_at`` aside): after a change
+  of the links' columns or rules, the table is rebuilt from stored data,
+  never paid again. It upserts: a link whose judgement no longer gives one is
+  not removed.
 
 Run it while no judgement run writes. Every write goes through
-:mod:`phases_v2.datasets.store`. A second run finds nothing new to write.
+:mod:`phases_v2.datasets.store`. A second run, in either mode, writes
+nothing.
 
     uv run abi run script src/phases_v2/migrations/recheck_pair_judgements.py -- --dry-run
     uv run abi run script src/phases_v2/migrations/recheck_pair_judgements.py
@@ -60,6 +63,7 @@ UNCHANGED = "still invalid, reason unchanged"
 NO_ANSWER = "left as is: failed call with no answer"
 NOT_A_MESSAGE = "left as is: stored answer is not a tool-call message"
 LINK_WRITTEN = "link written"
+LINK_UNCHANGED = "link unchanged"
 NO_LINK = "no link"
 UNREADABLE = "left as is: stored answer of a succeeded judgement is unreadable"
 
@@ -86,7 +90,7 @@ def recheck(
     not_a_message: type[Exception] = ValueError,
 ) -> RecheckReport:
     """``store``: a ``DatasetJudgementStore`` (``judgements``,
-    ``claim_context``, ``write_batch``). ``not_a_message``: what ``reader``
+    ``claim_context``, ``links_by_judgement``, ``write_batch``). ``not_a_message``: what ``reader``
     raises for a stored answer that is not a tool-call message."""
     report = RecheckReport(dry_run=dry_run, links_mode=links)
     outcomes: Counter[str] = Counter()
@@ -94,6 +98,9 @@ def recheck(
     report.examined = len(rows)
     context = store.claim_context(
         [row[key] for row in rows for key in ("claim_a_id", "claim_b_id")]
+    )
+    stored = (
+        store.links_by_judgement([row["judgement_id"] for row in rows]) if links else {}
     )
     judgements: list[dict[str, Any]] = []
     link_rows: list[dict[str, Any]] = []
@@ -145,7 +152,9 @@ def recheck(
         report.links[judged["link"]] = report.links.get(judged["link"], 0) + 1
         claims = _claims(context, judged)
         link = link_row(judged, claims, now) if claims is not None else None
-        if link is not None:
+        if link is not None and links and _same(link, stored.get(link["judgement_id"])):
+            outcomes[LINK_UNCHANGED] += 1
+        elif link is not None:
             link_rows.append(link)
             if links:
                 outcomes[LINK_WRITTEN] += 1
@@ -156,6 +165,15 @@ def recheck(
     flush()
     report.outcomes = dict(outcomes.most_common())
     return report
+
+
+def _same(link: dict[str, Any], stored: dict[str, Any] | None) -> bool:
+    """Whether ``stored`` is ``link`` but for the time it was written."""
+    if stored is None:
+        return False
+    return all(
+        stored.get(key) == value for key, value in link.items() if key != "linked_at"
+    )
 
 
 def _claims(context: dict[str, dict[str, Any]], judgement: dict[str, Any]):

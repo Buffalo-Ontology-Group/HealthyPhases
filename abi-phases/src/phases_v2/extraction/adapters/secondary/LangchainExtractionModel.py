@@ -118,7 +118,7 @@ class LangchainExtractionModel:
             response = self._chat_model.invoke(prompt)
         except Exception as failure:  # One provider failure costs one chunk.
             raise ModelFailed(
-                f"extraction tool call failed: {failure}",
+                f"{self._schema.label} tool call failed: {failure}",
                 transient=is_transient(failure),
             ) from failure
 
@@ -168,7 +168,7 @@ def _read_answer(response: Any, schema: ToolSchema, output_key: str) -> str:
         raw = response.model_dump_json()
         calls = response.tool_calls
         if response.invalid_tool_calls or len(calls) != 1:
-            raise ValueError("expected exactly one valid extraction tool call")
+            raise ValueError(f"expected exactly one valid {schema.label} tool call")
         call = calls[0]
         if call["name"] != schema.tool_name:
             raise ValueError("model called an unexpected tool")
@@ -181,7 +181,7 @@ def _read_answer(response: Any, schema: ToolSchema, output_key: str) -> str:
         raise InvalidAnswer(str(failure), raw_response=raw) from failure
     except Exception as failure:  # One unreadable answer costs one chunk.
         raise InvalidAnswer(
-            f"extraction tool call failed: {failure}", raw_response=raw
+            f"{schema.label} tool call failed: {failure}", raw_response=raw
         ) from failure
 
 

@@ -149,7 +149,18 @@ class JudgementStore(Protocol):
     def write_batch(
         self, judgements: list[dict[str, Any]], links: list[dict[str, Any]]
     ) -> None:
-        """Upsert ``links``, then ``judgements``: the judgement is what the
-        outstanding query reads, so a failure between the two leaves the
-        work outstanding, and the next run writes the same link again."""
+        """Upsert ``judgements``, then ``links``. A link is never stored
+        before its judgement: a failure between the two leaves judgements with
+        no link, which :meth:`judgements_without_link` finds."""
         ...
+
+    def judgements_without_link(
+        self, model_id: str, prompt_id: str
+    ) -> list[dict[str, Any]]:
+        """Succeeded judgements of this model and prompt whose link is not
+        ``none`` and that have no ``claim_links`` row: each judgement row
+        with ``a_``/``b_`` + ``paper_id``, ``chunk_id`` and ``quote`` of its
+        two claims."""
+        ...
+
+    def write_links(self, links: list[dict[str, Any]]) -> None: ...
