@@ -64,8 +64,15 @@ DEFAULT_SEED = 1
 def judged_pairs(
     rows: RowStore, model_id: str, prompt_id: str, rule_id: str
 ) -> list[dict[str, Any]]:
-    """The succeeded judgements of the model, prompt and rule, with both
-    claims and the title of each paper (the PubMed title, or the file name)."""
+    """The candidate pairs of the rule that have a succeeded judgement of the
+    model and prompt, with both claims and the title of each paper (the
+    PubMed title, or the file name).
+
+    A pair is judged once per claims, model and prompt, whatever rule found
+    it, and the judgement keeps the pair and score of the rule that asked
+    first. So the judgements are found through the rule's ``claim_pairs``
+    (same claims, same model), and ``pair_id`` and the score are the rule's.
+    """
     titles = pubmed_by_hash(linked_schemas(rows))
     sides, joins = [], []
     for side in ("a", "b"):
@@ -78,20 +85,23 @@ def judged_pairs(
             f"nullif(f{side}.file_name, ''), {side}.paper_id) AS {side}_paper"
         )
         joins.append(
-            f"JOIN claims {side} ON {side}.claim_id = j.claim_{side}_id "
+            f"JOIN claims {side} ON {side}.claim_id = p.claim_{side}_id "
             f"LEFT JOIN papers f{side} ON f{side}.paper_id = {side}.paper_id "
             f"LEFT JOIN ({titles}) t{side} "
             f"ON t{side}.content_sha256 = f{side}.content_sha256 "
         )
     return rows.query(
-        "SELECT j.judgement_id, j.pair_id, j.rule_id, j.match_score, "  # nosec B608 - every value goes through sql.literal
-        "j.claim_a_id, j.claim_b_id, j.link, j.direction, j.subject_match, "
+        "SELECT j.judgement_id, p.pair_id, p.rule_id, p.score AS match_score, "  # nosec B608 - every value goes through sql.literal
+        "p.claim_a_id, p.claim_b_id, j.link, j.direction, j.subject_match, "
         "j.target_match, j.arguer_a, j.arguer_b, j.reason, "
         f"{', '.join(sides)} "
-        f"FROM pair_judgements j {''.join(joins)}"
-        f"WHERE j.model_id = {literal(model_id)} "
+        "FROM claim_pairs p "
+        "JOIN pair_judgements j ON j.claim_a_id = p.claim_a_id "
+        "AND j.claim_b_id = p.claim_b_id AND j.model_id = p.model_id "
+        f"{''.join(joins)}"
+        f"WHERE p.rule_id = {literal(rule_id)} "
+        f"AND p.model_id = {literal(model_id)} "
         f"AND j.prompt_id = {literal(prompt_id)} "
-        f"AND j.rule_id = {literal(rule_id)} "
         f"AND j.status = {literal(SUCCEEDED)} "
         "ORDER BY j.judgement_id"
     )
@@ -137,13 +147,30 @@ def make_sheet(
         "judged_pairs": len(judged),
         "made_at": datetime.now(UTC).isoformat(timespec="seconds"),
     }
-    out_dir.mkdir(parents=True, exist_ok=True)
-    write_sheet(sheet_path, sheet_rows(sample))
-    answers_path.write_text(
+    # Both files are made in memory first, then created with mode "x": a
+    # failure leaves no sheet without its answers file, and no file is
+    # ever replaced.
+    answers_text = (
         json.dumps(answers_file(sample, provenance), indent=1, ensure_ascii=False)
-        + "\n",
-        encoding="utf-8",
+        + "\n"
     )
+    rows_of_sheet = sheet_rows(sample)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    answers_path.touch(exist_ok=False)  # exclusive creation, as mode "x"
+    try:
+        answers_path.write_text(answers_text, encoding="utf-8")
+    except BaseException:
+        answers_path.unlink()
+        raise
+    try:
+        write_sheet(sheet_path, rows_of_sheet)
+    except FileExistsError:
+        answers_path.unlink()
+        raise
+    except BaseException:
+        answers_path.unlink()
+        sheet_path.unlink(missing_ok=True)
+        raise
     return {
         **provenance,
         "seed": seed,

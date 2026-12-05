@@ -19,7 +19,7 @@ from phases_v2.disagreements.adapters.secondary.ReadOnlyLake import (
     check_catalog,
 )
 from phases_v2.disagreements.domain import CandidateRule
-from phases_v2.disagreements.precision import SHEET_COLUMNS
+from phases_v2.disagreements.precision import SHEET_COLUMNS, draw_sample
 from phases_v2.models.catalog import UnknownModelError
 from phases_v2.prompts.pair import pair_prompt
 
@@ -59,7 +59,7 @@ def judgement(n: int, *, model=MODEL, prompt=PROMPT, status="succeeded") -> dict
         "prompt_id": prompt,
         "pair_id": f"pair{n:03d}",
         "rule_id": RULE,
-        "match_score": SCORES[(n // len(LINKS)) % len(SCORES)],
+        "match_score": score_of(n),
         "paper_a_id": "p1",
         "paper_b_id": "p2",
         "status": status,
@@ -70,6 +70,32 @@ def judgement(n: int, *, model=MODEL, prompt=PROMPT, status="succeeded") -> dict
         "direction": "none" if link == "none" else "both",
         "arguer_a": "this_paper",
         "arguer_b": "cited" if n % 3 == 0 else "this_paper",
+    }
+
+
+def score_of(n: int) -> float:
+    return SCORES[(n // len(LINKS)) % len(SCORES)]
+
+
+def candidate(n: int, *, rule=RULE, score=None, pair_id=None) -> dict:
+    """The ``claim_pairs`` row of claims a<n> and b<n> under ``rule``."""
+    score = score_of(n) if score is None else score
+    return {
+        "pair_id": pair_id or f"pair{n:03d}",
+        "rule_id": rule,
+        "model_id": MODEL,
+        "claim_a_id": f"a{n}",
+        "claim_b_id": f"b{n}",
+        "paper_a_id": "p1",
+        "paper_b_id": "p2",
+        "subject_similarity": score,
+        "target_similarity": score,
+        "score": score,
+        "k": 10,
+        "subject_threshold": 0.75,
+        "target_threshold": 0.75,
+        "normalizer_id": "n",
+        "embedding_model": "text-embedding-3-large",
     }
 
 
@@ -94,6 +120,7 @@ def lake(tmp_path):
         [claim(f"{side}{n}", paper) for n in range(80) for side, paper in
          (("a", "p1"), ("b", "p2"))],
     )  # fmt: skip
+    live.write_rows("claim_pairs", [candidate(n) for n in range(80)])
     live.write_rows(
         "pair_judgements",
         [judgement(n) for n in range(60)]
@@ -133,6 +160,96 @@ def test_judged_pairs_read_only_the_model_prompt_rule_and_successes(lake):
     assert first["b_paper"] == "p2"  # no file name, no PubMed title: the id
     assert first["a_subject"] == "subject a0"
     assert first["b_quote"] == "Quote of b0."
+
+
+def test_judged_pairs_of_another_rule_take_that_rules_pairs_and_scores(lake):
+    # The judgements were asked for by RULE and keep its pair and score; a
+    # second rule finds half of the same claims again, with other scores.
+    live, catalog, data_path = lake
+    other = "claim_pairs_1_other"
+    live.write_rows(
+        "claim_pairs",
+        [candidate(n, rule=other, score=0.99, pair_id=f"other{n:03d}")
+         for n in range(0, 60, 2)],
+    )  # fmt: skip
+
+    with ReadOnlyLake(catalog, data_path) as reader:
+        found = precision_sample.judged_pairs(reader, MODEL, PROMPT, other)
+        current = precision_sample.judged_pairs(reader, MODEL, PROMPT, RULE)
+
+    assert len(found) == 30
+    assert {r["rule_id"] for r in found} == {other}
+    assert all(r["pair_id"].startswith("other") for r in found)
+    assert {r["match_score"] for r in found} == {0.99}
+    assert found[0]["a_subject"] == "subject a0"
+    assert len(current) == 60
+    assert {r["pair_id"] for r in current} == {f"pair{n:03d}" for n in range(60)}
+
+
+def test_the_sheet_of_another_rule_has_that_rules_strata(lake, tmp_path):
+    live, catalog, data_path = lake
+    other = "claim_pairs_1_other"
+    live.write_rows(
+        "claim_pairs",
+        [candidate(n, rule=other, score=0.99, pair_id=f"other{n:03d}")
+         for n in range(0, 60, 2)],
+    )  # fmt: skip
+
+    summary = make(catalog, data_path, tmp_path, rule_id=other)
+
+    answers = json.loads((tmp_path / summary["answers"]).read_text())
+    assert summary["judged_pairs"] == 30
+    assert answers["strata"] == [
+        {"band": "0.95-1.00", "link": "supports", "population": 15, "sampled": 15},
+        {"band": "0.95-1.00", "link": "undermines", "population": 15, "sampled": 15},
+    ]
+
+
+def test_a_reader_without_snapshot_stays_at_the_snapshot_it_names(lake):
+    live, catalog, data_path = lake
+
+    with ReadOnlyLake(catalog, data_path) as reader:
+        named = reader.snapshot_id
+        # A write lands after the snapshot is read, before the queries.
+        live.write_rows("pair_judgements", [judgement(n) for n in range(60, 80)])
+        assert live.snapshot() > named
+        rows = precision_sample.judged_pairs(reader, MODEL, PROMPT, RULE)
+        sample = draw_sample(rows, seed=3, size=30)
+
+    with ReadOnlyLake(catalog, data_path, named) as pinned:
+        again = draw_sample(
+            precision_sample.judged_pairs(pinned, MODEL, PROMPT, RULE), seed=3, size=30
+        )
+    assert len(rows) == 60
+    assert sample.pairs == again.pairs
+
+
+def test_a_failed_write_leaves_no_file(lake, tmp_path, monkeypatch):
+    _, catalog, data_path = lake
+
+    def broken(path, rows):
+        path.write_text("half a sheet")
+        raise OSError("disk full")
+
+    monkeypatch.setattr(precision_sample, "write_sheet", broken)
+    with pytest.raises(OSError, match="disk full"):
+        make(catalog, data_path, tmp_path)
+
+    assert list(tmp_path.glob("precision_*")) == []
+
+
+def test_an_answers_file_alone_stops_the_run_and_stays(lake, tmp_path):
+    _, catalog, data_path = lake
+    with ReadOnlyLake(catalog, data_path) as reader:
+        snapshot = reader.snapshot_id
+    _, answers_name = precision_sample.file_names(snapshot, 3)
+    (tmp_path / answers_name).write_text("{}")
+
+    with pytest.raises(FileExistsError):
+        make(catalog, data_path, tmp_path, snapshot=snapshot)
+
+    assert (tmp_path / answers_name).read_text() == "{}"
+    assert len(list(tmp_path.glob("precision_*"))) == 1
 
 
 def test_the_sheet_and_the_answers_file(lake, tmp_path):
@@ -250,7 +367,8 @@ def test_the_cli_writes_the_files_and_the_report_reads_them(lake, tmp_path, caps
     assert precision_report.main(args) == 0
     text = capsys.readouterr().out
     assert "Labelled pairs: 24 of 24." in text
-    assert "ends_same = 'perhaps'" in text
+    assert "(line 2), ends_same = 'perhaps'" in text
+    assert "row 1 (line 2)" in text
     assert "Proposed threshold: 0.75" in text
     assert precision_report.main([*args, "--strict"]) == 1
     capsys.readouterr()
@@ -266,12 +384,32 @@ def test_the_report_cli_stops_on_files_it_cannot_read(tmp_path, capsys):
     answers = tmp_path / "answers.json"
     sheet = tmp_path / "sheet.csv"
     sheet.write_text("pair_id,link\np1,none\n")
-    answers.write_text(json.dumps({"pairs": [{"pair_id": "p1"}], "strata": []}))
+    valid = {
+        "pairs": [
+            {"pair_id": "p1", "band": "1.00", "link": "none",
+             "arguer_a": "this_paper", "arguer_b": "cited"}
+        ],
+        "strata": [{"band": "1.00", "link": "none", "population": 4}],
+    }  # fmt: skip
+    answers.write_text(json.dumps(valid))
 
     assert (
         precision_report.main(["--sheet", str(sheet), "--answers", str(answers)]) == 2
     )
     assert "no column ends_same" in capsys.readouterr().err
+
+    # An answers file that lacks what the report reads: exit 2, no traceback.
+    sheet.write_text(",".join(("row", *SHEET_COLUMNS[1:])) + "\n")
+    answers.write_text(json.dumps({"pairs": [{"pair_id": "p1"}], "strata": []}))
+    assert (
+        precision_report.main(["--sheet", str(sheet), "--answers", str(answers)]) == 2
+    )
+    assert "has no band" in capsys.readouterr().err
+    answers.write_text(json.dumps({**valid, "strata": []}))
+    assert (
+        precision_report.main(["--sheet", str(sheet), "--answers", str(answers)]) == 2
+    )
+    assert "in no stratum" in capsys.readouterr().err
 
     answers.write_text("{not json")
     assert (

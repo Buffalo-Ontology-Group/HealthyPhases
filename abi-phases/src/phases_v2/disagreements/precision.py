@@ -21,12 +21,14 @@ back, with the labels, through :func:`read_labels` and :func:`report`.
   reason) and the size of each stratum go in a separate file, so that they do
   not guide the person who labels.
 - **Precision.** A judged link (not ``none``) is correct when the label link is
-  the same link. Each band and each link type is reported with its labelled
-  count and a 95 % Wilson interval. The precision of the links at a threshold
-  ``t`` is over the strata of the bands at or above ``t``, each weighted by its
-  size in the population: the sample takes more, in proportion, from the small
-  strata. :func:`propose_threshold` gives the lowest band edge whose precision
-  is at least the target.
+  the same link. The sample takes more, in proportion, from the small strata,
+  so every figure over more than one stratum (per band, per link type, at a
+  threshold) weights each stratum by its size in the population
+  (:class:`Estimate`), and says how much of the group has labels. Each
+  stratum alone is a simple random sample: it is reported with its plain
+  share and a 95 % Wilson interval. :func:`propose_threshold` gives the
+  lowest band edge whose judged strata all have labels, with enough labelled
+  links and a precision of at least the target.
 """
 
 from __future__ import annotations
@@ -237,8 +239,9 @@ def answers_file(sample: Sample, provenance: Mapping[str, Any]) -> dict[str, Any
 
 
 def write_sheet(path: Path, rows: Sequence[Mapping[str, Any]]) -> None:
+    """Write the sheet; refuse a file that is there (it may hold labels)."""
     # utf-8-sig: spreadsheet programs then read the quotes' accents right.
-    with path.open("w", encoding="utf-8-sig", newline="") as handle:
+    with path.open("x", encoding="utf-8-sig", newline="") as handle:
         writer = csv.DictWriter(handle, fieldnames=SHEET_COLUMNS)
         writer.writeheader()
         writer.writerows(rows)
@@ -255,7 +258,10 @@ class SheetError(ValueError):
 
 @dataclass(frozen=True)
 class BadLabel:
-    row: int
+    #: The line of the CSV file (the header is line 1), and the value of the
+    #: sheet's ``row`` column, which stays right when the sheet is sorted.
+    line: int
+    row: str
     pair_id: str
     column: str
     value: str
@@ -273,8 +279,8 @@ def read_labels(path: Path, pair_ids: Iterable[str]) -> Labels:
     """The labels of the sheet at ``path``. ``pair_ids``: the pairs of the
     answers file. A value outside a column's values, a pair that is not in the
     answers file, and a pair that is there twice are reported in ``bad``; only
-    the cells that are valid count. The row number is the sheet's line, header
-    being line 1."""
+    the cells that are valid count. A row whose cells are all empty (a
+    spreadsheet program can save some) is ignored."""
     known = set(pair_ids)
     labels = Labels()
     with path.open(encoding="utf-8-sig", newline="") as handle:
@@ -285,20 +291,24 @@ def read_labels(path: Path, pair_ids: Iterable[str]) -> Labels:
         if missing:
             raise SheetError(f"{path}: no column {', '.join(missing)}")
         for line, raw in enumerate(reader, start=2):
+            # Cells past the header are under the key None, as a list.
+            cells = [v for k, v in raw.items() if k is not None]
+            cells += raw.get(None) or []
+            if not any((v or "").strip() for v in cells):
+                continue
             pair_id = (raw.get("pair_id") or "").strip()
-            if pair_id not in known:
+            row_number = (raw.get("row") or "").strip()
+
+            def bad(column: str, value: str, problem: str) -> None:
                 labels.bad.append(
-                    BadLabel(
-                        line, pair_id, "pair_id", pair_id, "not in the answers file"
-                    )
+                    BadLabel(line, row_number, pair_id, column, value, problem)
                 )
+
+            if pair_id not in known:
+                bad("pair_id", pair_id, "not in the answers file")
                 continue
             if pair_id in labels.by_pair:
-                labels.bad.append(
-                    BadLabel(
-                        line, pair_id, "pair_id", pair_id, "a second row of this pair"
-                    )
-                )
+                bad("pair_id", pair_id, "a second row of this pair")
                 continue
             row: dict[str, str] = {}
             for column, allowed in LABELS.items():
@@ -306,15 +316,7 @@ def read_labels(path: Path, pair_ids: Iterable[str]) -> Labels:
                 if not value:
                     continue
                 if value.lower() not in allowed:
-                    labels.bad.append(
-                        BadLabel(
-                            line,
-                            pair_id,
-                            column,
-                            value,
-                            f"not one of {', '.join(allowed)}",
-                        )
-                    )
+                    bad(column, value, f"not one of {', '.join(allowed)}")
                     continue
                 row[column] = value.lower()
             labels.by_pair[pair_id] = row
@@ -324,6 +326,8 @@ def read_labels(path: Path, pair_ids: Iterable[str]) -> Labels:
 # --------------------------------------------------------------------------
 # The figures
 # --------------------------------------------------------------------------
+
+Key = tuple[str, str]
 
 
 def wilson(correct: int, total: int, z: float = Z95) -> tuple[float, float] | None:
@@ -339,7 +343,10 @@ def wilson(correct: int, total: int, z: float = Z95) -> tuple[float, float] | No
 
 @dataclass
 class Share:
-    """``hits`` of ``labelled``, with its 95 % Wilson interval."""
+    """``hits`` of ``labelled`` in one stratum, with its 95 % Wilson interval.
+
+    Inside a stratum the sample is a simple random sample, so the plain share
+    and its interval estimate the stratum."""
 
     labelled: int = 0
     hits: int = 0
@@ -366,16 +373,123 @@ class Share:
 
 
 @dataclass
+class Estimate:
+    """A share over a group of strata, each stratum weighted by its size.
+
+    The sample takes the same number from each stratum, so a plain share of
+    the sample would count a rare stratum as much as a large one. Here
+    ``value`` is the sum of ``population * share`` over the strata of the
+    group that have labels, divided by their population. ``population`` is
+    the size of all the strata of the group, ``estimated`` the size of those
+    with labels: when they differ, part of the group is not measured."""
+
+    population: int
+    estimated: int
+    labelled: int
+    value: float | None
+
+    @property
+    def complete(self) -> bool:
+        return self.population > 0 and self.estimated == self.population
+
+
+def estimate(
+    keys: Iterable[Key], population: Mapping[Key, int], shares: Mapping[Key, Share]
+) -> Estimate:
+    keys = [k for k in keys if k in population]
+    measured = [k for k in keys if k in shares and shares[k].labelled]
+    weight = sum(population[k] for k in measured)
+    return Estimate(
+        population=sum(population[k] for k in keys),
+        estimated=weight,
+        labelled=sum(shares[k].labelled for k in measured),
+        value=(
+            sum(population[k] * (shares[k].value or 0.0) for k in measured) / weight
+            if weight
+            else None
+        ),
+    )
+
+
+@dataclass
+class StratumFigures:
+    band: str
+    link: str
+    population: int
+    #: For a judged link: the label is that link. For ``none``: the label is
+    #: ``none`` too.
+    agreed: Share
+
+
+PROPOSED = "proposed"
+
+
+@dataclass
 class ThresholdRow:
-    """The judged links at or above ``threshold``."""
+    """The judged links at or above ``threshold``: ``links`` of them in the
+    population, ``links_estimated`` in strata with labels, ``labelled`` rows,
+    and the precision weighted by stratum size."""
 
     threshold: float
-    #: Links of the population at or above it, and of them in strata with labels.
     links: int
     links_estimated: int
     labelled: int
-    #: Precision over the labelled strata, each weighted by its population.
     precision: float | None
+    #: ``proposed``, ``reaches the target``, or why it cannot be proposed.
+    status: str = ""
+
+
+def threshold_rows(
+    population: Mapping[Key, int], shares: Mapping[Key, Share]
+) -> list[ThresholdRow]:
+    """For each band edge that has judged links, the precision of the links
+    at or above it. ``population``: the size of each stratum. ``shares``: the
+    labelled links of each stratum."""
+    judged = [k for k in population if k[1] in JUDGED_LINKS]
+    edges = sorted({_band_edge(band) for band, _ in judged} - {-math.inf})
+    rows = []
+    for edge in edges:
+        found = estimate(
+            [k for k in judged if _band_edge(k[0]) >= edge], population, shares
+        )
+        rows.append(
+            ThresholdRow(
+                threshold=edge,
+                links=found.population,
+                links_estimated=found.estimated,
+                labelled=found.labelled,
+                precision=found.value,
+            )
+        )
+    return rows
+
+
+def threshold_status(row: ThresholdRow, target: float, min_labelled: int) -> str:
+    """Why ``row`` cannot be proposed, or ``reaches the target``."""
+    if row.labelled == 0:
+        return "no labels"
+    if row.links_estimated < row.links:
+        return f"{row.links - row.links_estimated} links in strata with no label"
+    if row.labelled < min_labelled:
+        return f"only {row.labelled} labelled links, fewer than {min_labelled}"
+    if row.precision is None or row.precision < target:
+        return "precision below the target"
+    return "reaches the target"
+
+
+def propose_threshold(
+    rows: Iterable[ThresholdRow], target: float, min_labelled: int
+) -> float | None:
+    """The lowest threshold whose judged strata all have labels, with at least
+    ``min_labelled`` labelled links and a precision of at least ``target``.
+    It sets each row's ``status``. None when no threshold qualifies."""
+    proposed = None
+    for row in sorted(rows, key=lambda r: r.threshold):
+        row.status = threshold_status(row, target, min_labelled)
+        if row.status == "reaches the target" and proposed is None:
+            row.status = PROPOSED
+            proposed = row.threshold
+    return proposed
 
 
 @dataclass
@@ -383,17 +497,21 @@ class Report:
     labelled_pairs: int
     unlabelled_pairs: int
     bad: list[BadLabel]
-    #: Precision of the judged links, by band and by link; the share of the
-    #: model's ``none`` that the labels make ``none`` too.
-    links_by_band: dict[str, Share]
-    links_by_type: dict[str, Share]
-    none_agreed: Share
+    #: Every figure below except ``strata`` and ``confusion`` weights each
+    #: stratum by its size (:class:`Estimate`).
+    #: Precision of the judged links (supports, contradicts, undermines).
+    links_by_band: dict[str, Estimate]
+    links_by_type: dict[str, Estimate]
+    #: The share of the model's ``none`` that the labels make ``none`` too.
+    none_agreed: Estimate
     #: The share of pairs whose ends the labels make the same, by band.
-    ends_same_by_band: dict[str, Share]
+    ends_same_by_band: dict[str, Estimate]
     #: The share of claims where the model's arguer (cited = only reported)
     #: is the label's.
-    arguer_agreed: Share
-    #: What the labels make of each judged link (the confusion of links).
+    arguer_agreed: Estimate
+    #: Each stratum: its size and the plain share of its labelled rows.
+    strata: list[StratumFigures]
+    #: What the labels make of each judged link (counts of the sample).
     confusion: dict[str, dict[str, int]]
     thresholds: list[ThresholdRow]
     target: float
@@ -408,54 +526,47 @@ def _band_edge(band: str) -> float:
     return -math.inf
 
 
-def threshold_rows(
-    strata: Iterable[Mapping[str, Any]],
-    correct: Mapping[tuple[str, str], Share],
-) -> list[ThresholdRow]:
-    """For each band edge that has judged links, the precision of the links
-    at or above it. ``strata``: ``band``, ``link``, ``population`` of each
-    stratum. ``correct``: the labelled links of each stratum."""
-    population = {
-        (s["band"], s["link"]): int(s["population"])
-        for s in strata
-        if s["link"] in JUDGED_LINKS
-    }
-    edges = sorted({_band_edge(band) for band, _ in population} - {-math.inf})
-    rows = []
-    for edge in edges:
-        keys = [k for k in population if _band_edge(k[0]) >= edge]
-        estimated = [k for k in keys if correct.get(k, Share()).labelled]
-        weight = sum(population[k] for k in estimated)
-        rows.append(
-            ThresholdRow(
-                threshold=edge,
-                links=sum(population[k] for k in keys),
-                links_estimated=weight,
-                labelled=sum(correct[k].labelled for k in estimated),
-                precision=(
-                    sum(population[k] * (correct[k].value or 0.0) for k in estimated)
-                    / weight
-                    if weight
-                    else None
-                ),
-            )
-        )
-    return rows
+REQUIRED_PAIR_KEYS = ("pair_id", "band", "link", "arguer_a", "arguer_b")
+REQUIRED_STRATUM_KEYS = ("band", "link", "population")
 
 
-def propose_threshold(
-    rows: Iterable[ThresholdRow], target: float, min_labelled: int
-) -> float | None:
-    """The lowest threshold whose precision is at least ``target``, over at
-    least ``min_labelled`` labelled links; None when no threshold reaches it."""
-    for row in sorted(rows, key=lambda r: r.threshold):
+def check_answers(answers: Any) -> None:
+    """Raise ValueError when the answers file lacks what :func:`report` reads."""
+    if not isinstance(answers, Mapping):
+        raise ValueError("the answers file is not a JSON object")
+    for key in ("pairs", "strata"):
+        if not isinstance(answers.get(key), list):
+            raise ValueError(f"the answers file has no list {key!r}")
+    for name, items, keys in (
+        ("pair", answers["pairs"], REQUIRED_PAIR_KEYS),
+        ("stratum", answers["strata"], REQUIRED_STRATUM_KEYS),
+    ):
+        for index, item in enumerate(items):
+            missing = [
+                k for k in keys if not isinstance(item, Mapping) or k not in item
+            ]
+            if missing:
+                raise ValueError(
+                    f"{name} {index} of the answers file has no {', '.join(missing)}"
+                )
+    for index, item in enumerate(answers["pairs"]):
+        if not all(isinstance(item[k], str) for k in ("pair_id", "band", "link")):
+            raise ValueError(f"pair {index} of the answers file: a key is not text")
+    for index, item in enumerate(answers["strata"]):
+        population = item["population"]
         if (
-            row.precision is not None
-            and row.labelled >= min_labelled
-            and row.precision >= target
+            not isinstance(population, int)
+            or isinstance(population, bool)
+            or population < 0
+            or not all(isinstance(item[k], str) for k in ("band", "link"))
         ):
-            return row.threshold
-    return None
+            raise ValueError(f"stratum {index} of the answers file is not valid")
+    strata = {(s["band"], s["link"]) for s in answers["strata"]}
+    for pair in answers["pairs"]:
+        if (pair["band"], pair["link"]) not in strata:
+            raise ValueError(
+                f"pair {pair['pair_id']} is in no stratum of the answers file"
+            )
 
 
 def report(
@@ -470,48 +581,67 @@ def report(
         raise ValueError("target must be above 0 and at most 1")
     if min_labelled < 1:
         raise ValueError("min_labelled must be at least 1")
-    by_band: dict[str, Share] = defaultdict(Share)
-    by_type: dict[str, Share] = defaultdict(Share)
-    by_stratum: dict[tuple[str, str], Share] = defaultdict(Share)
-    ends: dict[str, Share] = defaultdict(Share)
-    none_agreed, arguer = Share(), Share()
+    check_answers(answers)
+    population = {
+        (s["band"], s["link"]): int(s["population"]) for s in answers["strata"]
+    }
+    agreed: dict[Key, Share] = defaultdict(Share)
+    ends: dict[Key, Share] = defaultdict(Share)
+    arguer: dict[Key, Share] = defaultdict(Share)
     confusion: dict[str, Counter[str]] = defaultdict(Counter)
     labelled = 0
     for pair in answers["pairs"]:
         label = labels.by_pair.get(pair["pair_id"], {})
         if label:
             labelled += 1
-        band, link = pair["band"], pair["link"]
+        key = (pair["band"], pair["link"])
         if "link" in label:
-            confusion[link][label["link"]] += 1
-            if link in JUDGED_LINKS:
-                hit = label["link"] == link
-                for share in (by_band[band], by_type[link], by_stratum[(band, link)]):
-                    share.add(hit)
-            else:
-                none_agreed.add(label["link"] == "none")
+            confusion[pair["link"]][label["link"]] += 1
+            agreed[key].add(label["link"] == pair["link"])
         if "ends_same" in label:
-            ends[band].add(label["ends_same"] == "yes")
+            ends[key].add(label["ends_same"] == "yes")
         for side in ("a", "b"):
             column = f"{side}_only_reported"
             if column in label and pair[f"arguer_{side}"] in ("this_paper", "cited"):
-                arguer.add(
+                arguer[key].add(
                     (label[column] == "yes") == (pair[f"arguer_{side}"] == "cited")
                 )
-    bands = band_order()
-    rows = threshold_rows(answers["strata"], by_stratum)
+    bands = [b for b in band_order() if any(k[0] == b for k in population)]
+    judged = [k for k in population if k[1] in JUDGED_LINKS]
+    rows = threshold_rows(population, agreed)
+    proposed = propose_threshold(rows, target, min_labelled)
+    order = sorted(
+        population, key=lambda k: (band_order().index(k[0]), LINKS.index(k[1]))
+    )
     return Report(
         labelled_pairs=labelled,
         unlabelled_pairs=len(answers["pairs"]) - labelled,
         bad=labels.bad,
-        links_by_band={b: by_band[b] for b in bands if b in by_band},
-        links_by_type={k: by_type[k] for k in JUDGED_LINKS if k in by_type},
-        none_agreed=none_agreed,
-        ends_same_by_band={b: ends[b] for b in bands if b in ends},
-        arguer_agreed=arguer,
+        links_by_band={
+            b: estimate([k for k in judged if k[0] == b], population, agreed)
+            for b in bands
+            if any(k[0] == b for k in judged)
+        },
+        links_by_type={
+            link: estimate([k for k in judged if k[1] == link], population, agreed)
+            for link in JUDGED_LINKS
+            if any(k[1] == link for k in judged)
+        },
+        none_agreed=estimate(
+            [k for k in population if k[1] == "none"], population, agreed
+        ),
+        ends_same_by_band={
+            b: estimate([k for k in population if k[0] == b], population, ends)
+            for b in bands
+        },
+        arguer_agreed=estimate(population, population, arguer),
+        strata=[
+            StratumFigures(k[0], k[1], population[k], agreed.get(k, Share()))
+            for k in order
+        ],
         confusion={k: dict(confusion[k]) for k in LINKS if k in confusion},
         thresholds=rows,
         target=target,
         min_labelled=min_labelled,
-        proposed=propose_threshold(rows, target, min_labelled),
+        proposed=proposed,
     )
