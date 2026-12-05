@@ -17,7 +17,7 @@ def test_by_default_it_checks_the_current_prompts_with_the_default_model():
 
     assert chosen.models == (DEFAULT_MODEL,)
     assert chosen.prompt_ids == tuple(p.prompt_id for p in current_prompts())
-    assert len(chosen.prompt_ids) == 8
+    assert len(chosen.prompt_ids) == 9
     assert chosen.chunker_id == WINDOW_512_128.chunker_id
 
 

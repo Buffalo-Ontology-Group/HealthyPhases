@@ -5,6 +5,7 @@ import pytest
 from phases_v2.coverage.domain import UnknownPrompt, build_report, render_text, to_dict
 from phases_v2.coverage.fakes import FakeCoverageReader
 from phases_v2.coverage.interfaces import (
+    ARGUMENTS,
     COLLECTION,
     EVERYTHING,
     GRAPH,
@@ -368,6 +369,7 @@ def test_a_projection_backlog_is_counted_per_target():
         VECTOR_CHUNKS: (1, 1),
         VECTOR_ITEMS: (3, 2),
         RELATIONS: (1, 1),
+        ARGUMENTS: (0, 0),
     }
     check = report.relation_check
     assert (check.examined, check.rejected, check.rejected_selected) == (1, 1, 1)

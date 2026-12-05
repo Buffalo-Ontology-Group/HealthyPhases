@@ -64,10 +64,9 @@ export function renderRelation(r, query, index, total, mode) {
   </figure>`;
 }
 
-// An item of the `arguments` output format: one claim and who argues it.
-const ARGUERS = { this_paper: 'This paper', cited: 'Cited', unattributed: 'Unattributed' };
+// An item of the `arguments` output format: one claim and who argues it. Its
+// arguers and links use the labels of the Disagreements tab (ARGUERS, LINK_TYPES).
 const STATUSES = { finding: 'Finding', hypothesis: 'Hypothesis' };
-const LINKS = { contradicts: 'Contradicts', undermines: 'Undermines' };
 const EFFECTS = { increases: 'increases', decreases: 'decreases', 'no-effect': 'has no effect on' };
 
 export function isArgument(payload) {
@@ -95,7 +94,7 @@ export function renderArgument(a, query = '', mode = '') {
     ${a.quote ? `<blockquote class="evidence"><span class="evidence-label">Quote from the paper</span>${mark(a.quote)}</blockquote>` : ''}
     ${section('Premises', premises.map((p) => `<li>${mark(p.statement)}${quote(p.quote)}</li>`))}
     ${section('Suppositions', suppositions.map((s) => `<li>${mark(s)}</li>`))}
-    ${section('Argues against', opposes.map((o) => `<li><strong>${LINKS[o.link] || esc(o.link)}</strong>: ${mark(o.claim)}${quote(o.quote)}</li>`))}
+    ${section('Argues against', opposes.map((o) => `<li><strong>${LINK_TYPES[o.link] || esc(o.link)}</strong>: ${mark(o.claim)}${quote(o.quote)}</li>`))}
   </figure>`;
 }
 
