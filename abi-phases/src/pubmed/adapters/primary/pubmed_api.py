@@ -29,6 +29,14 @@ def router(service):
     def search(body: Annotated[dict, Body()]):
         return call(service.search, body)
 
+    @api.post("/count", dependencies=[Depends(require_abi_api_token)])
+    def count(body: Annotated[dict, Body()]):
+        return call(service.count, body)
+
+    @api.post("/queries/{query_id}/more", dependencies=[Depends(require_abi_api_token)])
+    def show_more(query_id: str):
+        return call(service.show_more, query_id)
+
     @api.post(
         "/backfills", status_code=201, dependencies=[Depends(require_abi_api_token)]
     )

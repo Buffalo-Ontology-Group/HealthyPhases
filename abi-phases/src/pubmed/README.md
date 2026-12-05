@@ -10,9 +10,14 @@ provenance and [LICENSE](LICENSE) for the retained upstream license.
 1. Enable `pubmed` in the ABI module configuration; it replaces
    `naas_abi_marketplace.applications.pubmed` in this repository.
 2. Open **HealthyPhases** in Nexus, then **Library → Search PubMed**. Search with a PubMed expression, optional
-   publication dates, sort order and a result limit (default 100, maximum 1000).
+   publication dates and a sort order. There is no result limit.
    Either publication date can be used alone; an empty bound leaves that end
    of the date range unrestricted.
+   Every search uses PubMed Central (PMC) papers only: each ESearch request sends
+   `(<query>) AND "pubmed pmc"[sb]`, because only PMC papers can give a PDF from
+   PMC Cloud. The saved search keeps the query as typed. A search saves the first
+   100 PMC matches in the selected sort and shows the PMC match count.
+   **Show more** adds the next 100 matches to the same saved search, up to 1,000.
 3. Review the results and click **Ingest previewed papers**, or choose
    **Ingest all matching papers** for a full-query backfill. The search itself
    saves metadata only. Ingestion creates durable pending work.
@@ -108,9 +113,9 @@ failure/cancellation reconciliation allows the next interval to proceed. No
 existing search becomes scheduled automatically. Phase v2 automation remains
 separate and deferred.
 
-Searches still respect their saved result limit (at most 1000). They do not promise
-an exhaustive PubMed backfill or discovery beyond that bounded selection; use
-focused queries and review the warning when the limit is reached.
+Schedules created before searches used PMC only keep their stored `max_results`,
+but a search now ignores it: each run reads the first 100 PMC matches. Collection
+schedules replace these schedules.
 
 ## Published dataset contract, version 1
 
@@ -135,10 +140,18 @@ locations use the ObjectStorageService prefix/key convention, not local OS paths
 Artifacts do not contain credentials. A PMID/PMCID is a literature identifier;
 SHA-256 is the actual file identity used for Phase v2 deduplication.
 
-Each interactive search is a fresh query ID with fixed membership. The displayed limit
-is a limit on matching PubMed records, including records without downloadable
-full text. Missing summaries fail the search rather than publishing a misleading
-partial selection. Queries are unmodified PubMed expressions; filters are optional.
+Each interactive search is a fresh query ID. Its membership holds the previewed
+PMC matches and grows by 100 with each **Show more**; membership rows are keyed by
+query and PMID, so a repeated paper adds no row. Searches saved before the PMC
+filter have a nonzero `max_results`; they still load, but cannot show more. New
+searches save `max_results` as 0. Missing summaries fail the search rather than
+publishing a misleading partial selection. Queries are saved as typed; the PMC
+filter is added only to the request sent to PubMed.
+
+`POST /pubmed/api/count` with `query` and optional `start_date` and `end_date`
+returns the number of PMC matches (`total`) and saves nothing. A PubMed error
+returns HTTP 502 with the reason. `POST /pubmed/api/queries/{query_id}/more`
+adds the next 100 matches to a saved search.
 
 Phase v2 reads this public dataset through its own secondary adapter, snapshots
 exact artifact references before queuing a request and verifies hashes before
@@ -203,11 +216,11 @@ Recurring PubMed queries and full-query backfills are supported independently.
 ## Full-query ingestion
 
 Search as usual, then choose **Ingest all matching papers**. The confirmation
-shows the saved query and publication date filters. The preview limit is ignored;
+shows the saved query and publication date filters. Full ingestion lists all PMC
+matches, with no limit, and ignores any stored `max_results`;
 leave both dates empty to cover the query's full publication history. The
 **Full ingestions** list under **Library → Downloads** shows discovery and download counts and refreshes every
-10 seconds. This is an asynchronous, one-time operation; existing recurring
-schedules keep their configured search limits.
+10 seconds. This is an asynchronous, one-time operation.
 
 The `pubmed_backfill_sensor` advances one ready backfill per tick (minimum 30
 seconds) through `pubmed_backfill`. Discovery splits non-overlapping numeric PMID

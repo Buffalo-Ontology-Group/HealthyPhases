@@ -311,18 +311,17 @@ class WorkspaceActions:
     def search_pubmed(
         self,
         query: str,
-        max_results: int = 100,
         start_date: str = "",
         end_date: str = "",
         sort: str = "relevance",
     ) -> dict[str, Any]:
-        """Search PubMed. Saves the search; downloads nothing."""
+        """Search PubMed Central papers. Saves the search with the first 100
+        matches; downloads nothing."""
         pubmed = self._pubmed_service.get()
         found = _ask(
             pubmed.search,
             {
                 "query": query,
-                "max_results": max_results,
                 "start_date": start_date or "",
                 "end_date": end_date or "",
                 "sort": sort or "relevance",

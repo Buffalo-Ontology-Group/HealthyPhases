@@ -159,15 +159,15 @@ def build_tools(actions: WorkspaceActions) -> list[BaseTool]:
     @tool
     def search_pubmed(
         query: str,
-        max_results: int = 100,
         start_date: str = "",
         end_date: str = "",
         sort: str = "relevance",
     ) -> dict[str, Any]:
-        """Search PubMed and save the search with up to max_results (1-1000)
-        papers previewed. Downloads nothing. Dates are YYYY-MM-DD; sort is
-        "relevance" or "pub_date". Returns the search_id."""
-        return actions.search_pubmed(query, max_results, start_date, end_date, sort)
+        """Search PubMed Central (PMC) papers only, with no result limit. Saves
+        the search with the first 100 matches previewed and the total match
+        count. Downloads nothing. Dates are YYYY-MM-DD; sort is "relevance" or
+        "pub_date". Returns the search_id."""
+        return actions.search_pubmed(query, start_date, end_date, sort)
 
     @tool
     def create_collection(

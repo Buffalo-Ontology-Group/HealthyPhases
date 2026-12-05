@@ -32,10 +32,10 @@ You must always display the request results as a Markdown table.
         publisher = service(module.engine, module._configuration)
 
         @tool(
-            description="Search PubMed and save a query for later ingestion. Returns its query_id and papers."
+            description="Search PubMed Central papers and save a query for later ingestion. Returns its query_id, the match count and the first 100 papers."
         )
-        def search_papers(query: str, max_results: int = 100) -> dict:
-            return publisher.search({"query": query, "max_results": max_results})
+        def search_papers(query: str) -> dict:
+            return publisher.search({"query": query})
 
         @tool(
             description="Queue ingestion of a saved query. Downloads run asynchronously and publish a dataset."

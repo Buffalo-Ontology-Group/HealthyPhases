@@ -98,9 +98,9 @@ def test_disabling_an_active_search_is_preserved_on_completion(scheduler):
     row = create(scheduler)
     original = scheduler.publisher.source.search
 
-    def search(parameters):
+    def search(parameters, *page):
         scheduler.toggle(row["schedule_id"], {"enabled": False})
-        return original(parameters)
+        return original(parameters, *page)
 
     scheduler.publisher.source.search = search
     advance(scheduler, row)
@@ -113,7 +113,7 @@ def test_failures_are_visible_and_missed_intervals_do_not_replay(scheduler):
     row = create(scheduler)
     scheduler.clock = lambda: datetime(2026, 9, 30, 12, tzinfo=UTC)
 
-    def broken(_):
+    def broken(*_):
         raise OSError("upstream unavailable")
 
     scheduler.publisher.source.search = broken
@@ -214,9 +214,9 @@ def test_deletion_during_execution_is_not_undone_on_completion(scheduler):
     row = create(scheduler)
     original = scheduler.publisher.source.search
 
-    def search(parameters):
+    def search(parameters, *page):
         scheduler.delete(row["schedule_id"])
-        return original(parameters)
+        return original(parameters, *page)
 
     scheduler.publisher.source.search = search
     advance(scheduler, row)

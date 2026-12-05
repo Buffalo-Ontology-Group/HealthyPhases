@@ -320,7 +320,7 @@ def test_every_costly_action_is_a_prepare_and_execute_pair(env):
 
 
 def test_a_collection_is_created_from_a_pubmed_search_and_papers_are_added(env):
-    found = call(env, "search_pubmed", query="solitude sleep", max_results=20)
+    found = call(env, "search_pubmed", query="solitude sleep")
     assert found["matches_in_pubmed"] == 2
     assert [p["pmid"] for p in found["papers"]] == ["1", "2"]
 

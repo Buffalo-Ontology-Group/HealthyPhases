@@ -112,8 +112,9 @@ const library = {
     {
       id: 'search',
       title: 'Search PubMed',
-      body: p(`Type a query in ${ui('PubMed query')}, in PubMed’s own syntax (for example <code>solitude AND mental health</code>). Set ${ui('Published from')} and ${ui('Published until')}, ${ui('Sort results')} and ${ui('Maximum results')} if you need to, then choose ${ui('Search')}.`)
-        + p(`Searching saves the search and its paper records. Nothing is downloaded yet. The ${ui('Results')} card previews the papers, and then:`)
+      body: p(`Type a query in ${ui('PubMed query')}, in PubMed’s own syntax (for example <code>solitude AND mental health</code>). Set ${ui('Published from')}, ${ui('Published until')} and ${ui('Sort results')} if you need to, then choose ${ui('Search')}.`)
+        + p(`Searches use PubMed Central (PMC) papers only, because only these papers can give a PDF. There is no limit on results. The ${ui('Results')} card shows the number of PMC matches and previews the first 100. ${ui('Show more')} adds the next 100 to the same saved search, up to 1,000.`)
+        + p(`Searching saves the search and its paper records. Nothing is downloaded yet. After the preview:`)
         + list([
           `${ui('Ingest previewed papers')} downloads the PDFs of the papers shown, as one request in ${page('library', 'downloads', 'Downloads')}.`,
           `${ui('Ingest all matching papers')} downloads every paper the search matches, beyond the preview, in batches. It asks first.`,

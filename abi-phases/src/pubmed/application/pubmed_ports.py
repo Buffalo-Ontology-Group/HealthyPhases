@@ -26,7 +26,10 @@ class PublicationStore(Protocol):
 
 
 class LiteratureSource(Protocol):
-    def search(self, parameters: dict) -> tuple[int, list[dict]]: ...
+    def search(
+        self, parameters: dict, start: int = 0, limit: int = 100
+    ) -> tuple[int, list[dict]]: ...
+    def count(self, parameters: dict) -> int: ...
     def search_ids(
         self,
         parameters: dict,

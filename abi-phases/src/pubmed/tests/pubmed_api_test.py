@@ -106,3 +106,32 @@ def test_pubmed_mutations_require_authentication(service, monkeypatch):
             401,
             403,
         )
+
+
+def test_count_and_show_more_routes(service, monkeypatch):
+    from pubmed.domain.pubmed_errors import AcquisitionError
+
+    monkeypatch.setenv("ABI_API_KEY", "pubmed-test-key")
+    app = FastAPI()
+    app.include_router(router(service))
+    client = TestClient(app, headers={"Authorization": "Bearer pubmed-test-key"})
+    counted = client.post("/pubmed/api/count", json={"query": "solitude"})
+    assert counted.status_code == 200 and counted.json()["total"] == 2
+    assert client.post("/pubmed/api/count", json={"query": ""}).status_code == 422
+    assert TestClient(app).post(
+        "/pubmed/api/count", json={"query": "q"}
+    ).status_code in (
+        401,
+        403,
+    )
+
+    query = client.post("/pubmed/api/search", json={"query": "solitude"}).json()
+    assert query["loaded"] == 2 and query["truncated"] is False
+    more = client.post(f"/pubmed/api/queries/{query['query']['query_id']}/more")
+    assert more.status_code == 200 and more.json()["loaded"] == 2
+    assert client.post("/pubmed/api/queries/missing/more").status_code == 404
+
+    service.source.error = AcquisitionError("PubMed rejected the search expression")
+    failed = client.post("/pubmed/api/count", json={"query": "solitude"})
+    assert failed.status_code == 502
+    assert failed.json() == {"detail": "PubMed rejected the search expression"}

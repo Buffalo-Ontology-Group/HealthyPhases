@@ -20,18 +20,19 @@ const params = (url) => new URL(url, 'http://local').searchParams;
 
 // ---- Search PubMed ----
 
-test('search preview does not trigger ingestion and shows a bounded result count', async () => {
+test('search preview does not trigger ingestion and shows the PMC match count', async () => {
   const { $, a, ctx } = await library();
   const calls = [];
-  $('lib-query').value = 'solitude'; $('lib-sort').value = 'relevance'; $('lib-limit').value = '1';
+  $('lib-query').value = 'solitude'; $('lib-sort').value = 'relevance';
   globalThis.fetch = routeFetch({
-    'POST /pubmed/api/search': { query: { query_id: 'q', total: 20 }, papers: [{ pmid: '1', title: '<script>bad</script>', pmcid: 'PMC1' }], truncated: true },
+    'POST /pubmed/api/search': { query: { query_id: 'q', total: 20, max_results: 0 }, papers: [{ pmid: '1', title: '<script>bad</script>', pmcid: 'PMC1' }], loaded: 1, truncated: true },
     '/pubmed/api/queries': { queries: [] },
   }, calls);
   await a.search();
   assert.deepEqual(calls.map((c) => `${c.method} ${c.url}`), ['POST /pubmed/api/search', 'GET /pubmed/api/queries']);
-  assert.deepEqual(calls[0].body, { query: 'solitude', start_date: '', end_date: '', sort: 'relevance', max_results: 1 });
-  assert.match($('lib-preview-summary').textContent, /1 of 20/);
+  assert.deepEqual(calls[0].body, { query: 'solitude', start_date: '', end_date: '', sort: 'relevance' });
+  assert.match($('lib-preview-summary').textContent, /1 of 20 PubMed Central matches/);
+  assert.equal($('lib-more').disabled, false);
   assert.match($('lib-preview').children[0].innerHTML, /&lt;script/);
   assert.doesNotMatch($('lib-preview').children[0].innerHTML, /<script/);
   assert.equal($('lib-ingest').disabled, false);
@@ -168,6 +169,69 @@ test('PubMed mutations send the session bearer token', async () => {
   $('lib-schedule-search').value = 'q';
   await a.createSchedule();
   assert.equal(calls[0].headers.Authorization, 'Bearer test-token');
+});
+
+test('the search form asks for no maximum and says it uses PubMed Central only', async () => {
+  const { $ } = await library();
+  const html = $('section-library').innerHTML;
+  assert.doesNotMatch(html, /lib-limit|Maximum results/);
+  assert.match(html, /PubMed Central \(PMC\) papers only/);
+});
+
+test('show more appends the next papers to the same saved search', async () => {
+  const { $, a, lib } = await library();
+  const calls = [];
+  const page = (from, to) => Array.from({ length: to - from + 1 }, (_, i) => ({ pmid: String(from + i), title: `Paper ${from + i}` }));
+  globalThis.fetch = routeFetch({
+    'POST /pubmed/api/search': { query: { query_id: 'q', total: 250, max_results: 0 }, papers: page(1, 100), loaded: 100, truncated: true },
+    'POST /pubmed/api/queries/q/more': { query: { query_id: 'q', total: 250, max_results: 0 }, papers: page(100, 200), loaded: 200, truncated: true },
+    '/pubmed/api/queries': { queries: [] },
+  }, calls);
+  await a.search();
+  await a.showMore();
+  assert.equal(calls.at(-1).url, '/pubmed/api/queries/q/more');
+  assert.equal(lib.state.papers.length, 200, 'a repeated paper shows once');
+  assert.equal($('lib-preview').children.length, 200);
+  assert.match($('lib-preview-summary').textContent, /200 of 250 PubMed Central matches/);
+  assert.equal($('lib-more').disabled, false);
+});
+
+test('the show more button stays off once the last matches are shown', async () => {
+  const { $, a } = await library();
+  globalThis.fetch = routeFetch({
+    'POST /pubmed/api/search': { query: { query_id: 'q', total: 150, max_results: 0 }, papers: [{ pmid: '1' }], loaded: 100, truncated: true },
+    'POST /pubmed/api/queries/q/more': { query: { query_id: 'q', total: 150, max_results: 0 }, papers: [{ pmid: '2' }], loaded: 150, truncated: false },
+    '/pubmed/api/queries': { queries: [] },
+  });
+  await a.search();
+  await Promise.all($('lib-more').listeners.click.map((h) => h({})));
+  assert.match($('lib-preview-summary').textContent, /150 of 150/);
+  assert.equal($('lib-more').disabled, true);
+});
+
+test('show more stops at the end of the matches and at the preview limit', async () => {
+  const { $, a, lib } = await library();
+  lib.state.queries = [
+    { query_id: 'done', query: 'a', total: 2, max_results: 0 },
+    { query_id: 'big', query: 'b', total: 5000, max_results: 0 },
+  ];
+  globalThis.fetch = routeFetch({ '/queries/done/papers': { papers: [{ pmid: '1' }, { pmid: '2' }], total: 2 }, '/queries/big/papers': { papers: [{ pmid: '1' }], total: 1000 } });
+  await a.chooseQuery('done');
+  assert.equal($('lib-more').disabled, true);
+  await assert.rejects(a.showMore(), /more matches/);
+  await a.chooseQuery('big');
+  assert.equal($('lib-more').disabled, true);
+  assert.match($('lib-preview-summary').textContent, /at most 1000 papers/);
+});
+
+test('an old saved search still loads and says why it cannot show more', async () => {
+  const { $, a, lib } = await library();
+  lib.state.queries = [{ query_id: 'old', query: 'solitude', total: 890, max_results: 100 }];
+  globalThis.fetch = routeFetch({ '/queries/old/papers': { papers: [{ pmid: '1', title: 'Old' }], total: 100 } });
+  await a.chooseQuery('old');
+  assert.equal($('lib-preview').children.length, 1);
+  assert.equal($('lib-more').disabled, true);
+  assert.match($('lib-preview-summary').textContent, /Showing 100 discovered papers.*before searches used PubMed Central/);
 });
 
 // ---- Downloads ----

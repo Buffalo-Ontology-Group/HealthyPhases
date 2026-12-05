@@ -17,6 +17,11 @@ from pubmed.domain.pubmed_errors import (
     PublicationNotFound,
 )
 
+# A search previews this many PMC matches; "Show more" adds the same number.
+PREVIEW_SIZE = 100
+# A preview holds at most this many papers. Full ingestion has no limit.
+PREVIEW_LIMIT = 1000
+
 
 def now() -> str:
     return datetime.now(UTC).isoformat()
@@ -37,32 +42,82 @@ class PubmedService:
                 "datastore_path must be a nonempty relative storage prefix"
             )
 
-    def search(self, payload: dict[str, Any]) -> dict[str, Any]:
-        command = validate(
-            "Search", {"sort": "relevance", "max_results": 100, **payload}
-        )
+    @staticmethod
+    def _check_dates(command: dict[str, Any]) -> None:
         dates = [
             date.fromisoformat(command[k]) if command[k] else None
             for k in ("start_date", "end_date")
         ]
         if all(dates) and dates[0] > dates[1]:
             raise ValueError("Start date must not be after end date")
-        total, papers = self.source.search(command)
+
+    def _add_members(self, query_id: str, papers: list[dict[str, Any]]) -> None:
+        self.store.save("papers", papers)
+        # Membership rows are keyed by (query_id, pmid): a repeat is an upsert.
+        self.store.save(
+            "query_papers", [{"query_id": query_id, "pmid": p["pmid"]} for p in papers]
+        )
+
+    def search(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Save a PMC-only search with the first PREVIEW_SIZE matches.
+
+        A stored max_results (old schedules) is accepted and ignored.
+        """
+        command = validate("Search", {"sort": "relevance", **payload})
+        self._check_dates(command)
+        total, papers = self.source.search(command, 0, PREVIEW_SIZE)
         query_id = str(uuid4())
         query = dict(
             command,
+            max_results=0,
             query_id=query_id,
             total=total,
             created_at=now(),
             contract_version=1,
         )
-        self.store.save("papers", papers)
-        self.store.save(
-            "query_papers", [{"query_id": query_id, "pmid": p["pmid"]} for p in papers]
-        )
+        self._add_members(query_id, papers)
         # Publish the query last, after membership exists.
         self.store.save("queries", [query])
-        return {"query": query, "papers": papers, "truncated": total > len(papers)}
+        return {
+            "query": query,
+            "papers": papers,
+            "loaded": len(papers),
+            "truncated": total > len(papers),
+        }
+
+    def show_more(self, query_id: str) -> dict[str, Any]:
+        """Add the next PREVIEW_SIZE PMC matches to the same saved search."""
+        query = self.one("queries", query_id=query_id)
+        if query.get("max_results"):
+            raise ValueError(
+                "This search was saved before searches used PubMed Central "
+                "papers only. Run it again to show more papers."
+            )
+        loaded = self.store.member_count(query_id)
+        if loaded >= PREVIEW_LIMIT:
+            raise ValueError(
+                f"A preview holds at most {PREVIEW_LIMIT} papers. "
+                "Use Ingest all matching papers for the rest."
+            )
+        total, papers = self.source.search(
+            query, loaded, min(PREVIEW_SIZE, PREVIEW_LIMIT - loaded)
+        )
+        self._add_members(query_id, papers)
+        query = dict(query, total=total)
+        self.store.save("queries", [query])
+        loaded = self.store.member_count(query_id)
+        return {
+            "query": query,
+            "papers": papers,
+            "loaded": loaded,
+            "truncated": total > loaded,
+        }
+
+    def count(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Number of PMC matches of a query and optional dates. Saves nothing."""
+        command = validate("CountMatches", payload)
+        self._check_dates(command)
+        return dict(command, total=self.source.count(command))
 
     def queries(self) -> list[dict[str, Any]]:
         return sorted(

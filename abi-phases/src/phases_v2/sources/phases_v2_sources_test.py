@@ -62,7 +62,10 @@ def test_query_summaries_count_distinct_papers_and_scope_ingestion_dates(dataset
             ],
         )
     shared = publisher.search({"query": "solitude"})["query"]
-    publisher.source.search = lambda parameters: (1, [{"pmid": "3", "pmcid": "PMC3"}])
+    publisher.source.search = lambda parameters, *page: (
+        1,
+        [{"pmid": "3", "pmcid": "PMC3"}],
+    )
     unpublished = publisher.search({"query": "solitude"})["query"]
     summaries = {q["query_id"]: q for q in PubmedCatalog(dataset).queries()["queries"]}
     assert summaries[request["query_id"]]["published_paper_count"] == 2

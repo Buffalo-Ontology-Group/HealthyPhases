@@ -28,9 +28,9 @@ class PubmedBackfills:
                 "backfill_id": str(uuid4()),
                 "source_query_id": query["query_id"],
                 "query_id": str(uuid4()),
+                # The source lists PMC matches only, with no result limit.
                 "search": {
-                    k: query[k]
-                    for k in ("query", "start_date", "end_date", "sort", "max_results")
+                    k: query[k] for k in ("query", "start_date", "end_date", "sort")
                 },
                 "status": "pending",
                 "created_at": now(),

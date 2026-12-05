@@ -105,24 +105,41 @@ class MemoryStorage:
         return self.files[prefix, key]
 
 
-class FakeSource:
-    def __init__(self):
-        self.calls = []
-        self.fail = set()
+def fake_paper(pmid):
+    return {
+        "pmid": pmid,
+        "pmcid": "PMC" + pmid,
+        "title": "Paper " + pmid,
+        "doi": "",
+        "journal": "",
+        "publication_date": "",
+        "authors": [],
+    }
 
-    def search(self, parameters):
-        return 2, [
-            {
-                "pmid": p,
-                "pmcid": "PMC" + p,
-                "title": "Paper " + p,
-                "doi": "",
-                "journal": "",
-                "publication_date": "",
-                "authors": [],
-            }
-            for p in ("1", "2")
+
+class FakeSource:
+    """PMC matches in sort order; pages and counts them like ESearch."""
+
+    def __init__(self, pmids=("1", "2")):
+        self.calls = []
+        self.searches = []
+        self.fail = set()
+        self.pmids = list(pmids)
+        self.error = None
+
+    def search(self, parameters, start=0, limit=100):
+        self.searches.append((dict(parameters), start, limit))
+        if self.error:
+            raise self.error
+        return len(self.pmids), [
+            fake_paper(p) for p in self.pmids[start : start + limit]
         ]
+
+    def count(self, parameters):
+        self.searches.append((dict(parameters), 0, 0))
+        if self.error:
+            raise self.error
+        return len(self.pmids)
 
     def download(self, pmcid):
         self.calls.append(pmcid)
@@ -157,7 +174,7 @@ def test_search_only_saves_metadata_and_queue_is_durable(service):
     "payload",
     [
         {"query": " "},
-        {"query": "q", "max_results": 0},
+        {"query": "q", "max_results": -1},
         {"query": "q", "max_results": 1001},
         {"query": "q", "start_date": "2026-02-30"},
         {"query": "q", "start_date": "2026-05-01", "end_date": "2026-01-01"},
@@ -232,3 +249,104 @@ def test_failure_sensor_does_not_overwrite_another_run_or_terminal_status(servic
     assert (
         service.one("run_requests", request_id=row["request_id"])["status"] == "failed"
     )
+
+
+def test_search_saves_the_query_as_typed_with_the_first_100_matches():
+    service = PubmedService(
+        MemoryStore(), FakeSource([str(i) for i in range(1, 251)]), MemoryStorage()
+    )
+    found = service.search({"query": "solitude", "max_results": 7})
+    query = found["query"]
+    # The PMC filter belongs to the source; the saved search keeps the user's text.
+    assert query["query"] == "solitude" and query["max_results"] == 0
+    assert query["total"] == 250 and found["loaded"] == 100 and found["truncated"]
+    assert service.source.searches[-1][1:] == (0, 100)
+    assert service.store.member_count(query["query_id"]) == 100
+
+
+def test_show_more_adds_the_next_matches_to_the_same_search():
+    service = PubmedService(
+        MemoryStore(), FakeSource([str(i) for i in range(1, 251)]), MemoryStorage()
+    )
+    query_id = service.search({"query": "solitude"})["query"]["query_id"]
+    more = service.show_more(query_id)
+    assert [p["pmid"] for p in more["papers"]] == [str(i) for i in range(101, 201)]
+    assert more["loaded"] == 200 and more["truncated"]
+    assert service.source.searches[-1][0]["query"] == "solitude"
+    last = service.show_more(query_id)
+    assert last["loaded"] == 250 and not last["truncated"]
+    rows = service.store.rows("query_papers", query_id=query_id)
+    assert len(rows) == len({r["pmid"] for r in rows}) == 250
+    assert len(service.queries()) == 1
+
+
+def test_show_more_does_not_duplicate_membership_when_pubmed_shifts():
+    service = PubmedService(
+        MemoryStore(), FakeSource([str(i) for i in range(1, 151)]), MemoryStorage()
+    )
+    query_id = service.search({"query": "solitude"})["query"]["query_id"]
+    # A new paper at the top moves paper 100 onto the next page.
+    service.source.pmids.insert(0, "999")
+    more = service.show_more(query_id)
+    assert more["papers"][0]["pmid"] == "100"
+    rows = service.store.rows("query_papers", query_id=query_id)
+    assert len(rows) == len({r["pmid"] for r in rows}) == 150
+    assert more["loaded"] == 150 and more["query"]["total"] == 151
+
+
+def test_show_more_stops_at_the_preview_limit():
+    service = PubmedService(
+        MemoryStore(), FakeSource([str(i) for i in range(1, 1201)]), MemoryStorage()
+    )
+    query_id = service.search({"query": "solitude"})["query"]["query_id"]
+    for _ in range(9):
+        loaded = service.show_more(query_id)["loaded"]
+    assert loaded == 1000
+    with pytest.raises(ValueError, match="at most 1000 papers"):
+        service.show_more(query_id)
+
+
+def test_old_searches_load_but_cannot_show_more(service):
+    old = {
+        "query_id": "11111111-1111-1111-1111-111111111111",
+        "query": "solitude",
+        "start_date": "",
+        "end_date": "",
+        "sort": "relevance",
+        "max_results": 100,
+        "total": 890,
+        "created_at": "2026-09-17T10:00:00+00:00",
+        "contract_version": 1,
+    }
+    service.store.save("queries", [old])
+    service.store.save("query_papers", [{"query_id": old["query_id"], "pmid": "1"}])
+    service.store.save("papers", [fake_paper("1")])
+    assert [p["pmid"] for p in service.papers(old["query_id"])] == ["1"]
+    with pytest.raises(ValueError, match="Run it again"):
+        service.show_more(old["query_id"])
+    assert not service.source.searches
+
+
+def test_count_returns_pmc_matches_and_saves_nothing(service):
+    counted = service.count({"query": "solitude", "start_date": "2020-01-01"})
+    assert counted == {
+        "query": "solitude",
+        "start_date": "2020-01-01",
+        "end_date": "",
+        "total": 2,
+    }
+    assert not service.store.rows("queries")
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"query": " "},
+        {"query": "q", "max_results": 100},
+        {"query": "q", "start_date": "2026-05-01", "end_date": "2026-01-01"},
+    ],
+)
+def test_count_rejects_invalid_input_before_pubmed(service, payload):
+    with pytest.raises(ValueError):
+        service.count(payload)
+    assert not service.source.searches

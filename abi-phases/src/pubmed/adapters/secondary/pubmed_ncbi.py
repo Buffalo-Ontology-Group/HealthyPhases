@@ -14,6 +14,13 @@ from pubmed.domain.pubmed_errors import AcquisitionError, FullTextUnavailable
 
 EUTILS = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils"
 CLOUD = "https://pmc-oa-opendata.s3.amazonaws.com"
+# Only PubMed Central papers can give a PDF: downloads come from PMC Cloud.
+PMC_FILTER = '"pubmed pmc"[sb]'
+
+
+def pmc_term(query: str) -> str:
+    """The ESearch term for a query, limited to PubMed Central papers."""
+    return f"({query}) AND {PMC_FILTER}"
 
 
 class NcbiSource:
@@ -86,34 +93,51 @@ class NcbiSource:
             raise AcquisitionError(str(result["error"]))
         return result
 
-    def search(self, parameters: dict[str, Any]) -> tuple[int, list[dict[str, Any]]]:
-        options = {
-            "term": parameters["query"],
-            "sort": parameters["sort"],
-            "datetype": "pdat",
-        }
+    @staticmethod
+    def _options(parameters: dict[str, Any]) -> dict[str, Any]:
+        """ESearch options shared by every call: PMC papers only, with dates."""
+        options = {"term": pmc_term(parameters["query"]), "datetype": "pdat"}
         start_date = parameters.get("start_date")
         end_date = parameters.get("end_date")
         if start_date or end_date:
             # ESearch silently ignores date restrictions unless both bounds exist.
             options["mindate"] = (start_date or "0001-01-01").replace("-", "/")
             options["maxdate"] = (end_date or "9999-12-31").replace("-", "/")
+        return options
+
+    def _esearch(self, options: dict[str, Any], start: int, limit: int) -> dict:
+        result = self._entrez("esearch", **options, retstart=start, retmax=limit)[
+            "esearchresult"
+        ]
+        if result.get("ERROR") or result.get("errorlist"):
+            raise AcquisitionError("PubMed rejected the search expression")
+        return result
+
+    def count(self, parameters: dict[str, Any]) -> int:
+        """Number of PMC matches of a query, with no paper records."""
+        result = self._esearch(self._options(parameters), 0, 0)
+        try:
+            count = int(result["count"])
+        except (KeyError, TypeError, ValueError) as exc:
+            raise AcquisitionError("PubMed returned no match count") from exc
+        if count < 0:
+            raise AcquisitionError("PubMed returned an invalid match count")
+        return count
+
+    def search(
+        self, parameters: dict[str, Any], start: int = 0, limit: int = 100
+    ) -> tuple[int, list[dict[str, Any]]]:
+        """One page of PMC matches in the requested sort, and the match count."""
+        options = dict(self._options(parameters), sort=parameters["sort"])
         papers, total = [], 0
-        for start in range(0, parameters["max_results"], 200):
-            result = self._entrez(
-                "esearch",
-                **options,
-                retstart=start,
-                retmax=min(200, parameters["max_results"] - start),
-            )["esearchresult"]
-            if result.get("ERROR") or result.get("errorlist"):
-                raise AcquisitionError("PubMed rejected the search expression")
+        for offset in range(start, start + limit, 200):
+            result = self._esearch(options, offset, min(200, start + limit - offset))
             total = int(result["count"])
             ids = result.get("idlist", [])
             if not ids:
                 break
             papers.extend(self.summaries(ids))
-            if start + len(ids) >= total:
+            if offset + len(ids) >= total:
                 break
         return total, papers
 
@@ -125,21 +149,10 @@ class NcbiSource:
         limit: int = 200,
     ) -> tuple[int, list[str]]:
         """Retrieve a complete small UID partition, or its count for splitting."""
-        options = {"term": parameters["query"], "datetype": "pdat"}
+        options = self._options(parameters)
         if lower is not None:
-            options["term"] = f"({parameters['query']}) AND ({lower}:{upper}[UID])"
-        if parameters.get("start_date") or parameters.get("end_date"):
-            options["mindate"] = (parameters.get("start_date") or "0001-01-01").replace(
-                "-", "/"
-            )
-            options["maxdate"] = (parameters.get("end_date") or "9999-12-31").replace(
-                "-", "/"
-            )
-        result = self._entrez("esearch", **options, retstart=0, retmax=limit)[
-            "esearchresult"
-        ]
-        if result.get("ERROR") or result.get("errorlist"):
-            raise AcquisitionError("PubMed rejected the search expression")
+            options["term"] += f" AND ({lower}:{upper}[UID])"
+        result = self._esearch(options, 0, limit)
         count, ids = int(result["count"]), result.get("idlist", [])
         if (
             count < 0
