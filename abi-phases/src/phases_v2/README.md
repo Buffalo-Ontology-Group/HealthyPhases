@@ -197,7 +197,7 @@ phases_v2/
 ├── projection/             #  │
 ├── requests/               #  │
 ├── search/                 #  │ reverse search: semantic + keyword, over extracted_items
-├── disagreements/          # ─┘ claims, their normalized ends, candidate pairs, pair judgements, links
+├── disagreements/          # ─┘ claims, their normalized ends, candidate pairs, pair judgements, links, precision sheet
 ├── paper_collections/      # collections of papers and resolving one into exact documents
 ├── prompts/                # templates declared in code + their text
 ├── playground/             # trying a prompt on a few chunks of one paper; writes nothing
@@ -878,6 +878,72 @@ stage (config: `model_id`, and optionally `rule_id`, `max_usd`, `limit`,
 `workers`, `paper_ids` or `collection_id`, `dry_run`). It is not part of the
 full pipeline. A second run on the same data makes no model call and writes no
 rows.
+
+### Precision sample sheet
+
+The candidate threshold (0.75) is provisional. To set it, the team labels
+about 150 judged pairs, and a script turns the labels into precision figures
+and a proposed threshold (#1257, decision 5). Package `disagreements/`
+(`precision.py`, `precision_sample.py`, `precision_report.py`); both scripts
+are offline: no engine, no write, no model call.
+
+- **Sample.** `precision_sample.py` attaches the DuckLake catalog read-only at
+  one snapshot (`adapters/secondary/ReadOnlyLake.py`: `READ_ONLY`,
+  `SNAPSHOT_VERSION`; an engine start would write declaration rows) and reads
+  the succeeded `pair_judgements` of one model, pair prompt and candidate
+  rule (by default the current prompt and rule). A pair is in the stratum of
+  its score band (the bands of the candidate report) and its judged link
+  (`supports`, `contradicts`, `undermines`, `none`). The sample takes the same
+  number from each stratum, or all of a smaller one, so every band and every
+  link type has rows to estimate. Inside a stratum it takes the pairs with the
+  lowest `sha256(seed, judgement_id)`: the same snapshot and seed give the same
+  sheet. It refuses to replace a sheet, since one may hold labels.
+- **Two files.** `precision_sheet_s<snapshot>_seed<seed>.csv`, for the team:
+  row, `pair_id`, both papers (PubMed title or file name), both claims
+  ("subject direction target") with their participant and quote, the score,
+  and empty label columns: `ends_same` (yes / no), `link` (supports /
+  contradicts / undermines / none), `a_only_reported` and `b_only_reported`
+  (yes / no: the quote shows a claim that the paper only reports), `notes`.
+  `precision_answers_s<snapshot>_seed<seed>.json`: the snapshot, model,
+  prompt, rule and seed, each stratum's size, and the model's answer for each
+  row (link, direction, end matches, arguers, reason). The answers are kept
+  out of the sheet, so they do not guide the person who labels.
+- **Report.** `precision_report.py` reads the labelled sheet and the answers
+  file. A judged link is correct when the label gives the same link. It
+  reports the precision of the judged links per score band and per link type
+  (95 % Wilson intervals), the share of the model's `none` labelled `none`,
+  the share of pairs whose ends are the same per band, how often the model's
+  arguer is the label's, and what the labels make of each judged link. For
+  each band edge, the precision of the links at or above it weights each
+  stratum by its size (the sample takes more, in proportion, from the small
+  strata), and it proposes the lowest edge whose precision is at least
+  `--target` over at least `--min-labelled` labelled links. An empty cell is
+  not labelled; a bad value, an unknown pair and a second row of one pair are
+  listed and left out (`--strict` exits 1 for them).
+
+```sh
+cd /app   # in the API container, with PGPASSWORD set
+.venv/bin/python -m phases_v2.disagreements.precision_sample \
+    --catalog postgres:postgresql://abi@postgres:5432/ducklake \
+    --data-path storage/datasets/ --model openai/gpt-4.1-mini \
+    --out-dir /tmp/precision [--snapshot N] [--seed 1] [--size 150]
+cd abi-phases   # locally, with the labelled sheet
+uv run python -m phases_v2.disagreements.precision_report \
+    --sheet precision_sheet_s<snapshot>_seed<seed>.csv \
+    --answers precision_answers_s<snapshot>_seed<seed>.json \
+    [--target 0.9] [--min-labelled 10] [--json] [--strict]
+```
+
+The sheet of 2026-12-05 is `precision_sheet_s198540_seed1.csv` (snapshot
+198540, seed 1, `openai/gpt-4.1-mini`, prompt `pair_judgement_4643b4e1c2ef`,
+rule `claim_pairs_1_2c2eea10fbfa`): 150 of the 3,036 succeeded judgements, in
+22 strata (the band 0.95-1.00 has no `contradicts` and no `undermines`). It
+and its answers file are attached to #1261, not committed. The candidates
+start at 0.75, so the report cannot measure a lower threshold: that needs a
+new candidate rule and new judgements. The follow-up task "Set the
+disagreement threshold from the team's labels" sets the threshold from the
+labels, and the readers of `claim_links` then filter on it: an upsert never
+removes the links below a new threshold.
 
 ## Owners
 
