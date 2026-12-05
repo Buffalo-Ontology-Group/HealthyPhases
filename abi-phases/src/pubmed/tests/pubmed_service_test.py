@@ -82,6 +82,23 @@ class MemoryStore:
     def member_count(self, query_id):
         return len(self.rows("query_papers", query_id=query_id))
 
+    def member_downloads(self, query_id):
+        papers = {p["pmid"]: p for p in self.rows("papers")}
+        ready = {
+            a["pmid"]
+            for a in self.rows("artifacts", status="ready", contract_version=1)
+        }
+        return [
+            {
+                "pmid": m["pmid"],
+                "pmcid": papers.get(m["pmid"], {}).get("pmcid", ""),
+                "ready": m["pmid"] in ready,
+            }
+            for m in sorted(
+                self.rows("query_papers", query_id=query_id), key=lambda m: m["pmid"]
+            )
+        ]
+
     def rows_for_pmids(self, table, pmids):
         return [r for r in self.rows(table) if r["pmid"] in pmids]
 

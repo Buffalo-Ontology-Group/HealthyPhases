@@ -197,6 +197,20 @@ class PubmedDatasetStore:
             namespace=NAMESPACE,
         ).rows[0]["n"]
 
+    def member_downloads(self, query_id):
+        """Every member of a saved search, with its PMCID and ready state.
+
+        A member is ready when any saved search published its PDF.
+        """
+        return self.dataset.query(
+            "SELECT m.pmid, COALESCE(p.pmcid, '') AS pmcid, EXISTS ("
+            "SELECT 1 FROM artifacts a WHERE a.pmid = m.pmid "
+            "AND a.status = 'ready' AND a.contract_version = 1) AS ready "
+            "FROM query_papers m LEFT JOIN papers p ON p.pmid = m.pmid "
+            f"WHERE m.query_id = {literal(query_id)} ORDER BY m.pmid",
+            namespace=NAMESPACE,
+        ).rows
+
     def rows_for_pmids(self, table, pmids):
         if table not in {"papers", "artifacts"}:
             raise ValueError("Unsupported PMID lookup")

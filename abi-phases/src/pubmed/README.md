@@ -127,7 +127,7 @@ Datasets live in namespace `pubmed`:
 |---|---|---|
 | `schedules` | `schedule_id` | Opt-in recurring search settings, enabled state, next occurrence and last-run outcome |
 | `backfills` | `backfill_id` | Full-query discovery checkpoints, current publication batch and progress |
-| `queries` | `query_id` | Saved search inputs, initial result count and creation time; membership is fixed for previews and grows for backfills |
+| `queries` | `query_id` | Saved search inputs, PMC match count and creation time; membership grows with **Show more**, backfills and refreshes of a tracked saved search |
 | `papers` | `pmid` | Citation metadata, PMCID, DOI and authors |
 | `query_papers` | `query_id`, `pmid` | Query membership independent of artifact identity |
 | `artifacts` | `artifact_id` | Ready, immutable stored PDFs with SHA-256, source URL, selected PMC version and license |
@@ -265,6 +265,42 @@ API: `POST /pubmed/api/backfills` with a saved `query_id`,
 `POST /pubmed/api/backfills/{backfill_id}/resume`. Mutations use the same Nexus
 credentials as searches and other ingestion requests. Creating a backfill does
 not contact NCBI or download files in the HTTP request.
+
+## Tracked saved searches
+
+`PubmedSavedSearches` (`application/pubmed_saved_searches.py`) keeps one saved
+search up to date. Collection schedules call it at each run. It does not know
+collections or Phase v2.
+
+- `track({query, start_date, end_date})` saves one `queries` row with no
+  members and `total` 0. It does not call PubMed.
+- `refresh(query_id)` works on any saved search, also one saved before the PMC
+  filter. It never makes a new saved search:
+  1. It lists all PMC PMIDs of the query and dates, with no limit. Above 10,000
+     matches (the ESearch limit), it splits PMID ranges in halves, as full
+     ingestion does.
+  2. It adds the PMIDs that are not members yet to `papers` and `query_papers`,
+     200 at a time, and sets `total` to the number of matches. It gets ESummary
+     records only for papers that it does not know with a PMCID.
+  3. It queues downloads with `PubmedService.submit`, in requests of 1,000
+     PMIDs or fewer, for the members that have a PMCID, no ready PDF (from any
+     saved search), no pending or running request, and no attempt in the last
+     30 days.
+  4. It returns `matches`, `members_added`, `downloads_queued`,
+     `waiting_for_retry` and `request_ids`.
+
+The last attempt of a paper comes from `run_requests`: the latest
+`finished_at` (else `started_at`, else `requested_at`) of a finished request
+that has an outcome for the PMID. These rows already hold the full download
+history, so no second table must stay in step with them, and the attempts made
+before this feature count too. A PMID with no outcome in an interrupted request
+has no attempt, so the next refresh queues it again.
+
+If PubMed fails while the refresh lists the matches, the refresh raises an
+`AcquisitionError` and changes nothing. If it fails while it reads summaries,
+the batches saved before the error stay; all writes are keyed upserts, so the
+next refresh adds the rest with no duplicate rows. Do not run two refreshes of
+the same saved search at the same time: both can queue the same papers.
 
 ## Optional OpenAlex enrichment
 
