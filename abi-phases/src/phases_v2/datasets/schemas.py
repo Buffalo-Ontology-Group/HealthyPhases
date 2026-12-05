@@ -415,7 +415,7 @@ PROJECTIONS = _spec(
     (
         # "graph" | "vector_chunks" | "vector_items" | "vector_claim_ends" |
         # "probabilistic_relations_v1" | "claims_relation_<normalizer_id>" |
-        # "arguments_v1"
+        # "arguments_v1" | "argo_claims_v1"
         ("target", "string"),
         ("key", "string"),
         ("projected_at", "timestamp"),

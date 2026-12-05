@@ -56,7 +56,7 @@ nothing to do.
 ingest      object storage → papers          discover recursively, render to text
 chunk       papers        → chunks           split; several mechanisms may coexist
 extract     chunks        → extractions      one prompt run per chunk, per model
-project     datasets      → triple store     phases/v2/* named graphs
+project     datasets      → triple store     phases/v2/* named graphs (ARGO: arguments, arguments-inferred)
 project     datasets      → vector store     phases_v2_* collections
 ```
 
@@ -310,7 +310,7 @@ phases_v2/
 ├── models/                 # the models a run may use
 ├── migrations/             # one-off data migrations (re-keying rows, re-checking stored answers)
 ├── coverage/               # read-only report: what every source has run, failed or missed
-├── ontologies/             # this module's own copy of the TTLs + the URIs it emits
+├── ontologies/             # this module's own copy of the TTLs (ARGO's too) + the URIs it emits
 ├── orchestrations/         # Dagster jobs and the run-request sensor
 ├── app/                    # the workspace app's services and HTTP endpoints
 ├── assistant/              # the Assistant's actions and tools, and the guard on costly ones
@@ -347,11 +347,12 @@ phases_v2_chunk_papers       phases_v2_project_vectors
 phases_v2_run_extraction     phases_v2_full_pipeline
 ```
 
-`phases_v2_find_claim_pairs`, `phases_v2_judge_claim_pairs` and
-`phases_v2_find_arguers` are started by hand only (see
-[Claims, ends and candidate pairs](#claims-ends-and-candidate-pairs),
-[Pair judgements and claim links](#pair-judgements-and-claim-links) and
-[Arguers](#arguers-authors-and-cited-works)).
+`phases_v2_find_claim_pairs`, `phases_v2_judge_claim_pairs`,
+`phases_v2_find_arguers` and `phases_v2_project_argo_graph` are started by hand
+only (see [Claims, ends and candidate pairs](#claims-ends-and-candidate-pairs),
+[Pair judgements and claim links](#pair-judgements-and-claim-links),
+[Arguers](#arguers-authors-and-cited-works) and
+[ARGO graph](#argo-graph-and-blueprint-rules)).
 
 ### Configuration
 
@@ -1199,6 +1200,103 @@ tab reads its rows (see "One arguer per claim").
 Known limits: the chapters of a book have the book's authors; the first author of a
 cited work is OpenAlex's first authorship; a citation with a typo in the surname or
 the year does not resolve; "[12]" needs the reference list.
+
+### ARGO graph and blueprint rules
+
+The claims, arguments, arguers and judged links as RDF, with the names of ARGO,
+the Arguments Ontology (#1264). Package `projection/` (`argo.py`, `blueprint.py`,
+`adapters/secondary/DatasetArgumentGraphReader.py`). The stage makes no call: it
+reads stored data only.
+
+**The ontology.** `ontologies/argo.ttl` is an unchanged copy of ARGO's
+`Ontology/argo.ttl` at commit `59dd512f58cf40a888f6ef452a4e6cab384c59f0`
+(2025-12-03, CC BY 4.0); `ontologies/ARGO_NOTICE.md` gives the source, the authors
+and the license, and `ontologies/vocabulary_test.py` checks the copy's hash. ARGO's
+IRIs are used as the file gives them (`http://www.github/argumentsontology/<name>`,
+and `...argumentsontology#complexargument`); none is invented. The terms ARGO lacks
+are ours, in `documents.owl#` (`documents.ttl`), and a test checks that every
+predicate and class the projection writes is declared in `argo.ttl`,
+`documents.ttl` or `bfo_core.ttl`. Like every `.ttl` of `ontologies/`, the copy
+loads into the triple store at engine start. The engine's Fuseki adapter leaves
+out the triples with a blank node (ARGO's OWL restrictions, 38 of its 243
+triples): every named class and property loads, and the rules need nothing more.
+
+**Graph `http://ontology.naas.ai/graph/phases/v2/arguments`.**
+
+| What | As |
+|---|---|
+| a claim (`claims` relation, or `arguments` row) | `argo:sentencecontent` `urn:phases:v2:claim:<claim_id>`, with `phases-doc:statement_text`, `phases-doc:quote`, `phases-doc:stated_in` its chunk and its paper, `phases-doc:from_extraction` its extraction |
+| its argument | `argo:argument` `urn:phases:v2:argument:<claim_id>`: `hasConclusion` the claim; `hasPremise` the relation's quote, or the pass-1 premises (each with its quote; the claim's quote when it has no premise and no supposition); `hasSupposition` the pass-1 suppositions |
+| the acts | `iscreatedby` an `actofargumentcreation`; premises, and the claim when it is a finding, take part (BFO "has participant") in an `actofaffirming`; suppositions, and the claim when it is a hypothesis, in an `actofaccepting` |
+| the arguers (`arguers`) | on the act of argument creation: `phases-doc:arguer_kind`, `phases-doc:citation`, `phases-doc:argued_in_work` (the OpenAlex work); every act `phases-doc:has_arguer` the authors (`phases-doc:Author`: the OpenAlex author IRI, else a name within its paper or work; `rdfs:label`, `phases-doc:orcid`) |
+| a paper | one `argo:complexargument` `urn:phases:v2:paper-argument:<paper_id>` (`phases-doc:argument_of_paper`); its proper parts (`properContinuantPartOf`) are the arguments of its own claims |
+| a link of `claim_links` | `argo:supports`, `argo:contradicts` or `argo:undermines` from claim to claim, in its direction (both ways for `both`), and a `phases-doc:LinkJudgement` `urn:phases:v2:judgement:<judgement_id>`: `claim_a`, `claim_b`, `link_name`, `link_direction`, `judged_by_model`, `judged_with_prompt`, `match_score`, `match_method`, `subject_match`, `target_match` |
+
+Choices:
+
+- *Where a claim is stated.* `phases-doc:stated_in`, not BFO "generically
+  depends on": that relation needs an independent continuant as bearer, and
+  chunks and papers are generically dependent continuants in `documents.ttl`.
+- *The arguers.* ARGO has no agent property, so `phases-doc:has_arguer` (a
+  sub-property of BFO "has participant") names the authors of each act. The
+  model, the prompt and the chunk are provenance only (`from_extraction`, the
+  judgement node): never an arguer.
+- *A paper's own claims.* An argument is part of its paper's complex argument when
+  its claim's `arguers` row says `this_paper` (a pass-1 argument with no row yet
+  keeps its own `arguer`) and no link that shows marks it cited (the rule of the
+  Disagreements tab). A cited claim, and a relation claim with no `arguers` row,
+  is no part. The paper's complex argument has no conclusion of its own: ARGO
+  asks one of each argument, and leaves it unstated here.
+- *Which links.* Those the Disagreements tab shows: the current pair prompt
+  (`prompts.pair.pair_prompt().prompt_id`), a match score of
+  `disagreements.domain.LINK_MIN_MATCH_SCORE` or more, a succeeded judgement that
+  still gives the link, and both claims in the graph.
+
+**Graph `http://ontology.naas.ai/graph/phases/v2/arguments-inferred`.** The
+blueprint rules (Beverley et al., JOWO 2024), as SPARQL CONSTRUCT queries in
+`projection/blueprint.py`, which read the asserted graph only. From `e L c`, where
+`c` is part of argument `X` and `e` of argument `Y` (part: `hasConclusion`,
+`hasPremise`, `hasSupposition`), they infer `Y L c`, `e L X` and `Y L X`; then the
+same up to the papers' complex arguments: `PY L c`, `PY L X`, `PY L PX`, `e L PX`,
+`Y L PX` ("the argument of paper B contradicts the argument of paper A"). `L` is
+`supports`, `opposes`, `contradicts` or `undermines`; `contradicts` and
+`undermines` also give `opposes`, at every level, `e opposes c` included. A cited
+claim's argument is in no complex argument, so it never makes a paper-level link
+for the paper that cites it.
+
+**How a run writes.** The triples of a claim, its argument, premises,
+suppositions and acts come from rows that do not change, so they are written
+once, 500 claims per insert, and the `projections` ledger (target
+`argo_claims_v1`, key the claim id) records each batch after its triples. The
+rest changes with the data: a new `arguers` run finds a claim cited, a recheck
+changes a link, a higher threshold or a new pair prompt hides links. The ledger is
+upsert only and cannot record that a triple went away, so this part
+(`argo.CHANGING_QUERY`) is read back from the store and compared: what the
+datasets no longer give is removed, what is new is inserted, 5,000 triples per
+request. The inferred graph is rebuilt the same way: the rules run, and only the
+difference with the stored graph is written. A re-run on the same data writes
+nothing. A change of the shape of the ledgered triples needs a new target and an
+empty graph (`CLEAR GRAPH <.../arguments>`).
+
+```sh
+cd abi-phases
+uv run abi run script src/phases_v2/projection/argo_project.py -- --dry-run
+uv run abi run script src/phases_v2/projection/argo_project.py -- --paper 5155662e56
+```
+
+The report (one JSON line) gives the claims written, the links, the paper parts,
+the triples inserted and removed in each graph, the triple count of each graph and
+the paper-level links (`--paper` keeps those of the given paper id prefixes). The
+Dagster job `phases_v2_project_argo_graph` runs the same stage (config:
+`dry_run`). It is not part of the full pipeline: run it after the pair judgements
+and the arguers. `projection/argo_store_test.py` is the load test: the ARGO copy,
+a fixture of three papers and the rules in an embedded Oxigraph store, and in
+Fuseki when `PHASES_V2_TEST_FUSEKI_URL` names a test dataset.
+
+Known limits: the `opposes` list of a pass-1 argument (claims the authors argue
+against, inside one paper) is not projected: pairs inside one paper are out of
+scope. A paper whose last own claim becomes cited loses its complex argument, and
+the inferred links go with it.
 
 ## Owners
 
