@@ -89,6 +89,16 @@ def test_citations_written_in_a_quote():
         == "(Smith et al., 2010); Lee (2012)"
     )
     assert citations_in("Solitude helps rest (n = 30).") is None
+    # A year with no name just before it is not a citation.
+    assert citations_in("A large sample (N=1850) answered.") is None
+    assert citations_in("At follow-up (Wave 2, 2016) it held (in 2018).") is None
+    assert (
+        citations_in("It held (Simard, J., & Volicer, L. 2020) and (O’Brien, 2001a).")
+        == "(Simard, J., & Volicer, L. 2020); (O’Brien, 2001a)"
+    )
+    assert (
+        citations_in("Lee and Kim (2012, p. 4) found it.") == "Lee and Kim (2012, p. 4)"
+    )
     assert citations_in(None) is None
 
 
@@ -126,3 +136,9 @@ def test_matching_works_compares_the_first_author_and_the_year():
     found = matching_works(Reference("Smith", 2010), works)
     assert [w["work_id"] for w in found] == ["W1"]
     assert matching_works(Reference("Lee", 2012), works) == []
+
+
+def test_a_yearless_et_al_citation_does_not_lend_its_name_to_the_next_one():
+    assert parse_citation("Smith et al.; Jones, 2010").references == (
+        Reference("Jones", 2010),
+    )
