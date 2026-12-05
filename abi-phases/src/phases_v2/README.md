@@ -1163,11 +1163,12 @@ The stage makes no call: it reads stored data only.
   resolves it (`reference_match`: `cited_work_id`, title, year and the work's
   authors), once every work the paper cites is in `openalex.works` or in
   `openalex.missing_works`: before that, a work still to fetch could match
-  too (`references_not_fetched`). Otherwise the text stays, with the reason: `numbered` ("[12]": the
-  reference lists are out of scope), `no_year`, `no_citation`,
-  `several_references` (each reference's matches are still in `references`),
-  `no_references` (no OpenAlex reference list), `no_match`, `ambiguous`. A cited claim never takes its paper's authors
-  (`validate_arguer` refuses it).
+  too (`references_not_fetched`). Otherwise the text stays, with the reason:
+  `numbered` ("[12]": the reference lists are out of scope), `no_year`,
+  `no_citation`, `several_references` (each reference's matches are still in
+  `references`), `no_references` (no OpenAlex reference list), `no_match`,
+  `ambiguous`. A cited claim never takes its paper's authors (`validate_arguer`
+  refuses it).
 - **Incremental.** Each run builds every row of the model again from one pinned
   snapshot, and writes only the rows whose `digest` (a hash of every column but
   `resolved_at`) differs from the stored one. A re-run on the same data writes
