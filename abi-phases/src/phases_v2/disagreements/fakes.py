@@ -325,12 +325,14 @@ class FakeArguerStore:
         judgements: list[dict[str, Any]] | None = None,
         papers: dict[str, dict[str, Any]] | None = None,
         works: dict[str, dict[str, Any]] | None = None,
+        missing: set[str] | None = None,
     ) -> None:
         self.arguments = list(arguments or [])
         self.claims = list(claims or [])
         self.judgements = list(judgements or [])
         self.records = dict(papers or {})
         self.stored_works = dict(works or {})
+        self.missing = set(missing or ())
         self.arguers: dict[str, dict[str, Any]] = {}
         self.writes = 0
 
@@ -368,6 +370,9 @@ class FakeArguerStore:
 
     def works(self, work_ids):
         return {w: self.stored_works[w] for w in work_ids if w in self.stored_works}
+
+    def missing_work_ids(self, work_ids):
+        return self.missing & set(work_ids)
 
     def digests(self, model_id):
         return {

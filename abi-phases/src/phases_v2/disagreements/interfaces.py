@@ -205,6 +205,11 @@ class ArguerStore(Protocol):
         ``publication_year``, ``authorships``."""
         ...
 
+    def missing_work_ids(self, work_ids: list[str]) -> set[str]:
+        """The ones of ``work_ids`` in ``openalex.missing_works``: OpenAlex
+        did not return them."""
+        ...
+
     def digests(self, model_id: str) -> dict[str, str]:
         """``claim_id`` -> ``digest`` of the ``arguers`` rows of ``model_id``."""
         ...
