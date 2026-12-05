@@ -126,7 +126,9 @@ def parse_citation(text: str | None) -> Citation:
             cursor = match.end()
         if author is None and _LETTER.search(part) and (name := _surname(part)):
             named = True
-            first = first or name
+            # "Smith et al.; Jones, 2010": an "et al." part is a whole
+            # citation with no year, not the start of an author list.
+            first = None if _ET_AL.search(part) else first or name
     if references:
         return Citation(AUTHOR_YEAR, tuple(dict.fromkeys(references)))
     # "Archbell et al. (38)": a name with a reference number is numbered. A
@@ -138,12 +140,20 @@ def parse_citation(text: str | None) -> Citation:
     return Citation(EMPTY)
 
 
-#: Citations written inside a quote: a bracketed number list, or a
-#: parenthesis that holds a year, with the name before it when the name is
-#: outside ("Smith et al. (2010)").
+_IN_TEXT_NAME = (
+    r"[A-Z][^\s(),;]+(?:\s+(?:and|&)\s+[A-Z][^\s(),;]+)?(?:\s+et\.?\s*al\.?)?"
+)
+_IN_TEXT_YEAR = r"(?:1[5-9]|20)\d{2}(?!\d)"
+#: Citations written inside a quote: a bracketed number list; a name before
+#: a parenthesis that starts with a year ("Smith et al. (2010)"); or a
+#: parenthesis where a name (a capitalized word, an initial or "et al.")
+#: comes just before a year ("(Smith & Lee, 2010)"). "(N=1850)" and
+#: "(Wave 2, 2016)" are not citations.
 _IN_TEXT = re.compile(
-    r"(?:(?:[A-Z][^\s(),;]+(?:\s+(?:and|&)\s+[A-Z][^\s(),;]+)?(?:\s+et\.?\s*al\.?)?)\s*)?"
-    r"\((?=[^()]*\b(?:1[5-9]|20)\d{2})[^()]*\)"
+    rf"{_IN_TEXT_NAME}\s*\(\s*{_IN_TEXT_YEAR}[^()]*\)"
+    rf"|(?:{_IN_TEXT_NAME}\s*)?\("
+    rf"(?=[^()]*?(?:[A-Z][^\W\d_]*['’-]?[^\W\d_]+|[A-Z]\.|et\.?\s*al\.?)"
+    rf"\.?,?\s*{_IN_TEXT_YEAR})[^()]*\)"
     r"|\[\d+(?:\s*[-–,]\s*\d+)*\](?:\s*\[?[,–-]?\]?\s*\[\d+(?:\s*[-–,]\s*\d+)*\])*",
 )
 
