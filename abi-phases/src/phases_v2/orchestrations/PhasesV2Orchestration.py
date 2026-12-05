@@ -514,6 +514,69 @@ def refresh_vector_metadata_job():
     refresh_vector_metadata_op()
 
 
+class ClaimPairsConfig(dg.Config):
+    """One model's relations into claims, ends and candidate pairs.
+
+    ``model_id`` has no default: the model comes from the declared models,
+    never from a literal here. Thresholds and k default to the provisional
+    rule in ``disagreements.domain``.
+    """
+
+    model_id: str
+    k: int | None = None
+    subject_threshold: float | None = None
+    target_threshold: float | None = None
+    max_usd: float | None = None
+    paper_ids: list[str] | None = None
+    collection_id: str = ""
+    dry_run: bool = False
+    ends_only: bool = False
+
+
+@dg.op
+def find_claim_pairs_op(context: dg.OpExecutionContext, config: ClaimPairsConfig):
+    from dataclasses import asdict
+
+    from phases_v2.disagreements.factory import find_pairs
+
+    options = {
+        name: value
+        for name in ("k", "subject_threshold", "target_threshold", "max_usd")
+        if (value := getattr(config, name)) is not None
+    }
+    report = find_pairs(
+        _engine(),
+        model_id=config.model_id,
+        paper_ids=config.paper_ids,
+        collection_id=config.collection_id or None,
+        dry_run=config.dry_run,
+        ends_only=config.ends_only,
+        log=context.log.info,
+        **options,
+    )
+    context.log.info(f"Claim pairs: {asdict(report)}")
+    context.add_output_metadata(
+        {
+            "claims_written": report.claims_written,
+            "ends_embedded": report.embedded,
+            "embedding_usd_estimate": report.estimate.usd,
+            "candidates": report.candidates,
+            "pairs_written": report.pairs_written,
+        }
+    )
+
+
+@dg.job(
+    name="phases_v2_find_claim_pairs",
+    # Started by hand only: it is not part of the full pipeline. It shares
+    # the extraction runs' concurrency key, so a limit on that key keeps it
+    # from writing while they write.
+    tags={"dagster/concurrency_key": "phases_v2_extraction"},
+)
+def find_claim_pairs_job():
+    find_claim_pairs_op()
+
+
 class PhasesV2Orchestration(DagsterOrchestration):
     @classmethod
     def New(cls) -> "PhasesV2Orchestration":
@@ -527,6 +590,7 @@ class PhasesV2Orchestration(DagsterOrchestration):
                     backfill_relations_job,
                     project_vectors_job,
                     refresh_vector_metadata_job,
+                    find_claim_pairs_job,
                     full_pipeline_job,
                     schedule_refresh_job,
                 ],
