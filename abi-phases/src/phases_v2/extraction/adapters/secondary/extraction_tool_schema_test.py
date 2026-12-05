@@ -6,6 +6,7 @@ so a change would make every chunk outstanding again).
 """
 
 import json
+import re
 
 import pytest
 
@@ -49,6 +50,68 @@ _RELATIONS = (
     '"required": ["relations"], "additionalProperties": false}'
 )
 
+
+def _text(min_len=None, max_len=None):
+    schema = {"type": "string"}
+    if min_len is not None:
+        schema["minLength"] = min_len
+    if max_len is not None:
+        schema["maxLength"] = max_len
+    return schema
+
+
+def _object(properties):
+    return {
+        "type": "object",
+        "properties": properties,
+        "required": list(properties),
+        "additionalProperties": False,
+    }
+
+
+def _array(items, max_items):
+    return {"type": "array", "items": items, "maxItems": max_items}
+
+
+def _enum(*values):
+    return {"type": "string", "enum": list(values)}
+
+
+_ARGUMENTS = _object(
+    {
+        "arguments": _array(
+            _object(
+                {
+                    "arguer": _enum("this_paper", "cited", "unattributed"),
+                    "citation": _text(max_len=100),
+                    "conclusion": _text(1, 300),
+                    "quote": _text(1, 200),
+                    "status": _enum("finding", "hypothesis"),
+                    "premises": _array(
+                        _object({"statement": _text(1, 300), "quote": _text(1, 200)}),
+                        4,
+                    ),
+                    "suppositions": _array(_text(1, 300), 4),
+                    "subject": _text(max_len=200),
+                    "direction": _enum("", "increases", "decreases", "no-effect"),
+                    "target": _text(max_len=200),
+                    "opposes": _array(
+                        _object(
+                            {
+                                "claim": _text(1, 300),
+                                "link": _enum("contradicts", "undermines"),
+                                "quote": _text(1, 200),
+                            }
+                        ),
+                        4,
+                    ),
+                }
+            ),
+            8,
+        )
+    }
+)
+
 SENT_TO_THE_MODEL = {
     key: _TOOL.replace("PARAMETERS", _listed(key))
     for key in (
@@ -61,7 +124,10 @@ SENT_TO_THE_MODEL = {
         "effects",
         "conditional_statement",
     )
-} | {"relations": _TOOL.replace("PARAMETERS", _RELATIONS)}
+} | {
+    "relations": _TOOL.replace("PARAMETERS", _RELATIONS),
+    "arguments": _TOOL.replace("PARAMETERS", json.dumps(_ARGUMENTS)),
+}
 
 # The current version of every declared prompt, and the earlier versions that
 # are still declared. Their results are found by these ids.
@@ -75,6 +141,7 @@ PROMPT_IDS = {
     "conditional_statement_06c299d1b873",
     "conditional_statement_1624d6b1d2f8",
     "probabilistic_processes_023d15a2ea4a",
+    "arguments_a43291b3d4a0",
 }
 
 
@@ -99,6 +166,7 @@ def test_prompts_still_ask_for_the_stricter_limits():
     assert "<= 200 characters" in texts["probabilistic_processes"]
     assert "0 to 8" in texts["probabilistic_processes"]
     assert "0 to 10" in texts["conditional_statement"]
+    assert "0 to 8 claims" in texts["arguments"]
 
 
 def test_the_accepted_limits_are_wider_than_the_asked_ones():
@@ -153,7 +221,100 @@ def test_every_accepted_limit_is_at_least_the_accepted_value():
     assert [(name, kind) for name, kind, _ in accepted] == [
         (name, kind) for name, kind, _ in asked
     ]
-    assert len(accepted) == 10  # 9 list limits and the evidence length
+    # 9 list limits and the evidence length, then the arguments: 5 list
+    # limits and 9 text lengths.
+    assert len(accepted) == 24
     floor = {"max_len": ACCEPTED_MAX_LEN, "max_items": ACCEPTED_MAX_ITEMS}
     for (name, kind, limit), (_, _, ask) in zip(accepted, asked):
         assert limit >= max(floor[kind], ask), name
+
+
+# --- The arguments output -------------------------------------------------
+
+
+def _argument(**changes):
+    argument = {
+        "arguer": "this_paper",
+        "citation": "",
+        "conclusion": "Time alone has no effect on loneliness in adults.",
+        "quote": "time alone had no effect on loneliness (r = .02)",
+        "status": "finding",
+        "premises": [
+            {"statement": "No correlation in 300 adults.", "quote": "r = .02"}
+        ],
+        "suppositions": [],
+        "subject": "spending time alone",
+        "direction": "no-effect",
+        "target": "experiencing loneliness",
+        "opposes": [
+            {
+                "claim": "Time alone increases loneliness.",
+                "link": "contradicts",
+                "quote": "Earlier work reported that time alone increases loneliness",
+            }
+        ],
+    }
+    return argument | changes
+
+
+def test_a_valid_arguments_answer_is_accepted():
+    schema = ExtractionToolSchema("arguments")
+    schema.validate({"arguments": []})
+    schema.validate(
+        {
+            "arguments": [
+                _argument(),
+                _argument(arguer="cited", citation="Smith et al., 2010", opposes=[]),
+                # A source named by a claim of this paper, and an effect with
+                # a part missing, are accepted; the projection drops the
+                # incomplete effect.
+                _argument(citation="(Smith et al., 2010)", direction=""),
+                _argument(
+                    arguer="unattributed",
+                    status="hypothesis",
+                    subject="",
+                    direction="",
+                    target="",
+                    premises=[],
+                    suppositions=["Loneliness is measured the same way."],
+                ),
+            ]
+        }
+    )
+
+
+@pytest.mark.parametrize(
+    "changes, reason",
+    [
+        ({"arguer": "the_model"}, "arguer: 'the_model' is not one of"),
+        ({"arguer": "cited"}, "citation is required when arguer is cited"),
+        ({"direction": "weakly increases"}, "direction: 'weakly increases' is not"),
+        ({"status": "accepted"}, "status: 'accepted' is not one of"),
+        ({"conclusion": ""}, "conclusion: is empty"),
+        ({"premises": [{"statement": "x"}]}, "missing field(s) quote"),
+        (
+            {"opposes": [{"claim": "x", "link": "supports", "quote": "y"}]},
+            "opposes[0].link: 'supports' is not one of",
+        ),
+        ({"speaker": "authors"}, "unexpected field(s) speaker"),
+    ],
+)
+def test_an_invalid_argument_is_rejected_with_its_reason(changes, reason):
+    with pytest.raises(InvalidArguments, match=re.escape(reason)):
+        ExtractionToolSchema("arguments").validate(
+            {"arguments": [_argument(**changes)]}
+        )
+
+
+def test_arguments_are_accepted_up_to_the_accepted_limits_only():
+    schema = ExtractionToolSchema("arguments")
+    long = _argument(
+        quote="x" * 500,
+        premises=[{"statement": "s", "quote": "q"}] * 30,
+        opposes=[{"claim": "c", "link": "undermines", "quote": "q"}] * 30,
+    )
+    schema.validate({"arguments": [long] * 30})
+    with pytest.raises(InvalidArguments, match="length 501 exceeds 500"):
+        schema.validate({"arguments": [_argument(conclusion="x" * 501)]})
+    with pytest.raises(InvalidArguments, match="31 items exceed 30"):
+        schema.validate({"arguments": [_argument()] * 31})

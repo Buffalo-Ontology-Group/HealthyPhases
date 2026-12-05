@@ -43,6 +43,7 @@ _DECLARED: tuple[tuple[str, str, str], ...] = (
     ("conditional_statement", "conditional_statement", "conditional_statement"),
     ("conditional_statement", "conditional_statement_v1", "conditional_statement"),
     ("probabilistic_processes", "probabilistic_processes", "relations"),
+    ("arguments", "arguments", "arguments"),
 )
 
 

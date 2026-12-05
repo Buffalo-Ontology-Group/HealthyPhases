@@ -225,7 +225,7 @@ def build_tools(actions: WorkspaceActions) -> list[BaseTool]:
         """Save prompt text as a version of the prompt with this name (a new
         name starts a new prompt). The text must contain {chunk_text}.
         output_format is one of results, what, causes, how, when, where,
-        effects, conditional_statement, relations; keep the one the prompt
+        effects, conditional_statement, relations, arguments; keep the one the prompt
         already uses. Saving the same text again changes nothing. Only the
         prompt's owner saves versions of it: shared prompts and other users'
         prompts are read-only, so duplicate_prompt them first."""

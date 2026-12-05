@@ -253,14 +253,15 @@ const prompts = {
       title: 'The editor',
       body: list([
         `${ui('Prompt name')}: letters, digits, spaces, _ or -, starting with a letter or digit.`,
-        `${ui('Output format')}: the shape of the answer, such as <code>results</code>, <code>effects</code> or <code>relations</code>. The line below the field shows what that format returns.`,
+        `${ui('Output format')}: the shape of the answer, such as <code>results</code>, <code>effects</code>, <code>relations</code> or <code>arguments</code>. The line below the field shows what that format returns.`,
         `${ui('Prompt text')}: the instructions, with <code>{chunk_text}</code> where the text of each chunk goes. Text without it cannot be saved or tried.`,
       ]),
     },
     {
       id: 'built-in',
       title: 'Built in',
-      body: p(`The prompts that come with the app are marked ${ui('Built in')} in ${page('prompts', 'versions', 'Versions')}. They are ${term('shared', 'shared')}, so they are read-only: to change one, open it, use ${ui('Duplicate prompt')}, and save your copy under its new name. The built-in text stays as it is.`),
+      body: p(`The 9 prompts that come with the app are marked ${ui('Built in')} in ${page('prompts', 'versions', 'Versions')}: the six <code>solitude_*</code> prompts (what, causes, how, when, where, effects), <code>conditional_statement</code>, <code>probabilistic_processes</code> (relations) and <code>arguments</code>. They are ${term('shared', 'shared')}, so they are read-only: to change one, open it, use ${ui('Duplicate prompt')}, and save your copy under its new name. The built-in text stays as it is.`)
+        + p(`<code>arguments</code> finds, for each claim in a chunk, who argues it: ${ui('This paper')} (the authors), ${ui('Cited')} (a source the paper cites, with the citation as written) or ${ui('Unattributed')}. Each claim shows whether it is a finding or a hypothesis, the quote that states it, its premises, the effect it states, and the claims it argues against (contradicts or undermines).`),
     },
     {
       id: 'save',
@@ -479,7 +480,7 @@ const glossary = {
     { id: 'prompt-version', title: 'Prompt version', body: p(`One saved text of a prompt. Saving changed text adds a version; findings stay with the version that produced them. Listed in ${page('prompts', 'versions', 'Versions')}.`) },
     { id: 'model', title: 'Model', body: p(`The service that reads each chunk with the prompt and answers with findings. You choose it for each run and each try. Findings are kept per model, so two models can be compared on the same paper in ${page('results', 'compare', 'Results')}.`) },
     { id: 'run', title: 'Run, run request', body: p(`A request to process papers with chosen prompt versions, a model and a chunker. It waits as pending, runs, and ends succeeded or failed. Followed in ${page('runs', 'requests', 'Runs')}.`) },
-    { id: 'findings', title: 'Findings (items)', body: p(`What a prompt returned for a chunk: short claims, or relations such as “solitude decreases stress”. Each is kept with its chunk, paper, prompt version and model. Read them in ${go('#/results', 'Results')} and search them in ${go('#/search', 'Search')}.`) },
+    { id: 'findings', title: 'Findings (items)', body: p(`What a prompt returned for a chunk: short claims, relations such as “solitude decreases stress”, or arguments (a claim with who argues it). Each is kept with its chunk, paper, prompt version and model. Read them in ${go('#/results', 'Results')} and search them in ${go('#/search', 'Search')}.`) },
     { id: 'collection', title: 'Collection', body: p(`A named set of papers that runs and searches work on, built from uploads, saved PubMed searches, storage folders and library papers. Made in ${page('collections', 'create', 'Collections')}.`) },
     { id: 'collection-member', title: 'Collection member', body: p(`One thing added to a collection: uploaded PDFs, a saved search, a folder or a single paper. Each brings its papers. Listed in ${page('collections', 'members', 'Members')}.`) },
     { id: 'saved-search', title: 'Saved search', body: p(`A PubMed search with its query, dates and result limit, saved when you run it. It can be opened again, scheduled, enriched and added to a collection. Made in ${page('library', 'search', 'Search PubMed')}.`) },

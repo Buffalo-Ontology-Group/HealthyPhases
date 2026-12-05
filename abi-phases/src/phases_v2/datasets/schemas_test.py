@@ -87,6 +87,7 @@ def test_the_expected_datasets_are_declared():
         "claim_pairs",
         "pair_judgements",
         "claim_links",
+        "arguments",
         "projections",
         "run_requests",
         "input_locations",

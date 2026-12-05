@@ -101,6 +101,7 @@ def test_the_definitions_expose_every_stage_and_the_pipeline():
         "phases_v2_run_extraction",
         "phases_v2_project_graph",
         "phases_v2_backfill_probabilistic_relations",
+        "phases_v2_backfill_arguments",
         "phases_v2_project_vectors",
         "phases_v2_refresh_vector_metadata",
         "phases_v2_find_claim_pairs",
@@ -260,7 +261,8 @@ def test_the_pipeline_stages_run_in_order_not_in_parallel():
     assert upstream("chunk_papers_op") == {"ingest_papers_op"}
     assert upstream("run_extraction_op") == {"chunk_papers_op"}
     assert upstream("project_relations_op") == {"run_extraction_op"}
-    assert upstream("project_graph_op") == {"project_relations_op"}
+    assert upstream("project_arguments_op") == {"project_relations_op"}
+    assert upstream("project_graph_op") == {"project_arguments_op"}
     assert upstream("project_vectors_op") == {"project_graph_op"}
     assert upstream("complete_request_op") == {"project_vectors_op"}
 
@@ -323,6 +325,7 @@ def test_pipeline_carries_selected_paper_ids_to_each_stage(monkeypatch):
     from phases_v2.orchestrations.PhasesV2Orchestration import (
         RunConfig,
         chunk_papers_op,
+        project_arguments_op,
         project_graph_op,
         project_relations_op,
         project_vectors_op,
@@ -345,6 +348,8 @@ def test_pipeline_carries_selected_paper_ids_to_each_stage(monkeypatch):
 
     relations = Mock(return_value=BackfillReport(projected=1))
     monkeypatch.setattr("phases_v2.projection.factory.project_to_relations", relations)
+    arguments = Mock(return_value=BackfillReport(projected=1))
+    monkeypatch.setattr("phases_v2.projection.factory.project_to_arguments", arguments)
     graph = Mock(return_value=SimpleNamespace(projected=1))
     vectors = Mock(return_value=SimpleNamespace(projected=1))
     monkeypatch.setattr("phases_v2.chunking.factory.chunk_corpus", chunk)
@@ -356,9 +361,10 @@ def test_pipeline_carries_selected_paper_ids_to_each_stage(monkeypatch):
         after = chunk_papers_op(context, config, after={"paper_ids": ["selected"]})
         after = run_extraction_op(context, config, after=after)
         after = project_relations_op(context, after=after)
+        after = project_arguments_op(context, after=after)
         after = project_graph_op(context, after=after)
         project_vectors_op(context, after=after)
-    for operation in (chunk, extract, relations, graph, vectors):
+    for operation in (chunk, extract, relations, arguments, graph, vectors):
         assert operation.call_args.kwargs["paper_ids"] == ["selected"]
 
 

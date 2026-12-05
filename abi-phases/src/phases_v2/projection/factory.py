@@ -90,3 +90,19 @@ def project_to_relations(engine, *, dry_run: bool = False, paper_ids=None):
         dry_run=dry_run,
         paper_ids=paper_ids,
     )
+
+
+def project_to_arguments(engine, *, dry_run: bool = False, paper_ids=None):
+    from phases_v2.projection.adapters.secondary.ArgumentsContractValidator import (
+        validate_argument,
+    )
+    from phases_v2.projection.arguments import project_arguments
+
+    live = DatasetRowStore(engine.services.dataset)
+    return project_arguments(
+        live.at_snapshot(live.snapshot()),
+        live,
+        validate_argument,
+        dry_run=dry_run,
+        paper_ids=paper_ids,
+    )

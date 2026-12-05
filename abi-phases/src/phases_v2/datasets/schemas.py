@@ -324,11 +324,46 @@ CLAIM_LINKS = _spec(
     primary_key=("link_id",),
 )
 
+# One row per claim the `arguments` prompt found in a chunk: who argues it
+# (`this_paper`, `cited` with its citation as written, or `unattributed`), the
+# argument (conclusion, premises, suppositions, status), the effect it states,
+# and the claims it opposes. A typed projection of `extracted_items`; see
+# `projection/arguments.py`. An empty `citation` is NULL, and so are `subject`,
+# `direction` and `target` unless all three are given.
+ARGUMENTS = _spec(
+    "arguments",
+    (
+        ("argument_id", "string"),
+        ("item_id", "string"),
+        ("extraction_id", "string"),
+        ("chunk_id", "string"),
+        ("paper_id", "string"),
+        ("prompt_id", "string"),
+        ("model_id", "string"),
+        ("arguer", "string"),
+        ("citation", "string"),
+        ("conclusion", "string"),
+        ("quote", "string"),
+        ("status", "string"),
+        ("subject", "string"),
+        ("direction", "string"),
+        ("target", "string"),
+        # [{"statement", "quote"}]
+        ("premises", "json"),
+        # ["..."]
+        ("suppositions", "json"),
+        # [{"claim", "link": "contradicts" | "undermines", "quote"}]
+        ("opposes", "json"),
+    ),
+    primary_key=("argument_id",),
+)
+
 PROJECTIONS = _spec(
     "projections",
     (
         # "graph" | "vector_chunks" | "vector_items" | "vector_claim_ends" |
-        # "probabilistic_relations_v1" | "claims_relation_<normalizer_id>"
+        # "probabilistic_relations_v1" | "claims_relation_<normalizer_id>" |
+        # "arguments_v1"
         ("target", "string"),
         ("key", "string"),
         ("projected_at", "timestamp"),
@@ -460,6 +495,7 @@ DATASETS: tuple[DatasetSpec, ...] = (
     CLAIM_PAIRS,
     PAIR_JUDGEMENTS,
     CLAIM_LINKS,
+    ARGUMENTS,
     PROJECTIONS,
     RUN_REQUESTS,
     INPUT_LOCATIONS,

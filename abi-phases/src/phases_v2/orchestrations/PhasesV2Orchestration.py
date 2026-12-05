@@ -193,6 +193,17 @@ def project_relations_op(context: dg.OpExecutionContext, after: dict) -> dict:
 
 
 @dg.op
+def project_arguments_op(context: dg.OpExecutionContext, after: dict) -> dict:
+    from dataclasses import asdict
+
+    from phases_v2.projection.factory import project_to_arguments
+
+    report = project_to_arguments(_engine(), paper_ids=after.get("paper_ids"))
+    context.log.info(f"Arguments: {asdict(report)}")
+    return {**asdict(report), "paper_ids": after.get("paper_ids")}
+
+
+@dg.op
 def project_graph_op(context: dg.OpExecutionContext, after: dict) -> dict:
     from phases_v2.projection.factory import project_to_graph
 
@@ -221,6 +232,11 @@ def backfill_relations_job():
     project_relations_op(after=start_op())
 
 
+@dg.job(name="phases_v2_backfill_arguments")
+def backfill_arguments_job():
+    project_arguments_op(after=start_op())
+
+
 @dg.job(name="phases_v2_ingest_papers")
 def ingest_papers_job():
     ingest_papers_op(after=start_op())
@@ -239,7 +255,9 @@ def chunk_papers_job():
     tags={"dagster/concurrency_key": "phases_v2_extraction"},
 )
 def run_extraction_job():
-    project_relations_op(after=run_extraction_op(after=start_op()))
+    project_arguments_op(
+        after=project_relations_op(after=run_extraction_op(after=start_op()))
+    )
 
 
 @dg.job(name="phases_v2_project_graph")
@@ -294,7 +312,8 @@ def full_pipeline_job():
     chunked = chunk_papers_op(after=ingested)
     extracted = run_extraction_op(after=chunked)
     relations = project_relations_op(after=extracted)
-    projected = project_graph_op(after=relations)
+    arguments = project_arguments_op(after=relations)
+    projected = project_graph_op(after=arguments)
     embedded = project_vectors_op(after=projected)
     complete_request_op(after=embedded)
 
@@ -560,6 +579,7 @@ class PhasesV2Orchestration(DagsterOrchestration):
                     run_extraction_job,
                     project_graph_job,
                     backfill_relations_job,
+                    backfill_arguments_job,
                     project_vectors_job,
                     refresh_vector_metadata_job,
                     find_claim_pairs_job,

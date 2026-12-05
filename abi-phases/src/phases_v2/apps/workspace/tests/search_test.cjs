@@ -70,6 +70,37 @@ test('untrusted node text and evidence stay escaped in keyword mode', async () =
   assert.match(rendered, /&amp; <mark>mark<\/mark>/);
 });
 
+const argument = {
+  arguer: 'cited', citation: '[27][,][28]', conclusion: 'Being alone induces loneliness.',
+  quote: 'Being alone can of course induce loneliness[27][,][28]', status: 'finding',
+  premises: [{ statement: 'Two cohort studies.', quote: 'in two cohorts' }], suppositions: ['Loneliness is self-reported.'],
+  subject: 'spending time alone', direction: 'increases', target: 'experiencing loneliness',
+  opposes: [{ claim: 'Solitude is restful.', link: 'contradicts', quote: 'not restful' }],
+};
+
+test('arguments render as a claim with its arguer, effect, premises and what it argues against', async () => {
+  const { render } = await search();
+  const rendered = render.renderExtraction(JSON.stringify(argument), '');
+  for (const text of [/Cited: \[27\]\[,\]\[28\] · Finding/, /argument-conclusion">Being alone induces loneliness\./,
+    /<strong>spending time alone<\/strong> <span class="relation-edge increases">increases<\/span> <strong>experiencing loneliness<\/strong>/,
+    /Quote from the paper/, /Premises[^]*Two cohort studies\. <q>in two cohorts<\/q>/, /Suppositions[^]*Loneliness is self-reported\./,
+    /Argues against[^]*<strong>Contradicts<\/strong>: Solitude is restful\./]) {
+    assert.match(rendered, text);
+  }
+  const own = render.renderExtraction(JSON.stringify({ ...argument, arguer: 'this_paper', citation: '', status: 'hypothesis', subject: '', direction: '', target: '', premises: [], suppositions: [], opposes: [] }), '');
+  assert.match(own, /<figcaption>This paper · Hypothesis<\/figcaption>/);
+  for (const absent of [/argument-effect/, /Premises/, /Suppositions/, /Argues against/]) assert.doesNotMatch(own, absent);
+  assert.match(render.renderExtraction(JSON.stringify({ ...argument, arguer: 'unknown' }), ''), /json-payload/);
+});
+
+test('argument text stays escaped in keyword mode', async () => {
+  const { render } = await search();
+  const malicious = '<img src=x onerror=alert(1)> & mark';
+  const rendered = render.renderExtraction(JSON.stringify({ ...argument, conclusion: malicious, citation: malicious, opposes: [{ claim: malicious, link: '<b>', quote: malicious }] }), 'mark img', 'keyword');
+  assert.doesNotMatch(rendered, /<img|<b>/);
+  assert.match(rendered, /&lt;<mark>img<\/mark>/);
+});
+
 test('quoted words highlight whole words and quoted phrases stay together', async () => {
   const { render } = await search();
   const { highlight } = render;

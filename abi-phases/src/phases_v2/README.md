@@ -107,6 +107,7 @@ Namespace `phases_v2`. Every one is keyed and written only with `mode="upsert"`.
 | `claim_pairs` | candidate pair: two claims of one model from two papers | `pair_id` |
 | `pair_judgements` | claim A + claim B + model + pair prompt: raw and parsed answer | `judgement_id` |
 | `claim_links` | judged link that is not `none`, with its ARGO name | `link_id` |
+| `arguments` | claim in an item of an `arguments` prompt, with who argues it | `argument_id` |
 | `projections` | key already projected to a target | `target` + `key` |
 | `run_requests` | requested run | `request_id` |
 | `paper_collections` | collection of papers | `collection_id` |
@@ -413,7 +414,8 @@ that a slightly long answer is kept without changing any prompt version.
 - **Asked:** `extraction/contracts/extraction_output.proto` is the one place
   for the limits we ask for. The tool schema sent with every call is derived
   from it (`maxLength` 200 for `evidence_text`, `maxItems` 8 relations and 10
-  items for every other output), and the prompt texts state the same limits.
+  items for every other output; for `arguments`, see
+  [Arguments](#arguments-who-argues-each-claim)), and the prompt texts state the same limits.
   Neither changes, so no prompt id changes and nothing already extracted has
   to run again. `extraction_tool_schema_test.py` pins the schemas and the ids.
 - **Accepted:** `ACCEPTED_MAX_LEN` (500) and `ACCEPTED_MAX_ITEMS` (30) in
@@ -538,7 +540,8 @@ names in `extractions` that are no longer declared, run requests not
 `succeeded`, and the projection backlog per ledger target (`graph`: succeeded
 extractions; `vector_chunks`: chunks; `vector_items`: items of succeeded
 extractions; `probabilistic_relations_v1`: those items whose prompt answers with
-`relations`), overall and within the selection. The relations projector never
+`relations`; `arguments_v1`: those whose prompt answers with `arguments`), overall
+and within the selection. The relations projector never
 records an item its contract rejects, so such an item stays outstanding; each
 outstanding item is checked with the projector's own `relation_rows`, and the
 rejected ones are counted and listed apart.
@@ -1057,6 +1060,57 @@ labels, and the readers of `claim_links` then filter on it: an upsert never
 removes the links below a new threshold. The Disagreements tab reads
 `disagreements.domain.LINK_MIN_MATCH_SCORE` for this (see "Disagreements
 tab").
+
+### Arguments: who argues each claim
+
+The built-in `arguments` prompt (`prompts/templates/arguments.txt`, output key
+`arguments`) lists up to 8 claims of a chunk. It is the first pass of finding where
+papers agree and disagree: without it, "Earlier studies found that solitude increases
+loneliness, but we found no effect" reads as a paper that contradicts itself. The links
+and their names follow ARGO, the Arguments Ontology (Beverley et al., *ARGO: A Reference
+Ontology for Arguments*, 2025; Beverley et al., JOWO 2024). The arguer is the paper's
+authors or the source they cite; the model, prompt and chunk are provenance only. Each
+claim (one item, `ArgumentsOutput` in `extraction/contracts/extraction_output.proto`):
+
+| Field | What it holds |
+|---|---|
+| `arguer` | `this_paper` (the authors state it), `cited` (the paper reports another source), `unattributed` ("some researchers think") |
+| `citation` | for `cited`, the citation as written: `Smith et al. (2010)`, `[12]`, `[27][,][28]`; else usually `""` |
+| `conclusion`, `quote` | the claim in one sentence (asked ≤ 300 characters), and the verbatim sentence that states it (≤ 200) |
+| `status` | `finding` (ARGO: affirmed) or `hypothesis` (ARGO: accepted) |
+| `premises` | ≤ 4 `{statement, quote}`: the reasons the text gives, each with a verbatim quote |
+| `suppositions` | ≤ 4 sentences the argument assumes without affirming them |
+| `subject`, `direction`, `target` | when the claim states an effect, written as `probabilistic_processes` writes its processes; `direction` is `increases`, `decreases` or `no-effect`; else all three `""` |
+| `opposes` | ≤ 4 `{claim, link, quote}`: claims the arguer argues against, `link` `contradicts` or `undermines` |
+
+Besides the field rules, a message rule (Protovalidate CEL) requires a `citation` for
+every `cited` claim. An answer that breaks it is an invalid answer, asked for again like
+any other (`invalid ArgumentsOutput: arguments[0]: citation is required when arguer is
+cited (argument.citation)`). An effect with one of its three parts empty is accepted
+rather than asked for again (the model often names a topic as `subject` with no
+direction, and a new answer costs a whole call); the projection keeps an effect only when
+all three parts are given. The accepted limits are the usual ones: 500 characters and 30
+items.
+
+The `arguments` dataset is the typed projection of these items (`projection/arguments.py`,
+row contract `projection/contracts/arguments.proto`): one row per item, `argument_id` a
+hash of the item id, with the item, extraction, chunk, paper, prompt and model ids. An
+empty `citation` is NULL, and so are `subject`, `direction` and `target` unless all three
+are given; `premises`, `suppositions` and `opposes` are JSON. It runs as the relations projection does, with the same loop
+(`probabilistic.project_items`): after extraction in the full pipeline and in the
+extraction job, as the standalone Dagster job `phases_v2_backfill_arguments`, and as a
+script:
+
+```sh
+uv run abi run script src/phases_v2/projection/arguments_backfill.py -- --dry-run
+uv run abi run script src/phases_v2/projection/arguments_backfill.py
+```
+
+Its ledger target is `arguments_v1`. A row the contract rejects is reported and its item
+stays outstanding; since the extraction contract already holds the same rules, that
+should not occur, so `ingestion_status --strict` counts it as behind. Results per paper,
+Search and Prompts → Try it show each claim with its arguer (with the citation), status,
+effect, quote, premises, suppositions and what it argues against.
 
 ## Owners
 
