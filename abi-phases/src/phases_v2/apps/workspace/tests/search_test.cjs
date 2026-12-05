@@ -341,10 +341,13 @@ test('the Disagreements tab shows its own filters and hides the prompt filter', 
   assert.equal($('sr-disagreements').hidden, false);
   assert.equal($('sr-prompt-facets').hidden, true);
   assert.equal($('sr-threshold-wrap').hidden, false);
+  assert.equal($('sr-threshold').min, '0.4');
   assert.equal($('sr-q-label').textContent, 'Subject or target (optional)');
   assert.equal($('sr-size').value, 25);
   assert.deepEqual($('sr-link-facets').children.slice(1).map((b) => b.textContent), ['Any link', 'Supports', 'Contradicts', 'Undermines']);
   assert.deepEqual($('sr-arguer-facets').children.slice(1).map((b) => b.textContent), ['Anyone', 'This paper', 'Cited', 'Unattributed']);
+  a.setMode('semantic');
+  assert.equal($('sr-threshold').min, '0');
   a.setMode('effects');
   assert.equal($('sr-disagreements').hidden, true);
   assert.equal($('sr-prompt-facets').hidden, false);

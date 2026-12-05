@@ -186,6 +186,25 @@ contradict or undermine each other. It reads the datasets of pass 2 (see
 exist. Ports: `search.interfaces.IClaimLinksPort` and `IEndMatchPort`; adapters:
 `DatasetClaimLinksAdapter` and `VectorStoreEndMatchAdapter`.
 
+- **Which rows are links.** One filter, `DatasetClaimLinksAdapter._shown`,
+  decides which rows of `claim_links` show; the results, the totals, the
+  arguers and the CSV all read through it. A row shows when:
+  - its prompt is the current pair prompt (see Filters);
+  - its `match_score` is `disagreements.domain.LINK_MIN_MATCH_SCORE` or more
+    (today the candidate threshold, `DEFAULT_THRESHOLD` = 0.75, which keeps
+    every current link). `claim_links` is upsert only, so when a rule with a
+    higher threshold runs, the links of the pairs below it stay in the table.
+    The follow-up task of #1261 ("Set the disagreement threshold from the
+    team's labels") changes the shown links there, in one place; the factory
+    gives the constant to the adapter;
+  - its judgement still gives this link: `pair_judgements.status` is
+    `succeeded` and `pair_judgements.link` is the row's `argo_name`.
+    `migrations/recheck_pair_judgements.py --links` does not remove a link
+    whose judgement no longer gives one, so this keeps a stale "Supports"
+    badge from showing next to a new reason. On production (2026-12-05,
+    snapshot 198548) the filter removes 0 of the 2,461 links;
+  - both of its claims are still in `claims`.
+
 - **Endpoints.** `GET /phases_v2/api/search/disagreements` with `q`, `link`
   (`supports`, `contradicts`, `undermines`, repeatable), `arguer`
   (`this_paper`, `cited`, `unattributed`, repeatable), `model`, `path`,
@@ -208,11 +227,25 @@ exist. Ports: `search.interfaces.IClaimLinksPort` and `IEndMatchPort`; adapters:
   the pairs: it was checked on production for "loneliness" and "spending time
   alone" (see #1260's summary). The follow-up task of #1261 sets the pair
   threshold from the team's labels; this one can follow the same labels.
+  `score_threshold` must be `search.domain.MIN_END_THRESHOLD` = 0.4 or more
+  (422 below it, before any embedding; the app's field has the same minimum).
+  Under it a query is near most ends: of the 14,151 ends on production
+  (2026-12-05), "loneliness" is at 0.4 or above from 1,926 and at 0.3 or above
+  from 4,408. The matched ends are joined to the four end ids of each link by
+  equality.
+- **Errors.** When `q` cannot be embedded or `phases_v2_claim_ends` cannot be
+  searched, the search and the export give 503 "Matching by meaning is
+  unavailable" (the cause is logged). An empty `q` needs no embedding.
+  `link` and `arguer` values count once each.
 - **Filters.** The links of one pair prompt only: the current one
   (`prompts.pair.pair_prompt().prompt_id`), so two versions of the prompt
-  never show the same pair twice. `link`: the ARGO name. `arguer`: each claim
-  of the link must have one of the chosen arguers (see "One arguer per
-  claim"); `this_paper` alone gives the links between the papers' own claims. `model`: the model of the link (the model of its claims).
+  never show the same pair twice. Known limit: the prompt id comes from the
+  text of `prompts/templates/pair_judgement.txt`, so after a change of that
+  text the tab is empty until a judging run with the new prompt. `link`: the
+  ARGO name. `arguer`: each claim of the link must have one of the chosen
+  arguers (see "One arguer per claim"); `this_paper` alone gives the links
+  between the papers' own claims. `model`: the model of the link (the model of
+  its claims).
   `path` and `collection`: both papers of the link must be in scope, as for the
   candidate pairs. An unknown collection is 404.
 - **Each result** (`search.models.LinkHit`): the link (`link`, the ARGO name,
@@ -229,7 +262,7 @@ exist. Ports: `search.interfaces.IClaimLinksPort` and `IEndMatchPort`; adapters:
   same answer: on production (2026-12-05), 82 of the 1,348 linked claims were
   `cited` in some links and `this_paper` in others; "Being alone can of course
   induce loneliness[27][,][28]" was `cited` in 17 links and `this_paper` in 2.
-  So the search reads one arguer per claim from all the links of the prompt:
+  So the search reads one arguer per claim from all the links that show:
   `cited` when a link marks it cited, else `this_paper`, else `unattributed`
   (no arguer recorded). The results and the `arguer` filter use it. The
   per-link answers stay in `claim_links`. The `arguers` dataset (#1263) will

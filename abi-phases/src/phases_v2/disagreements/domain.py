@@ -53,6 +53,11 @@ DEFAULT_K = 10
 #: threshold from the team's labels" sets it from the precision sample sheet
 #: (README, "Precision sample sheet").
 DEFAULT_THRESHOLD = 0.75
+#: The Disagreements search shows only the links whose match score is at this
+#: value or above. ``claim_links`` is upsert only: when a rule with a higher
+#: threshold runs, the links of the pairs below it stay in the table, and this
+#: filter hides them. Change the shown links here, in one place.
+LINK_MIN_MATCH_SCORE = DEFAULT_THRESHOLD
 #: USD; a run whose estimate is above it stops before any call.
 DEFAULT_MAX_USD = 1.0
 CLAIMS_BATCH = 2000

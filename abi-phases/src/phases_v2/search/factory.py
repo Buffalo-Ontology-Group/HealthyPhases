@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from phases_v2 import PhasesV2Configuration
 from phases_v2.datasets.row_store import DatasetRowStore
+from phases_v2.disagreements.domain import LINK_MIN_MATCH_SCORE
 from phases_v2.projection.embedding_factory import embedder_for
 from phases_v2.prompts.pair import pair_prompt
 from phases_v2.search.adapters.secondary.DatasetClaimLinksAdapter import (
@@ -43,7 +44,8 @@ def search_service(
     end_match: IEndMatchPort | None = None,
 ) -> SearchService:
     """The search service. The Disagreements search reads the links of the
-    current pair prompt, and embeds a query with the shared embedder."""
+    current pair prompt at :data:`LINK_MIN_MATCH_SCORE` or above, and embeds
+    a query with the shared embedder."""
     native = None
     embedding = None
     if semantic_index is None:
@@ -79,6 +81,8 @@ def search_service(
             ),
         ),
         claim_links=claim_links
-        or DatasetClaimLinksAdapter(rows, pair_prompt().prompt_id),
+        or DatasetClaimLinksAdapter(
+            rows, pair_prompt().prompt_id, LINK_MIN_MATCH_SCORE
+        ),
         end_match=end_match,
     )

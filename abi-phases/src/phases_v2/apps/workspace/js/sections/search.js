@@ -19,6 +19,8 @@ export const MODES = {
 
 // What an empty query shows in each mode that allows one.
 const EVERYTHING = { effects: 'all targets', disagreements: 'all links' };
+// The lowest minimum score of a Disagreements search: search.domain.MIN_END_THRESHOLD in the API.
+const MIN_LINK_SCORE = '0.4';
 
 // The same search whatever the parameter order, so a link and the URL written back match.
 const keyOf = (params) => new URLSearchParams([...params].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))).toString();
@@ -86,6 +88,7 @@ export function create(root, ctx) {
     $('sr-prompt-facets').hidden = state.mode === 'disagreements';
     $('sr-threshold-wrap').hidden = !['semantic', 'disagreements'].includes(state.mode);
     $('sr-threshold').placeholder = state.mode === 'disagreements' ? 'default' : 'any';
+    $('sr-threshold').min = state.mode === 'disagreements' ? MIN_LINK_SCORE : '0';
     $('sr-q-label').textContent = { effects: 'Target process (optional)', disagreements: 'Subject or target (optional)' }[state.mode] || 'Finding to look for';
     $('sr-q').placeholder = MODES[state.mode].placeholder;
     if (size) $('sr-size').value = MODES[state.mode].size;

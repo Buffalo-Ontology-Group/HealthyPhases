@@ -30,11 +30,25 @@ _MAX_K = 100
 #: score. Provisional, like the candidate threshold of the pairs: checked on
 #: the known case ("loneliness", "spending time alone"), see the README.
 DEFAULT_END_THRESHOLD = 0.6
+#: The lowest minimum score a Disagreements search accepts. Below it, a query
+#: is near most of the claim ends (on production, 2026-12-05: "loneliness" is
+#: at 0.4 or above from 1,926 of 14,151 ends, and at 0.3 or above from 4,408),
+#: and every page would read them all.
+MIN_END_THRESHOLD = 0.4
 _EXPORT_PAGE = 500
 
 
 class DisagreementsUnavailable(RuntimeError):
     """This deployment has no claim links to search."""
+
+
+class EndMatchUnavailable(RuntimeError):
+    """The query could not be matched to the claim ends by meaning."""
+
+
+class InvalidLinkSearch(ValueError):
+    """A Disagreements search that is not accepted, such as a minimum score
+    below :data:`MIN_END_THRESHOLD`."""
 
 
 class SearchService:
@@ -173,6 +187,12 @@ class SearchService:
             raise DisagreementsUnavailable(
                 "Disagreements search needs the claim links datasets."
             )
+        if score_threshold is not None and score_threshold < MIN_END_THRESHOLD:
+            raise InvalidLinkSearch(
+                f"The minimum score of a Disagreements search is "
+                f"{MIN_END_THRESHOLD} or more; leave it empty for "
+                f"{self._end_threshold}."
+            )
         query = (query or "").strip()
         scope = _scope(
             self._items.paper_ids_for_paths(paths) if paths else None, papers
@@ -185,9 +205,19 @@ class SearchService:
                 self._end_threshold if score_threshold is None else score_threshold
             )
             matcher = self._end_match
+
+            def match() -> tuple[tuple[str, float], ...]:
+                try:
+                    return tuple(matcher.match(query, threshold))
+                except Exception as error:
+                    raise EndMatchUnavailable(
+                        "Matching by meaning is unavailable: the query could "
+                        "not be embedded, or the claim ends could not be "
+                        "searched. Please retry."
+                    ) from error
+
             ends = self._cache.get_or_compute(
-                ("claim_ends", query, threshold),
-                lambda: tuple(matcher.match(query, threshold)),
+                ("claim_ends", self._snapshot, query, threshold), match
             )
         return port, LinkQuery(
             tokens=tuple(tokenize(query)),

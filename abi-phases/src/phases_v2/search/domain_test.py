@@ -217,6 +217,50 @@ def test_the_query_matches_ends_by_words_and_by_meaning():
     assert [h.link_id for h in hits] == ["link-stress", "link-echo", "link-undermines"]
 
 
+def test_a_minimum_score_under_the_floor_is_refused_before_any_embedding():
+    import pytest
+
+    from phases_v2.search.domain import MIN_END_THRESHOLD, InvalidLinkSearch
+
+    service, links, ends = _disagreements()
+    with pytest.raises(InvalidLinkSearch, match=str(MIN_END_THRESHOLD)):
+        service.page("disagreements", "stress", score_threshold=0.39)
+    with pytest.raises(InvalidLinkSearch):
+        list(service.all_hits("disagreements", "", score_threshold=0))
+    assert (ends.calls, links.queries) == ([], [])
+    # At the floor: accepted.
+    service.page("disagreements", "stress", score_threshold=MIN_END_THRESHOLD)
+    assert ends.calls == [("stress", MIN_END_THRESHOLD)]
+
+
+def test_a_failed_match_by_meaning_says_so_and_is_tried_again():
+    import pytest
+
+    from phases_v2.search.domain import EndMatchUnavailable
+
+    service, _, ends = _disagreements()
+
+    def down(query, threshold):
+        ends.calls.append((query, threshold))
+        raise ConnectionError("embedding service is down")
+
+    ends.match = down
+    for _ in range(2):
+        with pytest.raises(EndMatchUnavailable, match="meaning") as raised:
+            service.page("disagreements", "stress")
+        assert isinstance(raised.value.__cause__, ConnectionError)
+    # A failure is not kept: each search tries again.
+    assert len(ends.calls) == 2
+
+
+def test_the_embedding_is_kept_per_snapshot():
+    service, _, ends = _disagreements()
+    for snapshot in (7, 7, 8):
+        scoped, _ = service.read_view(snapshot)
+        scoped.page("disagreements", "stress")
+    assert ends.calls == [("stress", 0.6), ("stress", 0.6)]
+
+
 def test_the_query_is_embedded_once_for_every_page_and_the_export():
     service, _, ends = _disagreements()
     first, total = service.page("disagreements", "well being", limit=1)
