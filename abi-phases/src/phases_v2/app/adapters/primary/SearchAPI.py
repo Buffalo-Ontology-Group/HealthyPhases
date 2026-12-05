@@ -18,7 +18,12 @@ from starlette.background import BackgroundTask
 
 from phases_v2.app.contracts.pipeline_validation import validate_message
 from phases_v2.app.pipeline_management import ManagementUnavailable
-from phases_v2.search.domain import DisagreementsUnavailable, SearchService
+from phases_v2.search.domain import (
+    DisagreementsUnavailable,
+    EndMatchUnavailable,
+    InvalidLinkSearch,
+    SearchService,
+)
 
 PREFIX = "/phases_v2/api/search"
 CSV_COLUMNS = [
@@ -110,8 +115,9 @@ def search_filters(
         "subject": subject,
         "participant": participant,
         "collection": collection,
-        "links": link or [],
-        "arguers": arguer or [],
+        # Once each: the contract allows each value once.
+        "links": list(dict.fromkeys(link or [])),
+        "arguers": list(dict.fromkeys(arguer or [])),
     }
 
 
@@ -185,7 +191,12 @@ def build_router(
             ) from unavailable
 
     def unavailable(error):
+        if isinstance(error, InvalidLinkSearch):
+            return HTTPException(status_code=422, detail=str(error))
         if isinstance(error, DisagreementsUnavailable):
+            return HTTPException(status_code=503, detail=str(error))
+        if isinstance(error, EndMatchUnavailable):
+            logging.getLogger(__name__).exception("Matching by meaning failed")
             return HTTPException(status_code=503, detail=str(error))
         logging.getLogger(__name__).exception("Reverse search failed")
         return HTTPException(

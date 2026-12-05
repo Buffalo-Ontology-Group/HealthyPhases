@@ -6,16 +6,28 @@ and PMID, when the PubMed tables exist) and ``pair_judgements`` (the model's
 reason). The ``disagreements`` module writes these datasets; this adapter only
 reads them, at one snapshot.
 
-Only the links of one pair prompt are read: the current one, by default. Two
-versions of a prompt judge the same pairs twice, and their links must not
-show side by side.
+Only some rows of ``claim_links`` show, all through one filter
+(:meth:`DatasetClaimLinksAdapter._shown`):
+
+- the links of one pair prompt: the current one, by default. Two versions of a
+  prompt judge the same pairs twice, and their links must not show side by
+  side;
+- a match score at the minimum or above. ``claim_links`` is upsert only: when
+  the candidate threshold goes up, the links of the pairs below it stay in the
+  table. The factory gives
+  :data:`phases_v2.disagreements.domain.LINK_MIN_MATCH_SCORE`;
+- a judgement that still gives this link (``succeeded``, same ARGO name).
+  A recheck of the stored answers does not remove a link whose judgement no
+  longer gives one;
+- both claims still in ``claims``.
 
 The arguer of a claim is read from all the links of that prompt, not from one
 link: each pair judgement gives it again, from the same quote, and the model
 does not always give the same answer. A claim that any link marks ``cited``
 is ``cited`` in every result and for the arguer filter, so a claim that its
-paper only reports is never shown as the paper's own claim. This holds until
-the ``arguers`` dataset (#1263) gives one arguer per claim.
+paper only reports is never shown as the paper's own claim. Only the links
+that show give an arguer. This holds until the ``arguers`` dataset (#1263)
+gives one arguer per claim.
 """
 
 from __future__ import annotations
@@ -90,12 +102,12 @@ def query_match(words: bool | None, score: float | None) -> str | None:
     return None
 
 
-def _arguers(prompt_filter: str) -> str:
-    """SQL for ``(claim_id, arguer)``: ``cited`` when a link marks the claim
-    cited, else ``this_paper`` when one marks it so, else ``unattributed``."""
+def _arguers() -> str:
+    """SQL for ``(claim_id, arguer)``, from the links that show: ``cited``
+    when a link marks the claim cited, else ``this_paper`` when one marks it
+    so, else ``unattributed``."""
     sides = " UNION ALL ".join(
-        f"SELECT claim_{side}_id AS claim_id, arguer_{side} AS arguer "  # nosec B608
-        f"FROM claim_links l WHERE {prompt_filter}"
+        f"SELECT claim_{side}_id AS claim_id, arguer_{side} AS arguer FROM shown"
         for side in ("a", "b")
     )
     return (
@@ -106,26 +118,44 @@ def _arguers(prompt_filter: str) -> str:
 
 
 class DatasetClaimLinksAdapter:
-    def __init__(self, rows: RowStore, prompt_id: str | None):
-        """``prompt_id``: the pair prompt whose links are read."""
+    def __init__(self, rows: RowStore, prompt_id: str | None, min_match_score: float):
+        """``prompt_id``: the pair prompt whose links are read.
+        ``min_match_score``: the lowest match score of a link that shows."""
         self._rows = rows
         self._prompt_id = prompt_id
+        self._min_match_score = float(min_match_score)
 
     def at_snapshot(self, snapshot: int | None) -> DatasetClaimLinksAdapter:
         return DatasetClaimLinksAdapter(
-            self._rows.at_snapshot(snapshot), self._prompt_id
+            self._rows.at_snapshot(snapshot), self._prompt_id, self._min_match_score
         )
 
-    def _prompt_filter(self) -> str:
-        return (
+    def _shown(self) -> str:
+        """SQL for the links that can show, with the four end ids of their
+        claims. The one place that decides which rows of ``claim_links``
+        are links."""
+        prompt = (
             f"l.prompt_id = {literal(self._prompt_id)}" if self._prompt_id else "TRUE"
+        )
+        return (
+            "SELECT l.*, a.subject_end_id AS a_subject_end_id, "  # nosec B608 - values go through sql.literal
+            "a.target_end_id AS a_target_end_id, "
+            "b.subject_end_id AS b_subject_end_id, "
+            "b.target_end_id AS b_target_end_id "
+            "FROM claim_links l "
+            "JOIN pair_judgements j ON j.judgement_id = l.judgement_id "
+            "AND j.status = 'succeeded' AND j.link = l.argo_name "
+            "JOIN claims a ON a.claim_id = l.claim_a_id "
+            "JOIN claims b ON b.claim_id = l.claim_b_id "
+            f"WHERE {prompt} "
+            f"AND l.match_score >= {_number(self._min_match_score)}"
         )
 
     def _with(self) -> str:
-        return f"arguers AS ({_arguers(self._prompt_filter())})"
+        return f"shown AS ({self._shown()}), arguers AS ({_arguers()})"
 
     def _filters(self, query: LinkQuery) -> list[str]:
-        filters = [self._prompt_filter()]
+        filters = ["TRUE"]
         if query.models:
             filters.append(f"l.model_id IN {in_list(list(query.models))}")
         if query.links:
@@ -147,17 +177,19 @@ class DatasetClaimLinksAdapter:
 
     def _hits(self, query: LinkQuery) -> str | None:
         """SQL for ``(link_id, words, query_score)`` of every matched link,
-        or ``None`` when nothing can match."""
+        or ``None`` when nothing can match. Both branches read the same
+        links, with the same joins."""
         where = " AND ".join(self._filters(query))
-        arguers = (
+        links = (
+            "FROM shown l "
             "LEFT JOIN arguers a_arguer ON a_arguer.claim_id = l.claim_a_id "
             "LEFT JOIN arguers b_arguer ON b_arguer.claim_id = l.claim_b_id "
+            f"WHERE {where}"
         )
         if query.matches_all:
             return (
                 "SELECT l.link_id, CAST(NULL AS BOOLEAN) AS words, "  # nosec B608 - values go through sql.literal
-                f"CAST(NULL AS DOUBLE) AS query_score FROM claim_links l {arguers}"
-                f"WHERE {where}"
+                f"CAST(NULL AS DOUBLE) AS query_score {links}"
             )
         sources = []
         if query.tokens:
@@ -180,15 +212,15 @@ class DatasetClaimLinksAdapter:
             "SELECT end_id, bool_or(words) AS words, max(score) AS score "
             f"FROM ({' UNION ALL '.join(sources)}) GROUP BY end_id"
         )
+        # One row per end of each link, so that the match is an equi-join.
+        ends = (
+            "SELECT l.link_id, unnest([l.a_subject_end_id, l.a_target_end_id, "  # nosec B608
+            f"l.b_subject_end_id, l.b_target_end_id]) AS end_id {links}"
+        )
         return (
-            "SELECT l.link_id, bool_or(m.words) AS words, max(m.score) AS query_score "  # nosec B608
-            "FROM claim_links l "
-            "JOIN claims a ON a.claim_id = l.claim_a_id "
-            "JOIN claims b ON b.claim_id = l.claim_b_id "
-            f"{arguers}"
-            f"JOIN ({matched}) m ON m.end_id IN "
-            "(a.subject_end_id, a.target_end_id, b.subject_end_id, b.target_end_id) "
-            f"WHERE {where} GROUP BY l.link_id"
+            "SELECT e.link_id, bool_or(m.words) AS words, max(m.score) AS query_score "  # nosec B608
+            f"FROM ({ends}) e JOIN ({matched}) m ON m.end_id = e.end_id "
+            "GROUP BY e.link_id"
         )
 
     def links_page(
@@ -227,7 +259,7 @@ class DatasetClaimLinksAdapter:
         rows = self._rows.query(
             f"WITH titles AS ({titles}), {self._with()}, hits AS ({hits}) "  # nosec B608 - values go through sql.literal
             f"SELECT h.words, h.query_score, j.reason, {', '.join(columns)} "
-            "FROM hits h JOIN claim_links l ON l.link_id = h.link_id "
+            "FROM hits h JOIN shown l ON l.link_id = h.link_id "
             f"{''.join(joins)}"
             "LEFT JOIN pair_judgements j ON j.judgement_id = l.judgement_id "
             "ORDER BY h.words DESC NULLS LAST, h.query_score DESC NULLS LAST, "
