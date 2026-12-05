@@ -79,7 +79,7 @@ from phases_v2.extraction.interfaces import (
 )
 from phases_v2.identity import judgement_id, link_id
 from phases_v2.models.catalog import ModelPrice, resolve
-from phases_v2.prompts.pair import FIELDS, PairPrompt
+from phases_v2.prompts.pair import RENDERED_FIELDS, PairPrompt
 
 #: The ARGO local names a link can have (``argo:supports``, ...).
 ARGO_LINKS = ("supports", "contradicts", "undermines")
@@ -258,7 +258,7 @@ def failure_reason(error: str | None) -> str:
 
 def claim_fields(pair: Mapping[str, Any], side: str) -> dict[str, Any]:
     """The values one claim shows in the prompt: ``side`` is ``a`` or ``b``."""
-    return {name: pair.get(f"{side}_{name}") for name in FIELDS}
+    return {name: pair.get(f"{side}_{name}") for name in RENDERED_FIELDS}
 
 
 def judgement_row(
@@ -456,16 +456,17 @@ def judge_claim_pairs(
         rule_id=rule_id,
         dry_run=dry_run or estimate_only,
     )
-    report.candidates = store.count_pairs(rule_id, model_id, paper_ids)
+    report.candidates = store.count_pairs(rule_id, model_id, paper_ids, prompt.pairs)
     if not report.candidates:
         report.stopped = (
-            f"no candidate pairs of claims of {model_id} under rule {rule_id}"
+            f"no candidate pairs ({prompt.pairs}) of claims of {model_id} under "
+            f"rule {rule_id}"
             + (" in this scope" if paper_ids is not None else "")
             + ": the judging model is the model of the claims"
         )
         log(report.stopped)
     pairs = store.outstanding_pairs(
-        rule_id, model_id, prompt.prompt_id, paper_ids, None
+        rule_id, model_id, prompt.prompt_id, paper_ids, None, prompt.pairs
     )
     units = units_of(pairs, model_id, prompt)
     report.outstanding = len(units)

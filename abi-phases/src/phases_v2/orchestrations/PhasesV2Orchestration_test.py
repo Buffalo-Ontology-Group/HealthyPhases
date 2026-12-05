@@ -494,11 +494,11 @@ def test_the_judge_op_passes_its_config_to_the_stage(monkeypatch):
 
     seen = {}
 
-    def judge(engine, **kwargs):
+    def judge_all(engine, **kwargs):
         seen.update(kwargs)
-        return Report(run_id="r", model_id="m", prompt_id="p", rule_id="x")
+        return [Report(run_id="r", model_id="m", prompt_id="p", rule_id="x")]
 
-    monkeypatch.setattr(judgement_factory, "judge", judge)
+    monkeypatch.setattr(judgement_factory, "judge_all", judge_all)
     monkeypatch.setattr(orchestration, "_engine", lambda: SimpleNamespace())
     result = orchestration.judge_claim_pairs_job.execute_in_process(
         run_config={
@@ -513,6 +513,7 @@ def test_the_judge_op_passes_its_config_to_the_stage(monkeypatch):
     assert seen["model_id"] == "openai/gpt-4.1-mini"
     assert seen["limit"] == 5
     assert seen["rule_id"] is None and seen["dry_run"] is False
+    assert seen["pairs"] is None
     assert "max_usd" not in seen
 
 

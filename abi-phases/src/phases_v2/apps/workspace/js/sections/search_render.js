@@ -146,11 +146,48 @@ export function renderArguers(get) {
   return citation + work + names;
 }
 
+// Where a claim comes from: a relation of the probabilistic-processes prompt,
+// a pass-1 argument, or a conditional statement ("If X, then Y.").
+export const CLAIM_SOURCES = {
+  relation: 'Relation',
+  argument: 'Pass-1 argument',
+  conditional: 'Conditional statement',
+};
+
+// What the claim says: an effect (subject, direction, target), a conditional
+// ("If subject, then target."), or a statement (one sentence, one end).
+function claimText(get, mark) {
+  const kind = get('kind') || 'effect';
+  if (kind === 'statement') return `<p class="claim-text claim-statement">${mark(get('statement') || get('subject') || '')}</p>`;
+  if (kind === 'conditional') {
+    return `<p class="claim-text"><span class="relation-edge if-then">If</span> <strong>${mark(get('subject') || '')}</strong>,
+      <span class="relation-edge if-then">then</span> <strong>${mark(get('target') || '')}</strong></p>`;
+  }
+  const direction = DIRECTIONS[get('direction')] || get('direction') || 'Unknown direction';
+  return `<p class="claim-text"><strong>${mark(get('subject') || '')}</strong>
+      <span class="relation-edge ${esc(get('direction') || '')}">${esc(direction)}</span>
+      <strong>${mark(get('target') || '')}</strong></p>`;
+}
+
+// The quote, or why a claim has none: a conditional statement is the
+// model's own wording of what the paper asserts.
+function claimQuote(get) {
+  if (get('quote')) {
+    return `<blockquote class="evidence"><span class="evidence-label">${get('arguer') === 'cited' ? 'Quote (cited by the paper)' : 'Quote from the paper'}</span>${esc(get('quote'))}</blockquote>`;
+  }
+  if (get('source') === 'conditional') {
+    return '<p class="meta">No quote: the model wrote this conditional statement in its own words from the source chunk.</p>';
+  }
+  return '';
+}
+
 // Query words are marked in the subject and the target when they matched by words.
 export function renderClaim(h, side, query, words, paperHref) {
   const get = (name) => h[`${side}_${name}`];
   const mark = (text) => highlight(text, query, words ? 'keyword' : '');
-  const direction = DIRECTIONS[get('direction')] || get('direction') || 'Unknown direction';
+  const source = CLAIM_SOURCES[get('source')] || get('source');
+  const conclusion = get('source') === 'argument' && get('kind') !== 'statement' && get('statement')
+    ? `<p class="meta">Conclusion: ${esc(get('statement'))}</p>` : '';
   const paper = get('paper_title') || get('paper_name') || get('paper_id') || 'Unknown paper';
   const pmid = get('pmid')
     ? `<a href="https://pubmed.ncbi.nlm.nih.gov/${encodeURIComponent(get('pmid'))}/" target="_blank" rel="noopener noreferrer">PMID ${esc(get('pmid'))}</a>` : '';
@@ -160,12 +197,12 @@ export function renderClaim(h, side, query, words, paperHref) {
     ? `<details><summary>Show source chunk</summary><div class="context">${esc(get('chunk_text'))}</div></details>` : '';
   return `<section class="claim ${get('arguer') === 'cited' ? 'cited' : ''}" data-side="${side}">
     <h3 class="claim-title">Claim ${side.toUpperCase()} <span class="arguer">${esc(arguerLabel(get('arguer')))}</span></h3>
+    ${source ? `<p class="meta claim-source">Source: <span class="badge">${esc(source)}</span></p>` : ''}
     ${renderArguers(get)}
-    <p class="claim-text"><strong>${mark(get('subject') || '')}</strong>
-      <span class="relation-edge ${esc(get('direction') || '')}">${esc(direction)}</span>
-      <strong>${mark(get('target') || '')}</strong></p>
+    ${claimText(get, mark)}
+    ${conclusion}
     ${get('participant') ? `<p class="meta">Participant: ${esc(get('participant'))}</p>` : ''}
-    ${get('quote') ? `<blockquote class="evidence"><span class="evidence-label">${get('arguer') === 'cited' ? 'Quote (cited by the paper)' : 'Quote from the paper'}</span>${esc(get('quote'))}</blockquote>` : ''}
+    ${claimQuote(get)}
     <div class="meta"><span class="paper">${esc(paper)}</span>${pmid}${chunk}${folder}</div>
     ${get('paper_id') ? `<div class="meta"><a class="button small" href="${esc(paperHref(get('paper_id')))}">Open paper</a>
       <button class="small download" type="button" data-side="${side}">Download paper</button><span class="download-status" role="status" data-side="${side}"></span></div>` : ''}

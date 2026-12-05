@@ -1,5 +1,8 @@
 """Make claims, embed their ends and find candidate pairs, for one model.
 
+The claims come from the relations, the pass-1 arguments and the conditional
+statements of the model (``--sources``, all three by default).
+
 Run from the ABI project directory:
 
     uv run abi run script src/phases_v2/disagreements/find_claim_pairs.py -- \\
@@ -28,6 +31,7 @@ from phases_v2.disagreements.domain import (
     DEFAULT_MAX_USD,
     DEFAULT_THRESHOLD,
 )
+from phases_v2.disagreements.interfaces import SOURCES
 
 
 def parse(argv: list[str]) -> argparse.Namespace:
@@ -41,6 +45,18 @@ def parse(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--threshold", type=float, default=DEFAULT_THRESHOLD)
     parser.add_argument("--subject-threshold", type=float, help="default: --threshold")
     parser.add_argument("--target-threshold", type=float, help="default: --threshold")
+    parser.add_argument(
+        "--statement-threshold",
+        type=float,
+        help="between two one-end statements; default: --threshold",
+    )
+    parser.add_argument(
+        "--sources",
+        nargs="+",
+        choices=SOURCES,
+        default=list(SOURCES),
+        help="the claims to pair (default: all)",
+    )
     parser.add_argument("--max-usd", type=float, default=DEFAULT_MAX_USD)
     scope = parser.add_mutually_exclusive_group()
     scope.add_argument("--paper", action="append", dest="paper_ids", metavar="PAPER_ID")
@@ -73,6 +89,12 @@ def main(argv: list[str]) -> None:
         target_threshold=(
             args.threshold if args.target_threshold is None else args.target_threshold
         ),
+        statement_threshold=(
+            args.threshold
+            if args.statement_threshold is None
+            else args.statement_threshold
+        ),
+        sources=tuple(args.sources),
         max_usd=args.max_usd,
         paper_ids=args.paper_ids,
         collection_id=args.collection_id,

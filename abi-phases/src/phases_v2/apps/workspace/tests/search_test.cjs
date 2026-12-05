@@ -517,3 +517,32 @@ test('the Disagreements export sends the same filters and snapshot, without pagi
   assert.equal(exported.has('offset'), false);
   assert.match($('sr-export-status').textContent, /CSV downloaded/);
 });
+
+test('each claim of a link says its source, and a conditional or a statement shows as such', async () => {
+  const { render } = await search();
+  const html = render.renderLink(linkHit({
+    a_source: 'relation', a_kind: 'effect',
+    b_source: 'conditional', b_kind: 'conditional', b_direction: 'if-then', b_quote: null,
+    b_subject: 'adults spend time alone', b_target: 'adults feel lonely',
+    b_statement: 'If adults spend time alone, then adults feel lonely.', b_arguer: 'unattributed',
+  }), '');
+  const [a, b] = html.split('data-side="b"');
+  assert.match(a, /Source: <span class="badge">Relation<\/span>/);
+  assert.match(b, /Source: <span class="badge">Conditional statement<\/span>/);
+  assert.match(b, /If<\/span> <strong>adults spend time alone<\/strong>,/);
+  assert.match(b, /then<\/span> <strong>adults feel lonely<\/strong>/);
+  assert.match(b, /No quote: the model wrote this conditional statement/);
+  assert.doesNotMatch(b, /Unknown direction/);
+
+  const statements = render.renderLink(linkHit({
+    a_source: 'argument', a_kind: 'statement', a_statement: 'Solitude can be <b>restorative</b>.', a_target: null, a_direction: null,
+    b_source: 'argument', b_kind: 'effect', b_statement: 'Time alone increases loneliness.',
+  }), '');
+  const [sa, sb] = statements.split('data-side="b"');
+  assert.match(sa, /Pass-1 argument/);
+  assert.match(sa, /claim-statement">Solitude can be &lt;b&gt;restorative&lt;\/b&gt;\./);
+  assert.doesNotMatch(sa, /Unknown direction/);
+  assert.match(sb, /Conclusion: Time alone increases loneliness\./);
+  // A link of a relation alone (no source given) renders as before.
+  assert.doesNotMatch(render.renderLink(linkHit(), ''), /Source:|Conclusion:/);
+});

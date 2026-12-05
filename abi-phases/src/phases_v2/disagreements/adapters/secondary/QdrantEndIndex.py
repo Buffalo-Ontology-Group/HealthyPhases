@@ -8,8 +8,11 @@ Qdrant and compared in blocks of rows (cosine, ``numpy``). The ends in scope
 are a subset of the collection (one model, maybe one collection of papers),
 and an exact search keeps the candidates the same from run to run. Memory is
 the vectors in scope, 12 KiB an end at 3072 dimensions: about 170 MiB for the
-14,000 ends of the GPT-4.1 mini relations. Far above that, change this adapter
-to Qdrant's own search with a payload filter.
+14,000 ends of the GPT-4.1 mini relations, about 750 MiB for the subjects of
+the relations, the pass-1 arguments and the conditional statements together
+(about 60,000 ends), and one block of similarities (``block_rows`` × ends). Far
+above that, change this adapter to Qdrant's own search with a payload
+filter.
 """
 
 from __future__ import annotations
@@ -106,28 +109,44 @@ class QdrantEndIndex:
         return matrix / np.where(norms == 0, 1.0, norms)
 
     def nearest(
-        self, end_ids: list[str], k: int, threshold: float
+        self,
+        end_ids: list[str],
+        k: int,
+        threshold: float,
+        among: list[list[str]] | None = None,
     ) -> dict[str, list[tuple[str, float]]]:
-        matrix = self.vectors(end_ids)
-        count = len(end_ids)
-        take = min(k, count - 1)
-        out: dict[str, list[tuple[str, float]]] = {}
-        for start in range(0, count, self._block_rows):
-            block = matrix[start : start + self._block_rows] @ matrix.T
-            rows = np.arange(block.shape[0])
-            block[rows, rows + start] = -np.inf  # never its own neighbour
-            if take > 0:
-                top = np.argpartition(-block, take - 1, axis=1)[:, :take]
-            for row in rows:
-                key = end_ids[start + row]
-                if take <= 0:
-                    out[key] = []
+        groups = [list(end_ids)] if among is None else [list(g) for g in among]
+        # The queries first, so that their rows are the first rows.
+        keys = list(dict.fromkeys([*end_ids, *(key for g in groups for key in g)]))
+        if len(keys) < len(end_ids):
+            raise ValueError("end_ids must not repeat an end")
+        matrix = self.vectors(keys)
+        row_of = {key: row for row, key in enumerate(keys)}
+        columns = [np.array([row_of[key] for key in g], dtype=np.int64) for g in groups]
+        best: dict[str, dict[str, float]] = {key: {} for key in end_ids}
+        for start in range(0, len(end_ids), self._block_rows):
+            # One product per block of queries, against every end; then the
+            # columns of each group.
+            stop = min(start + self._block_rows, len(end_ids))
+            full = matrix[start:stop] @ matrix.T
+            for group, cols in zip(groups, columns):
+                if not group:
                     continue
-                scored = [
-                    (end_ids[column], float(block[row, column]))
-                    for column in top[row]
-                    if block[row, column] >= threshold
-                ]
-                scored.sort(key=lambda item: (-item[1], item[0]))
-                out[key] = scored
-        return out
+                block = full[:, cols]
+                # The query of row r is the end of matrix row start + r.
+                own = np.nonzero(cols[None, :] == np.arange(start, stop)[:, None])
+                block[own] = -np.inf  # never its own neighbour
+                take = min(k, len(group))
+                top = np.argpartition(-block, take - 1, axis=1)[:, :take]
+                for row in range(block.shape[0]):
+                    found = best[end_ids[start + row]]
+                    for column in top[row]:
+                        similarity = float(block[row, column])
+                        if similarity >= threshold:
+                            other = group[column]
+                            if similarity > found.get(other, -np.inf):
+                                found[other] = similarity
+        return {
+            key: sorted(found.items(), key=lambda item: (-item[1], item[0]))
+            for key, found in best.items()
+        }

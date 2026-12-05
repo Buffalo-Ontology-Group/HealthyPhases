@@ -338,3 +338,29 @@ def test_the_row_rules_refuse_a_cited_claim_with_its_papers_authors():
         validate_arguer(
             {**row, "kind": THIS_PAPER, "unresolved_reason": NO_AUTHOR_RECORD}
         )
+
+
+def test_a_conditional_statement_is_unattributed_whatever_its_judgements_say():
+    conditional = {
+        **relation_claim("cond", "paper-oa", None),
+        "source": "conditional",
+        "source_id": "item-cond",
+    }
+    unjudged = {**conditional, "claim_id": "cond-2", "source_id": "item-cond-2"}
+    fake = FakeArguerStore(
+        claims=[conditional, unjudged],
+        judgements=[judgement("cond", "other", "this_paper", "cited")],
+        papers={"paper-oa": {"pmid": "1", "pubmed_authors": ["A One"]}},
+    )
+    report = run(fake)
+    [row] = fake.arguers.values()
+    assert (row["claim_id"], row["source"], row["source_id"]) == (
+        "cond",
+        "conditional",
+        "item-cond",
+    )
+    assert (row["kind"], row["kind_from"]) == ("unattributed", "conditional_statement")
+    assert row["unresolved_reason"] == "no_quote" and row["authors"] == []
+    assert row["this_paper_votes"] == 1
+    assert report.by_source == {"conditional": 1}
+    assert run(fake).written == 0

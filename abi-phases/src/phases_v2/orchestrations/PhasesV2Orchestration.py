@@ -437,17 +437,20 @@ def refresh_vector_metadata_job():
 
 
 class ClaimPairsConfig(dg.Config):
-    """One model's relations into claims, ends and candidate pairs.
+    """One model's relations, pass-1 arguments and conditional statements
+    into claims, ends and candidate pairs.
 
     ``model_id`` has no default: the model comes from the declared models,
-    never from a literal here. Thresholds and k default to the provisional
-    rule in ``disagreements.domain``.
+    never from a literal here. Thresholds, k and the sources default to the
+    provisional rule in ``disagreements.domain``.
     """
 
     model_id: str
     k: int | None = None
     subject_threshold: float | None = None
     target_threshold: float | None = None
+    statement_threshold: float | None = None
+    sources: list[str] | None = None
     max_usd: float | None = None
     paper_ids: list[str] | None = None
     collection_id: str = ""
@@ -469,9 +472,17 @@ def find_claim_pairs_op(context: dg.OpExecutionContext, config: ClaimPairsConfig
 
     options = {
         name: value
-        for name in ("k", "subject_threshold", "target_threshold", "max_usd")
+        for name in (
+            "k",
+            "subject_threshold",
+            "target_threshold",
+            "statement_threshold",
+            "max_usd",
+        )
         if (value := getattr(config, name)) is not None
     }
+    if config.sources is not None:
+        options["sources"] = tuple(config.sources)
     report = find_pairs(
         _engine(),
         model_id=config.model_id,
@@ -506,14 +517,17 @@ def find_claim_pairs_job():
 
 
 class JudgeClaimPairsConfig(dg.Config):
-    """The candidate pairs of one rule judged by one model with the pair prompt.
+    """The candidate pairs of one rule judged by one model with the current
+    pair prompts (two effects; pairs with a conditional or a statement).
 
     ``model_id`` has no default: the model comes from the declared models
     (with a price), never from a literal here. ``rule_id`` defaults to the
-    current candidate rule; ``max_usd`` to the stage's cap.
+    current candidate rule; ``max_usd`` to the stage's cap, for every prompt
+    together; ``pairs`` ("effect" or "mixed") to every class of pairs.
     """
 
     model_id: str
+    pairs: str = ""
     rule_id: str = ""
     max_usd: float | None = None
     limit: int | None = None
@@ -527,16 +541,17 @@ class JudgeClaimPairsConfig(dg.Config):
 def judge_claim_pairs_op(context: dg.OpExecutionContext, config: JudgeClaimPairsConfig):
     from dataclasses import asdict
 
-    from phases_v2.disagreements.judgement_factory import judge
+    from phases_v2.disagreements.judgement_factory import judge_all
 
     options = {
         name: value
         for name in ("max_usd", "limit", "workers")
         if (value := getattr(config, name)) is not None
     }
-    report = judge(
+    reports = judge_all(
         _engine(),
         model_id=config.model_id,
+        pairs=config.pairs or None,
         rule_id=config.rule_id or None,
         paper_ids=config.paper_ids,
         collection_id=config.collection_id or None,
@@ -544,15 +559,17 @@ def judge_claim_pairs_op(context: dg.OpExecutionContext, config: JudgeClaimPairs
         log=context.log.info,
         **options,
     )
-    context.log.info(f"Pair judgements: {asdict(report)}")
+    for report in reports:
+        context.log.info(f"Pair judgements: {asdict(report)}")
     context.add_output_metadata(
         {
-            "usd_estimate": report.estimate.usd,
-            "usd": report.usd,
-            "calls": report.calls,
-            "succeeded": report.succeeded,
-            "failed": report.failed,
-            "links_written": report.links_written,
+            "usd_estimate": sum(r.estimate.usd for r in reports),
+            "usd": sum(r.usd for r in reports),
+            "calls": sum(r.calls for r in reports),
+            "succeeded": sum(r.succeeded for r in reports),
+            "failed": sum(r.failed for r in reports),
+            "links_written": sum(r.links_written for r in reports),
+            "prompts": ", ".join(r.prompt_id for r in reports),
         }
     )
 

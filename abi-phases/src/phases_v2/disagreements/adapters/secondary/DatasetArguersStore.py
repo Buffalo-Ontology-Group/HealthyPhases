@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from phases_v2.disagreements.interfaces import SOURCE_CONDITIONAL, SOURCE_RELATION
 from phases_v2.ports import RowStore
 from phases_v2.sources.library_links import OPENALEX, PUBMED, linked_schemas
 from phases_v2.sql import batches, in_list, literal
@@ -49,9 +50,15 @@ class DatasetArguersStore:
         )
 
     def relation_claims(self, model_id: str) -> list[dict[str, Any]]:
+        return self._judged_claims(model_id, SOURCE_RELATION)
+
+    def conditional_claims(self, model_id: str) -> list[dict[str, Any]]:
+        return self._judged_claims(model_id, SOURCE_CONDITIONAL)
+
+    def _judged_claims(self, model_id: str, source: str) -> list[dict[str, Any]]:
         return self._pinned.query(
             "SELECT claim_id, source_id, paper_id, chunk_id, quote FROM claims "  # nosec B608
-            f"WHERE source = 'relation' AND model_id = {literal(model_id)} "
+            f"WHERE source = {literal(source)} AND model_id = {literal(model_id)} "
             f"AND claim_id IN (SELECT claim_id FROM ({self._judged(model_id)})) "
             "ORDER BY claim_id"
         )

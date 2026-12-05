@@ -140,3 +140,35 @@ def test_the_id_changes_when_a_word_list_changes(monkeypatch):
     assert normalizer_id(normalizer.NAME, normalizer.VERSION, params) == NORMALIZER_ID
     changed = {**params, "negative": [*params["negative"], "scarce"]}
     assert normalizer_id(normalizer.NAME, normalizer.VERSION, changed) != NORMALIZER_ID
+
+
+def test_a_conditional_keeps_if_then_and_a_reversed_half_reverses_it():
+    assert (
+        normalize_claim(
+            "people spend time alone", "loneliness", normalizer.IF_THEN
+        ).direction
+        == normalizer.IF_THEN
+    )
+    reversed_ = normalize_claim("lower social support", "loneliness", "if-then")
+    assert (reversed_.subject, reversed_.direction) == (
+        "social support",
+        normalizer.IF_THEN_REVERSED,
+    )
+    both = normalize_claim("lower social support", "less loneliness", "if-then")
+    assert both.direction == normalizer.IF_THEN
+
+
+def test_a_statement_is_only_cleaned():
+    assert (
+        normalizer.normalize_statement("  No gender differences were found. ")
+        == "no gender differences were found"
+    )
+    with pytest.raises(ValueError, match="empty"):
+        normalizer.normalize_statement(" . ")
+
+
+def test_the_new_rules_keep_the_id_of_the_relation_claims():
+    # The claims, ends and pairs made on production before #1265 were made
+    # under this id; the rules for conditionals and statements do not
+    # change what a relation gives.
+    assert NORMALIZER_ID == "claim_end_1_cb0068a9c195"
