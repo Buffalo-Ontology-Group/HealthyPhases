@@ -1054,7 +1054,9 @@ start at 0.75, so the report cannot measure a lower threshold: that needs a
 new candidate rule and new judgements. The follow-up task "Set the
 disagreement threshold from the team's labels" sets the threshold from the
 labels, and the readers of `claim_links` then filter on it: an upsert never
-removes the links below a new threshold.
+removes the links below a new threshold. The Disagreements tab reads
+`disagreements.domain.LINK_MIN_MATCH_SCORE` for this (see "Disagreements
+tab").
 
 ## Owners
 
