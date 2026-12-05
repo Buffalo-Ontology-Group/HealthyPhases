@@ -70,3 +70,69 @@ export function renderExtraction(text, query, mode) {
   if (payload !== undefined) return `<pre class="json-payload">${highlight(JSON.stringify(payload, null, 2), query, mode)}</pre>`;
   return `<div class="hit-text">${highlight(text, query, mode)}</div>`;
 }
+
+// ---- Disagreements: one judged link between two claims of two papers ----
+
+export const LINK_TYPES = { supports: 'Supports', contradicts: 'Contradicts', undermines: 'Undermines' };
+export const ARGUERS = { this_paper: 'This paper', cited: 'Cited', unattributed: 'Unattributed' };
+const PLURAL = { supports: 'support', contradicts: 'contradict', undermines: 'undermine' };
+
+// Which claim bears on which, in words.
+export function linkSentence(link, direction) {
+  const verb = LINK_TYPES[link] ? link : 'is linked to';
+  if (direction === 'a_to_b') return `Claim A ${verb} claim B`;
+  if (direction === 'b_to_a') return `Claim B ${verb} claim A`;
+  return `Claims A and B ${PLURAL[link] || 'link to'} each other`;
+}
+
+// Who argues the claim. A cited claim is one the paper only reports.
+export function arguerLabel(arguer) {
+  if (arguer === 'this_paper') return 'This paper’s own claim';
+  if (arguer === 'cited') return 'Cited: the paper reports this claim from another source';
+  return 'Unattributed: the text names no one who argues it';
+}
+
+// Query words are marked in the subject and the target when they matched by words.
+export function renderClaim(h, side, query, words, paperHref) {
+  const get = (name) => h[`${side}_${name}`];
+  const mark = (text) => highlight(text, query, words ? 'keyword' : '');
+  const direction = DIRECTIONS[get('direction')] || get('direction') || 'Unknown direction';
+  const paper = get('paper_title') || get('paper_name') || get('paper_id') || 'Unknown paper';
+  const pmid = get('pmid')
+    ? `<a href="https://pubmed.ncbi.nlm.nih.gov/${encodeURIComponent(get('pmid'))}/" target="_blank" rel="noopener noreferrer">PMID ${esc(get('pmid'))}</a>` : '';
+  const chunk = get('chunk_seq') != null ? `<span>chunk #${esc(get('chunk_seq'))}</span>` : '';
+  const folder = get('source_path') ? `<span class="source-path">Source folder: ${esc(get('source_path'))}</span>` : '';
+  const context = get('chunk_text')
+    ? `<details><summary>Show source chunk</summary><div class="context">${esc(get('chunk_text'))}</div></details>` : '';
+  return `<section class="claim ${get('arguer') === 'cited' ? 'cited' : ''}" data-side="${side}">
+    <h3 class="claim-title">Claim ${side.toUpperCase()} <span class="arguer">${esc(arguerLabel(get('arguer')))}</span></h3>
+    <p class="claim-text"><strong>${mark(get('subject') || '')}</strong>
+      <span class="relation-edge ${esc(get('direction') || '')}">${esc(direction)}</span>
+      <strong>${mark(get('target') || '')}</strong></p>
+    ${get('participant') ? `<p class="meta">Participant: ${esc(get('participant'))}</p>` : ''}
+    ${get('quote') ? `<blockquote class="evidence"><span class="evidence-label">${get('arguer') === 'cited' ? 'Quote (cited by the paper)' : 'Quote from the paper'}</span>${esc(get('quote'))}</blockquote>` : ''}
+    <div class="meta"><span class="paper">${esc(paper)}</span>${pmid}${chunk}${folder}</div>
+    ${get('paper_id') ? `<div class="meta"><a class="button small" href="${esc(paperHref(get('paper_id')))}">Open paper</a>
+      <button class="small download" type="button" data-side="${side}">Download paper</button><span class="download-status" role="status" data-side="${side}"></span></div>` : ''}
+    ${context}
+  </section>`;
+}
+
+// paperHref(paperId) is the link to a paper's page in Results.
+export function renderLink(h, query, { modelName = (id) => id, paperHref = () => '' } = {}) {
+  const label = LINK_TYPES[h.link] || h.link;
+  const words = (h.query_match || '').includes('words');
+  const queryScore = h.query_match
+    ? `<span class="score">query match: ${esc(h.query_match)}${h.query_score != null ? ` ${h.query_score.toFixed(3)}` : ''}</span>` : '';
+  const pairScore = h.match_score != null ? `<span class="score">match score ${h.match_score.toFixed(3)}</span>` : '';
+  const ends = [['subject', h.subject_match], ['target', h.target_match]]
+    .filter(([, value]) => value).map(([end, value]) => `${end}s: ${esc(value)}`).join('; ');
+  return `<div class="link-head"><span class="badge link-type ${esc(h.link)}">${esc(label)}</span>
+      <span class="link-sentence">${esc(linkSentence(h.link, h.link_direction))}</span>${pairScore}${queryScore}</div>
+    <div class="link-claims">${renderClaim(h, 'a', query, words, paperHref)}${renderClaim(h, 'b', query, words, paperHref)}</div>
+    <details><summary>Why this link</summary>
+      <div class="context">${esc(h.reason || 'No reason stored for this link.')}</div>
+      <div class="meta">${ends ? `<span>Ends compared: ${ends}</span>` : ''}
+        <span class="badge">Model: ${esc(modelName(h.model_id) || 'unknown')}</span>
+        <span>Pair prompt: <code>${esc(h.prompt_id || 'unknown')}</code></span></div></details>`;
+}

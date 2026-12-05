@@ -10,14 +10,26 @@ from __future__ import annotations
 from phases_v2 import PhasesV2Configuration
 from phases_v2.datasets.row_store import DatasetRowStore
 from phases_v2.projection.embedding_factory import embedder_for
+from phases_v2.prompts.pair import pair_prompt
+from phases_v2.search.adapters.secondary.DatasetClaimLinksAdapter import (
+    DatasetClaimLinksAdapter,
+)
 from phases_v2.search.adapters.secondary.DatasetExtractedItemsAdapter import (
     DatasetExtractedItemsAdapter,
+)
+from phases_v2.search.adapters.secondary.VectorStoreEndMatchAdapter import (
+    VectorStoreEndMatchAdapter,
 )
 from phases_v2.search.adapters.secondary.VectorStoreSemanticAdapter import (
     VectorStoreSemanticAdapter,
 )
 from phases_v2.search.domain import SearchService
-from phases_v2.search.interfaces import IExtractedItemsPort, ISemanticIndexPort
+from phases_v2.search.interfaces import (
+    IClaimLinksPort,
+    IEndMatchPort,
+    IExtractedItemsPort,
+    ISemanticIndexPort,
+)
 from phases_v2.sources.library_links import is_published_pdf, linked_schemas
 
 
@@ -27,7 +39,11 @@ def search_service(
     configuration: PhasesV2Configuration | None = None,
     semantic_index: ISemanticIndexPort | None = None,
     extracted_items: IExtractedItemsPort | None = None,
+    claim_links: IClaimLinksPort | None = None,
+    end_match: IEndMatchPort | None = None,
 ) -> SearchService:
+    """The search service. The Disagreements search reads the links of the
+    current pair prompt, and embeds a query with the shared embedder."""
     native = None
     embedding = None
     if semantic_index is None:
@@ -40,6 +56,10 @@ def search_service(
         )
 
         embedding = embedder_for(engine, configuration=configuration)
+        if end_match is None:
+            end_match = VectorStoreEndMatchAdapter(
+                engine.services.vector_store, embedding
+            )
         store = engine.services.vector_store
         if isinstance(getattr(store, "adapter", None), QdrantAdapter):
             store.initialize()
@@ -58,4 +78,7 @@ def search_service(
                 rows, linked_schemas(rows), prefix, key, sha256
             ),
         ),
+        claim_links=claim_links
+        or DatasetClaimLinksAdapter(rows, pair_prompt().prompt_id),
+        end_match=end_match,
     )

@@ -18,7 +18,7 @@ from starlette.background import BackgroundTask
 
 from phases_v2.app.contracts.pipeline_validation import validate_message
 from phases_v2.app.pipeline_management import ManagementUnavailable
-from phases_v2.search.domain import SearchService
+from phases_v2.search.domain import DisagreementsUnavailable, SearchService
 
 PREFIX = "/phases_v2/api/search"
 CSV_COLUMNS = [
@@ -44,6 +44,45 @@ CSV_COLUMNS = [
     "direction",
     "evidence_text",
 ]
+#: One row per link of the Disagreements search: the link, then claim A and
+#: claim B with their papers.
+_LINK_SIDE = [
+    "claim_id",
+    "subject",
+    "direction",
+    "target",
+    "participant",
+    "subject_end",
+    "target_end",
+    "quote",
+    "arguer",
+    "paper_id",
+    "paper_title",
+    "pmid",
+    "paper_name",
+    "source_path",
+    "chunk_id",
+    "chunk_seq",
+    "chunk_text",
+]
+LINK_CSV_COLUMNS = [
+    "query",
+    "mode",
+    "link_id",
+    "link",
+    "link_direction",
+    "match_method",
+    "match_score",
+    "query_match",
+    "query_score",
+    "model_id",
+    "prompt_id",
+    "judgement_id",
+    "reason",
+    "subject_match",
+    "target_match",
+    *(f"{side}_{name}" for side in ("a", "b") for name in _LINK_SIDE),
+]
 
 
 def search_filters(
@@ -57,6 +96,8 @@ def search_filters(
     subject: str = "",
     participant: str = "",
     collection: str = "",
+    link: Annotated[list[str] | None, Query()] = None,
+    arguer: Annotated[list[str] | None, Query()] = None,
 ):
     return {
         "query": q,
@@ -69,6 +110,8 @@ def search_filters(
         "subject": subject,
         "participant": participant,
         "collection": collection,
+        "links": link or [],
+        "arguers": arguer or [],
     }
 
 
@@ -88,11 +131,12 @@ def _csv_line(values):
 
 def csv_document(hits, query, mode):
     """The export's rows, as bytes: a BOM, the header, then one line per hit."""
+    columns = LINK_CSV_COLUMNS if mode == "disagreements" else CSV_COLUMNS
     yield b"\xef\xbb\xbf"
-    yield _csv_line(CSV_COLUMNS)
+    yield _csv_line(columns)
     for hit in hits:
         row = {"query": query, "mode": mode, **asdict(hit)}
-        yield _csv_line(row[column] for column in CSV_COLUMNS)
+        yield _csv_line(row[column] for column in columns)
 
 
 def build_router(
@@ -141,6 +185,8 @@ def build_router(
             ) from unavailable
 
     def unavailable(error):
+        if isinstance(error, DisagreementsUnavailable):
+            return HTTPException(status_code=503, detail=str(error))
         logging.getLogger(__name__).exception("Reverse search failed")
         return HTTPException(
             status_code=503, detail="Search storage is unavailable. Please retry."
@@ -225,6 +271,14 @@ def build_router(
         limit: int = 25, offset: int = 0, filters: dict = Depends(search_filters)
     ):
         return page("effects", limit, offset, filters)
+
+    @router.get("/disagreements")
+    def disagreements_search(
+        limit: int = 25, offset: int = 0, filters: dict = Depends(search_filters)
+    ):
+        """Links between claims of two papers whose subject or target ends
+        match ``q``, by words or by meaning; every link for an empty ``q``."""
+        return page("disagreements", limit, offset, filters)
 
     @router.get("/export")
     def export_csv(mode: str, filters: dict = Depends(search_filters)):
