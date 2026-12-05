@@ -59,6 +59,11 @@ class PubmedCatalog:
             if with_pdf
             else ""
         )
+        try:
+            for table in ("queries", "query_papers", "artifacts"):
+                self.dataset.describe(table, namespace="pubmed")
+        except DatasetNotFoundError as exc:
+            raise EnrichmentNotFound("PubMed dataset is unavailable") from exc
         if not self.dataset.query(
             f"SELECT 1 FROM queries WHERE query_id = {literal(query_id)}",
             namespace="pubmed",

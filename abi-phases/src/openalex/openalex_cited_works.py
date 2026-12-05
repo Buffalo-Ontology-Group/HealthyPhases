@@ -47,14 +47,21 @@ def main(argv):
     args = parse(argv)
     from openalex import ABIModule
     from openalex.application.openalex_cited_works import fetch_cited_works
-    from openalex.domain.openalex_errors import RequestBudgetExceeded
+    from openalex.domain.openalex_errors import (
+        EnrichmentNotFound,
+        RequestBudgetExceeded,
+    )
     from openalex.openalex_factory import cited_works_parts
 
     module = ABIModule.get_instance()
     store, catalog, source = cited_works_parts(module.engine, module.configuration)
     pmids = args.pmids
     if args.query_id:
-        pmids = catalog.members(args.query_id, with_pdf=args.with_pdf)
+        try:
+            pmids = catalog.members(args.query_id, with_pdf=args.with_pdf)
+        except EnrichmentNotFound as exc:
+            print(f"Unknown PubMed query or no PubMed dataset: {exc}", file=sys.stderr)
+            sys.exit(1)
     try:
         report = fetch_cited_works(
             store,
