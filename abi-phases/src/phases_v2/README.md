@@ -889,15 +889,22 @@ are offline: no engine, no write, no model call.
 
 - **Sample.** `precision_sample.py` attaches the DuckLake catalog read-only at
   one snapshot (`adapters/secondary/ReadOnlyLake.py`: `READ_ONLY`,
-  `SNAPSHOT_VERSION`; an engine start would write declaration rows) and reads
-  the succeeded `pair_judgements` of one model, pair prompt and candidate
-  rule (by default the current prompt and rule). A pair is in the stratum of
+  `SNAPSHOT_VERSION`; an engine start would write declaration rows). With no
+  `--snapshot`, it names the current snapshot first and then attaches at it,
+  so a later write does not change what it reads. It reads the `claim_pairs`
+  of one candidate rule that have a succeeded `pair_judgements` row of one
+  model and pair prompt (same claims, same model; by default the current
+  prompt and rule), with the rule's `pair_id` and score: a judgement is made
+  once per claims, model and prompt, whatever rule found the pair, and keeps
+  the pair and score of the first rule. A pair is in the stratum of
   its score band (the bands of the candidate report) and its judged link
   (`supports`, `contradicts`, `undermines`, `none`). The sample takes the same
   number from each stratum, or all of a smaller one, so every band and every
   link type has rows to estimate. Inside a stratum it takes the pairs with the
   lowest `sha256(seed, judgement_id)`: the same snapshot and seed give the same
-  sheet. It refuses to replace a sheet, since one may hold labels.
+  sheet. It makes both files in memory first and creates them with mode
+  `x`: it never replaces a sheet (one may hold labels), and a failed write
+  leaves no sheet without its answers file.
 - **Two files.** `precision_sheet_s<snapshot>_seed<seed>.csv`, for the team:
   row, `pair_id`, both papers (PubMed title or file name), both claims
   ("subject direction target") with their participant and quote, the score,
@@ -909,17 +916,26 @@ are offline: no engine, no write, no model call.
   row (link, direction, end matches, arguers, reason). The answers are kept
   out of the sheet, so they do not guide the person who labels.
 - **Report.** `precision_report.py` reads the labelled sheet and the answers
-  file. A judged link is correct when the label gives the same link. It
-  reports the precision of the judged links per score band and per link type
-  (95 % Wilson intervals), the share of the model's `none` labelled `none`,
-  the share of pairs whose ends are the same per band, how often the model's
-  arguer is the label's, and what the labels make of each judged link. For
-  each band edge, the precision of the links at or above it weights each
-  stratum by its size (the sample takes more, in proportion, from the small
-  strata), and it proposes the lowest edge whose precision is at least
-  `--target` over at least `--min-labelled` labelled links. An empty cell is
-  not labelled; a bad value, an unknown pair and a second row of one pair are
-  listed and left out (`--strict` exits 1 for them).
+  file. A judged link is correct when the label gives the same link. The
+  sample takes the same number from each stratum, so a plain share of the
+  sample would count the rare `contradicts` of a band as much as its many
+  `supports`. Every figure over more than one stratum is therefore the mean
+  of the stratum shares weighted by stratum size, with the labelled count,
+  the size of the group and the size of its strata that have labels: the
+  precision of the judged links per score band and per link type, the share
+  of the model's `none` labelled `none`, the share of pairs whose ends are the
+  same per band, and how often the model's arguer is the label's. Each
+  stratum alone is a simple random sample: it is listed with its plain share
+  and a 95 % Wilson interval. The confusion of links gives counts of the
+  sample. For each band edge it gives the precision of the judged links at
+  or above it, and proposes the lowest edge whose judged strata all have
+  labels, with at least `--min-labelled` labelled links and a precision of
+  at least `--target`; each edge has a status that says why it is not
+  proposed. An empty cell is not labelled, and a row whose cells are all
+  empty is ignored. A bad value, an unknown pair and a second row of one pair
+  are listed with the sheet's `row` value and the CSV line, and left out
+  (`--strict` exits 1 for them). An answers file that lacks what the report
+  reads gives exit 2.
 
 ```sh
 cd /app   # in the API container, with PGPASSWORD set

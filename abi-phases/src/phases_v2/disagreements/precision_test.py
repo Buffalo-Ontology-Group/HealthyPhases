@@ -14,7 +14,9 @@ from phases_v2.disagreements.precision import (
     ThresholdRow,
     allocate,
     answers_file,
+    check_answers,
     draw_sample,
+    estimate,
     propose_threshold,
     read_labels,
     report,
@@ -204,7 +206,7 @@ def test_the_answers_file_has_the_answers_strata_and_provenance():
 # -- the labels ------------------------------------------------------------
 
 
-def write_labels(path, rows, columns=("pair_id", *LABELS, "notes")):
+def write_labels(path, rows, columns=("row", "pair_id", *LABELS, "notes")):
     with path.open("w", encoding="utf-8", newline="") as handle:
         writer = csv.DictWriter(handle, fieldnames=columns, extrasaction="ignore")
         writer.writeheader()
@@ -217,14 +219,15 @@ def test_labels_keep_valid_cells_and_list_empty_and_bad_ones(tmp_path):
     write_labels(
         path,
         [
-            {"pair_id": "p1", "ends_same": " Yes ", "link": "SUPPORTS"},
-            {"pair_id": "p2"},
-            {"pair_id": "p3", "link": "opposes", "ends_same": "no"},
-            {"pair_id": "p9", "link": "none"},
-            {"pair_id": "p1", "link": "none"},
-            {"pair_id": "p4", "a_only_reported": "maybe", "b_only_reported": "no"},
+            {"row": 1, "pair_id": "p1", "ends_same": " Yes ", "link": "SUPPORTS"},
+            {"row": 2, "pair_id": "p2"},
+            {"row": 3, "pair_id": "p3", "link": "opposes", "ends_same": "no"},
+            {"row": 4, "pair_id": "p9", "link": "none"},
+            {"row": 5, "pair_id": "p1", "link": "none"},
+            {"row": 6, "pair_id": "p4", "a_only_reported": "maybe",
+             "b_only_reported": "no"},
         ],
-    )
+    )  # fmt: skip
 
     labels = read_labels(path, ["p1", "p2", "p3", "p4"])
 
@@ -234,14 +237,43 @@ def test_labels_keep_valid_cells_and_list_empty_and_bad_ones(tmp_path):
         "p3": {"ends_same": "no"},
         "p4": {"b_only_reported": "no"},
     }
-    assert [(b.row, b.pair_id, b.column, b.value) for b in labels.bad] == [
-        (4, "p3", "link", "opposes"),
-        (5, "p9", "pair_id", "p9"),
-        (6, "p1", "pair_id", "p1"),
-        (7, "p4", "a_only_reported", "maybe"),
+    assert [(b.line, b.row, b.pair_id, b.column, b.value) for b in labels.bad] == [
+        (4, "3", "p3", "link", "opposes"),
+        (5, "4", "p9", "pair_id", "p9"),
+        (6, "5", "p1", "pair_id", "p1"),
+        (7, "6", "p4", "a_only_reported", "maybe"),
     ]
     assert "not in the answers file" in labels.bad[1].problem
     assert "second row" in labels.bad[2].problem
+
+
+def test_labels_give_the_sheet_row_of_a_sorted_sheet(tmp_path):
+    path = tmp_path / "labelled.csv"
+    write_labels(
+        path,
+        [
+            {"row": 12, "pair_id": "p2", "link": "maybe"},
+            {"row": 3, "pair_id": "p1", "link": "none"},
+        ],
+    )
+
+    (bad,) = read_labels(path, ["p1", "p2"]).bad
+
+    assert (bad.line, bad.row) == (2, "12")
+
+
+def test_labels_ignore_rows_whose_cells_are_all_empty(tmp_path):
+    path = tmp_path / "labelled.csv"
+    header = ",".join(("row", "pair_id", *LABELS, "notes"))
+    path.write_text(
+        f"{header}\n1,p1,yes,none,,,\n,,,,,,\n , ,,,,,\n,,,,,,,,\n\n",
+        encoding="utf-8-sig",
+    )
+
+    labels = read_labels(path, ["p1"])
+
+    assert labels.bad == []
+    assert labels.by_pair == {"p1": {"ends_same": "yes", "link": "none"}}
 
 
 def test_labels_refuse_a_sheet_without_a_label_column(tmp_path):
@@ -263,8 +295,18 @@ def test_wilson_interval():
     assert wilson(10, 10)[1] == pytest.approx(1.0)
 
 
-def answers_of(pairs, strata):
-    return {"pairs": pairs, "strata": strata}
+def test_estimate_weights_each_stratum_by_its_size():
+    shares = {("b", "x"): Share(4, 4), ("b", "y"): Share(4, 0)}
+    population = {("b", "x"): 90, ("b", "y"): 10, ("b", "z"): 50}
+
+    found = estimate(population, population, shares)
+
+    # The plain share of the sample would be 4 / 8.
+    assert found.value == pytest.approx(0.9)
+    assert (found.population, found.estimated, found.labelled) == (150, 100, 8)
+    assert not found.complete
+    assert estimate([("b", "x")], population, shares).complete
+    assert estimate([("b", "z")], population, shares).value is None
 
 
 def pair(key, band, link, arguer_a="this_paper", arguer_b="this_paper"):
@@ -283,45 +325,55 @@ def labels_of(tmp_path, rows, pair_ids):
     return read_labels(path, pair_ids)
 
 
+PAIRS = [
+    pair("h1", "1.00", "supports", arguer_b="cited"),
+    pair("h2", "1.00", "supports"),
+    pair("h3", "1.00", "contradicts"),
+    pair("l1", "0.75-0.80", "supports"),
+    pair("l2", "0.75-0.80", "supports"),
+    pair("l3", "0.75-0.80", "undermines"),
+    pair("n1", "0.75-0.80", "none"),
+    pair("n2", "0.75-0.80", "none"),
+    pair("u1", "1.00", "supports"),
+]
+STRATA = [
+    {"band": "1.00", "link": "supports", "population": 90},
+    {"band": "1.00", "link": "contradicts", "population": 10},
+    {"band": "0.75-0.80", "link": "supports", "population": 200},
+    {"band": "0.75-0.80", "link": "undermines", "population": 20},
+    {"band": "0.75-0.80", "link": "none", "population": 100},
+]
+LABELLED = [
+    {"pair_id": "h1", "link": "supports", "ends_same": "yes",
+     "a_only_reported": "no", "b_only_reported": "yes"},
+    {"pair_id": "h2", "link": "supports", "ends_same": "yes"},
+    {"pair_id": "h3", "link": "undermines", "ends_same": "yes"},
+    {"pair_id": "l1", "link": "supports", "ends_same": "no",
+     "a_only_reported": "yes"},
+    {"pair_id": "l2", "link": "none", "ends_same": "no"},
+    {"pair_id": "l3", "link": "bogus"},
+    {"pair_id": "n1", "link": "none"},
+    {"pair_id": "n2", "link": "supports"},
+    {"pair_id": "u1"},
+]  # fmt: skip
+
+
 @pytest.fixture
 def labelled(tmp_path):
-    pairs = [
-        pair("h1", "1.00", "supports", arguer_b="cited"),
-        pair("h2", "1.00", "supports"),
-        pair("h3", "1.00", "contradicts"),
-        pair("l1", "0.75-0.80", "supports"),
-        pair("l2", "0.75-0.80", "supports"),
-        pair("l3", "0.75-0.80", "undermines"),
-        pair("n1", "0.75-0.80", "none"),
-        pair("n2", "0.75-0.80", "none"),
-        pair("u1", "1.00", "supports"),
-    ]
-    strata = [
-        {"band": "1.00", "link": "supports", "population": 90},
-        {"band": "1.00", "link": "contradicts", "population": 10},
-        {"band": "0.75-0.80", "link": "supports", "population": 200},
-        {"band": "0.75-0.80", "link": "undermines", "population": 20},
-        {"band": "0.75-0.80", "link": "none", "population": 100},
-    ]
-    rows = [
-        {"pair_id": "h1", "link": "supports", "ends_same": "yes",
-         "a_only_reported": "no", "b_only_reported": "yes"},
-        {"pair_id": "h2", "link": "supports", "ends_same": "yes"},
-        {"pair_id": "h3", "link": "undermines", "ends_same": "yes"},
-        {"pair_id": "l1", "link": "supports", "ends_same": "no",
-         "a_only_reported": "yes"},
-        {"pair_id": "l2", "link": "none", "ends_same": "no"},
-        {"pair_id": "l3", "link": "bogus"},
-        {"pair_id": "n1", "link": "none"},
-        {"pair_id": "n2", "link": "supports"},
-        {"pair_id": "u1"},
-    ]  # fmt: skip
-    return answers_of(pairs, strata), labels_of(
-        tmp_path, rows, [p["pair_id"] for p in pairs]
+    answers = {"pairs": PAIRS, "strata": STRATA}
+    return answers, labels_of(tmp_path, LABELLED, [p["pair_id"] for p in PAIRS])
+
+
+def figures(found):
+    return (
+        None if found.value is None else round(found.value, 4),
+        found.labelled,
+        found.estimated,
+        found.population,
     )
 
 
-def test_report_gives_precision_per_band_and_per_link(labelled):
+def test_report_weights_the_strata_of_a_band_and_of_a_link_type(labelled):
     answers, labels = labelled
 
     result = report(answers, labels, target=0.6, min_labelled=2)
@@ -329,48 +381,86 @@ def test_report_gives_precision_per_band_and_per_link(labelled):
     assert result.labelled_pairs == 7
     assert result.unlabelled_pairs == 2  # u1 empty, l3 only a bad label
     assert [(b.pair_id, b.column) for b in result.bad] == [("l3", "link")]
-    by_band = {k: (s.hits, s.labelled) for k, s in result.links_by_band.items()}
-    assert by_band == {"1.00": (2, 3), "0.75-0.80": (1, 2)}
-    by_type = {k: (s.hits, s.labelled) for k, s in result.links_by_type.items()}
-    assert by_type == {"supports": (3, 4), "contradicts": (0, 1)}
-    assert (result.none_agreed.hits, result.none_agreed.labelled) == (1, 2)
-    ends = {k: (s.hits, s.labelled) for k, s in result.ends_same_by_band.items()}
-    assert ends == {"1.00": (3, 3), "0.75-0.80": (0, 2)}
-    # h1: a this_paper / no, b cited / yes: both agree; l1: a this_paper / yes.
-    assert (result.arguer_agreed.hits, result.arguer_agreed.labelled) == (2, 3)
+    # 1.00: supports 2/2 (90 links), contradicts 0/1 (10): 0.9, not 2/3.
+    # 0.75-0.80: supports 1/2 (200); undermines (20) has no valid label.
+    assert {k: figures(v) for k, v in result.links_by_band.items()} == {
+        "1.00": (0.9, 3, 100, 100),
+        "0.75-0.80": (0.5, 2, 200, 220),
+    }
+    assert {k: figures(v) for k, v in result.links_by_type.items()} == {
+        "supports": (round(190 / 290, 4), 4, 290, 290),
+        "contradicts": (0.0, 1, 10, 10),
+        "undermines": (None, 0, 0, 20),
+    }
+    assert figures(result.none_agreed) == (0.5, 2, 100, 100)
+    assert {k: figures(v) for k, v in result.ends_same_by_band.items()} == {
+        "1.00": (1.0, 3, 100, 100),
+        "0.75-0.80": (0.0, 2, 200, 320),
+    }
+    # h1: a this_paper / no, b cited / yes: both agree (90); l1: a this_paper /
+    # yes: no (200).
+    assert figures(result.arguer_agreed) == (round(90 / 290, 4), 3, 290, 420)
     assert result.confusion == {
         "supports": {"supports": 3, "none": 1},
         "contradicts": {"undermines": 1},
         "none": {"none": 1, "supports": 1},
     }
+    strata = {(s.band, s.link): (s.population, s.agreed) for s in result.strata}
+    assert strata[("1.00", "supports")] == (90, Share(2, 2))
+    assert strata[("0.75-0.80", "undermines")] == (20, Share())
+    assert [(s.band, s.link) for s in result.strata][0] == ("1.00", "supports")
 
 
-def test_report_weights_each_stratum_by_its_size_for_a_threshold(labelled):
+def test_a_threshold_with_unlabelled_strata_is_not_proposed(labelled):
     answers, labels = labelled
 
     result = report(answers, labels, target=0.6, min_labelled=2)
 
     rows = {r.threshold: r for r in result.thresholds}
     assert sorted(rows) == [0.75, 1.0]
-    # At 1.00: supports 2/2 (90 links), contradicts 0/1 (10 links).
-    assert rows[1.0].links == 100
-    assert rows[1.0].labelled == 3
+    assert (rows[1.0].links, rows[1.0].links_estimated, rows[1.0].labelled) == (
+        100,
+        100,
+        3,
+    )
     assert rows[1.0].precision == pytest.approx(0.9)
-    # At 0.75 also: supports 1/2 (200 links); undermines has no valid label.
-    assert rows[0.75].links == 320
-    assert rows[0.75].links_estimated == 300
-    assert rows[0.75].labelled == 5
+    assert (rows[0.75].links, rows[0.75].links_estimated, rows[0.75].labelled) == (
+        320,
+        300,
+        5,
+    )
     assert rows[0.75].precision == pytest.approx((90 + 100) / 300)
+    # 0.75 reaches 0.6 over the strata with labels, but the undermines of
+    # 0.75-0.80 (20 links) were not measured.
+    assert rows[0.75].status == "20 links in strata with no label"
+    assert rows[1.0].status == "proposed"
+    assert result.proposed == 1.0
+
+
+def test_report_proposes_the_lowest_threshold_that_reaches_the_target(tmp_path):
+    rows = [
+        r if r["pair_id"] != "l3" else {**r, "link": "undermines"} for r in LABELLED
+    ]
+    labels = labels_of(tmp_path, rows, [p["pair_id"] for p in PAIRS])
+    answers = {"pairs": PAIRS, "strata": STRATA}
+
+    result = report(answers, labels, target=0.6, min_labelled=2)
+
+    assert result.thresholds[0].precision == pytest.approx((90 + 100 + 20) / 320)
+    assert [r.status for r in result.thresholds] == ["proposed", "reaches the target"]
     assert result.proposed == 0.75
 
 
-def test_report_proposes_the_lowest_threshold_that_reaches_the_target(labelled):
+def test_report_says_why_no_threshold_is_proposed(labelled):
     answers, labels = labelled
 
-    assert report(answers, labels, target=0.85, min_labelled=2).proposed == 1.0
-    assert report(answers, labels, target=0.95, min_labelled=2).proposed is None
-    # Too few labelled links at 1.00 (3) for a minimum of 4; 0.75 is below 0.85.
-    assert report(answers, labels, target=0.85, min_labelled=4).proposed is None
+    high = report(answers, labels, target=0.95, min_labelled=2)
+    few = report(answers, labels, target=0.85, min_labelled=4)
+
+    assert high.proposed is None
+    assert high.thresholds[-1].status == "precision below the target"
+    assert few.proposed is None
+    assert few.thresholds[-1].status == "only 3 labelled links, fewer than 4"
 
 
 def test_report_with_no_label_at_all(tmp_path, labelled):
@@ -380,9 +470,10 @@ def test_report_with_no_label_at_all(tmp_path, labelled):
     result = report(answers, labels)
 
     assert result.labelled_pairs == 0
-    assert result.links_by_band == {}
+    assert all(v.value is None for v in result.links_by_band.values())
     assert result.none_agreed.value is None
     assert all(row.precision is None for row in result.thresholds)
+    assert {row.status for row in result.thresholds} == {"no labels"}
     assert result.proposed is None
 
 
@@ -395,24 +486,52 @@ def test_report_refuses_a_bad_target(labelled):
         report(answers, labels, min_labelled=0)
 
 
-def test_propose_threshold_needs_precision_and_labels():
+@pytest.mark.parametrize(
+    ("answers", "message"),
+    [
+        ([], "not a JSON object"),
+        ({"pairs": []}, "no list 'strata'"),
+        ({"pairs": [{"pair_id": "p"}], "strata": []}, "no band, link"),
+        ({"pairs": [], "strata": [{"band": "1.00", "link": "none"}]}, "population"),
+        (
+            {"pairs": [], "strata": [{"band": "1.00", "link": "none",
+                                      "population": "9"}]},
+            "not valid",
+        ),
+        (
+            {"pairs": [pair("p", "1.00", "none")], "strata": []},
+            "in no stratum",
+        ),
+    ],
+)  # fmt: skip
+def test_check_answers_refuses_a_bad_answers_file(answers, message):
+    with pytest.raises(ValueError, match=message):
+        check_answers(answers)
+
+
+def test_propose_threshold_needs_labels_in_all_strata_and_precision():
     rows = [
         ThresholdRow(0.75, 100, 100, 30, 0.7),
         ThresholdRow(0.8, 80, 80, 20, 0.92),
-        ThresholdRow(0.85, 50, 0, 0, None),
+        ThresholdRow(0.85, 50, 40, 15, 0.99),
+        ThresholdRow(0.9, 30, 30, 12, 0.95),
     ]
 
     assert propose_threshold(rows, 0.9, 10) == 0.8
+    assert [r.status for r in rows] == [
+        "precision below the target",
+        "proposed",
+        "10 links in strata with no label",
+        "reaches the target",
+    ]
+    assert propose_threshold(rows, 0.95, 10) == 0.9
     assert propose_threshold(rows, 0.9, 25) is None
 
 
 def test_threshold_rows_skip_none_and_count_unlabelled_strata():
-    strata = [
-        {"band": "0.80-0.85", "link": "supports", "population": 40},
-        {"band": "0.80-0.85", "link": "none", "population": 400},
-    ]
+    population = {("0.80-0.85", "supports"): 40, ("0.80-0.85", "none"): 400}
 
-    (row,) = threshold_rows(strata, {})
+    (row,) = threshold_rows(population, {})
 
     assert (row.threshold, row.links, row.links_estimated, row.precision) == (
         0.8,
