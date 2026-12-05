@@ -20,6 +20,7 @@ from phases_v2.projection.argo import TARGET, project_argo
 from phases_v2.projection.fakes import FakeGraphStore
 
 PROMPT = "pair_judgement_current"
+MIXED = "pair_judgement_mixed_current"
 
 
 def _link(n, prompt=PROMPT, score=0.9, name="contradicts"):
@@ -92,6 +93,19 @@ def rows(tmp_path):
                 "quote": "less lonely",
                 "direction": "decreases",
             },
+            # A conditional statement: read from ``claims``, with its sentence.
+            {
+                **claim,
+                "claim_id": "c",
+                "source": "conditional",
+                "source_id": "item-c",
+                "kind": "conditional",
+                "statement": "If time alone, then loneliness.",
+                "direction": "if-then",
+                "paper_id": "pB",
+                "chunk_id": "cB",
+                "extraction_id": "eB",
+            },
             # A pass-1 claim of ``claims``: read from ``arguments``.
             {
                 **claim,
@@ -143,6 +157,7 @@ def rows(tmp_path):
             _judgement(3),
             _judgement(4, link="supports"),
             _judgement(5, status="failed", link=None),
+            _judgement(6, prompt=MIXED),
         ],
     )
     live.write_rows(
@@ -154,6 +169,7 @@ def rows(tmp_path):
             # Its judgement now gives another link.
             _link(4),
             _link(5),
+            _link(6, prompt=MIXED),
         ],
     )
     return live
@@ -162,16 +178,22 @@ def rows(tmp_path):
 def test_only_the_links_that_show_are_read(rows):
     reader = DatasetArgumentGraphReader(rows)
 
-    links = reader.links(PROMPT, 0.75)
+    links = reader.links([PROMPT], 0.75)
 
     assert [link["link_id"] for link in links] == ["l1"]
     assert links[0]["match_score"] == 0.9
+    both = reader.links([PROMPT, MIXED], 0.75)
+    assert [link["link_id"] for link in both] == ["l1", "l6"]
+    assert reader.links([], 0.75) == []
 
 
 def test_claims_skip_the_pass_1_ones_which_come_from_arguments(rows):
     reader = DatasetArgumentGraphReader(rows)
 
-    assert [row["claim_id"] for row in reader.claims()] == ["a", "b"]
+    claims = reader.claims()
+    assert [row["claim_id"] for row in claims] == ["a", "b", "c"]
+    assert claims[2]["kind"] == "conditional"
+    assert claims[2]["statement"] == "If time alone, then loneliness."
     [argument] = reader.arguments()
     assert argument["premises"] == [{"statement": "Rest restores", "quote": "rest"}]
     assert argument["suppositions"] == []
@@ -188,22 +210,22 @@ def test_the_projection_on_the_datasets_gives_the_paper_level_link(rows):
         reader=reader,
         store=store,
         ledger=ledger,
-        prompt_id=PROMPT,
+        prompt_ids=[PROMPT],
         min_match_score=0.75,
     )
     again = project_argo(
         reader=reader,
         store=store,
         ledger=ledger,
-        prompt_id=PROMPT,
+        prompt_ids=[PROMPT],
         min_match_score=0.75,
     )
 
     pa, pb = v.paper_argument_uri("pA"), v.paper_argument_uri("pB")
     inferred = store.triples(str(v.ARGUMENTS_INFERRED_GRAPH))
     assert (pb, v.ARGO.contradicts, pa) in inferred
-    assert report.claims == 3 and report.links == 1
-    assert len(ledger.projected_keys(TARGET)) == 3
+    assert report.claims == 4 and report.links == 1
+    assert len(ledger.projected_keys(TARGET)) == 4
     assert (again.projected, again.changed_inserted, again.inferred_inserted) == (
         0,
         0,

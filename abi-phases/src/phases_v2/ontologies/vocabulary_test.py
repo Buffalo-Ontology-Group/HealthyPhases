@@ -138,7 +138,7 @@ def test_every_term_the_argo_projection_writes_is_declared():
         reader=argo_fixture(),
         store=store,
         ledger=FakeProjectionLedger(),
-        prompt_id=ARGO_FIXTURE_PROMPT,
+        prompt_ids=(ARGO_FIXTURE_PROMPT,),
         min_match_score=ARGO_FIXTURE_SCORE,
     )
     written = store.triples(str(v.ARGUMENTS_GRAPH)) | store.triples(

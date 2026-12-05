@@ -147,7 +147,7 @@ class FakeArgumentReader:
         self.argument_rows = list(arguments or [])
         self.arguer_rows = list(arguers or [])
         self.link_rows = list(links or [])
-        self.link_filters: list[tuple[str, float]] = []
+        self.link_filters: list[tuple[tuple[str, ...], float]] = []
 
     def claims(self):
         return [dict(row) for row in self.claim_rows]
@@ -158,12 +158,12 @@ class FakeArgumentReader:
     def arguers(self):
         return [dict(row) for row in self.arguer_rows]
 
-    def links(self, prompt_id, min_match_score):
-        self.link_filters.append((prompt_id, min_match_score))
+    def links(self, prompt_ids, min_match_score):
+        self.link_filters.append((tuple(prompt_ids), min_match_score))
         return [
             dict(row)
             for row in self.link_rows
-            if row["prompt_id"] == prompt_id and row["match_score"] >= min_match_score
+            if row["prompt_id"] in prompt_ids and row["match_score"] >= min_match_score
         ]
 
 

@@ -111,14 +111,14 @@ def project_to_arguments(engine, *, dry_run: bool = False, paper_ids=None):
 def project_to_argo(engine, *, store=None, dry_run: bool = False, log=print):
     """Claims, arguments, arguers and links into the ARGO graph, then the
     blueprint rules into the inferred graph. Reads one pinned snapshot; the
-    links that show are the Disagreements search's: the current pair prompt,
+    links that show are the Disagreements search's: the current pair prompts,
     at :data:`~phases_v2.disagreements.domain.LINK_MIN_MATCH_SCORE` or more."""
     from phases_v2.disagreements.domain import LINK_MIN_MATCH_SCORE
     from phases_v2.projection.adapters.secondary.DatasetArgumentGraphReader import (
         DatasetArgumentGraphReader,
     )
     from phases_v2.projection.argo import project_argo
-    from phases_v2.prompts.pair import pair_prompt
+    from phases_v2.prompts.pair import current_pair_prompts
 
     live = DatasetRowStore(engine.services.dataset)
     return project_argo(
@@ -127,7 +127,7 @@ def project_to_argo(engine, *, store=None, dry_run: bool = False, log=print):
         if store is not None
         else TripleStoreSink(engine.services.triple_store),
         ledger=DatasetProjectionLedger(live),
-        prompt_id=pair_prompt().prompt_id,
+        prompt_ids=[prompt.prompt_id for prompt in current_pair_prompts()],
         min_match_score=LINK_MIN_MATCH_SCORE,
         dry_run=dry_run,
         log=log,

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any, Protocol
 
@@ -107,7 +108,9 @@ class ArgumentGraphReader(Protocol):
         """``arguers`` rows, ``authors`` as a list."""
         ...
 
-    def links(self, prompt_id: str, min_match_score: float) -> list[dict[str, Any]]:
-        """The ``claim_links`` rows of one pair prompt at the score or above
+    def links(
+        self, prompt_ids: Sequence[str], min_match_score: float
+    ) -> list[dict[str, Any]]:
+        """The ``claim_links`` rows of the pair prompts at the score or above
         whose judgement still gives the link (succeeded, same ARGO name)."""
         ...

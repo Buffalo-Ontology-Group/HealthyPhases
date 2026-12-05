@@ -6,15 +6,17 @@ with the names of ARGO (``ontologies/argo.ttl``) and, where ARGO has none, of
 
 ``arguments`` (:data:`~phases_v2.ontologies.vocabulary.ARGUMENTS_GRAPH`)
 
-- Each claim (a relation claim of ``claims``, or a pass-1 argument of
-  ``arguments``) is an ARGO ``sentencecontent``, with its text and quote. It
+- Each claim (a relation or a conditional statement of ``claims``, or a
+  pass-1 argument of ``arguments``) is an ARGO ``sentencecontent``, with its
+  text and quote. A conditional's text is its sentence ("If X, then Y."). It
   is ``phases-doc:stated_in`` its chunk and its paper, and
   ``phases-doc:from_extraction`` its extraction (which gives the model and the
   prompt version in the ``extractions`` graph). BFO "generically depends on"
   is not used: its bearer must be an independent continuant, and chunks and
   papers are generically dependent continuants in ``documents.ttl``.
 - Each claim is the conclusion (``hasConclusion``) of one ARGO ``argument``.
-  A relation's quote is its premise (``hasPremise``). A pass-1 argument's
+  A relation's quote is its premise (``hasPremise``); a conditional has no
+  quote, so its argument has no premise. A pass-1 argument's
   premises are its premises, each with its quote, and its suppositions are
   suppositions (``hasSupposition``); with neither, its quote is its premise.
   Premises and suppositions are sentence contents named by their chunk and
@@ -34,7 +36,7 @@ with the names of ARGO (``ontologies/argo.ttl``) and, where ARGO has none, of
   make: kind ``this_paper`` in ``arguers`` (a pass-1 argument with no
   ``arguers`` row yet keeps its own arguer), and no link that shows marks the
   claim cited. A cited claim, or one whose arguer is not known, is no part.
-- Each link of ``claim_links`` that shows (the current pair prompt, a match
+- Each link of ``claim_links`` that shows (a current pair prompt, a match
   score of :data:`~phases_v2.disagreements.domain.LINK_MIN_MATCH_SCORE` or
   more, a judgement that still gives it) is ``supports``, ``contradicts`` or
   ``undermines`` between the two claims, in its direction (both ways for
@@ -64,7 +66,7 @@ removed one by one.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -89,6 +91,7 @@ CLAIM_BATCH = 500
 TRIPLE_BATCH = 5000
 
 SOURCE_ARGUMENT = "argument"
+KIND_CONDITIONAL = "conditional"
 THIS_PAPER = "this_paper"
 CITED = "cited"
 HYPOTHESIS = "hypothesis"
@@ -272,12 +275,14 @@ def _claim_graph(
 
 
 def relation_claim(row: dict[str, Any]) -> ClaimGraph:
-    """A claim of ``claims`` (a relation): its quote is its premise."""
+    """A claim of ``claims`` (a relation, or a conditional statement): its
+    quote, if any, is its premise. A conditional's text is its sentence."""
     quote = row.get("quote")
+    conditional = row.get("kind") == KIND_CONDITIONAL and row.get("statement")
     return _claim_graph(
         row["claim_id"],
         row,
-        relation_text(row),
+        row["statement"] if conditional else relation_text(row),
         premises=[(quote, None)] if quote else [],
         suppositions=[],
         affirmed=True,
@@ -502,7 +507,7 @@ def project_argo(
     reader: ArgumentGraphReader,
     store: GraphStore,
     ledger: ProjectionLedger,
-    prompt_id: str,
+    prompt_ids: Sequence[str],
     min_match_score: float,
     dry_run: bool = False,
     claim_batch: int = CLAIM_BATCH,
@@ -511,8 +516,9 @@ def project_argo(
 ) -> ArgoReport:
     """Project the claims, arguments, arguers and links of the datasets into
     the ``arguments`` graph, then rebuild ``arguments-inferred`` from the
-    blueprint rules. ``prompt_id`` and ``min_match_score`` choose the links
-    that show, as the Disagreements search does."""
+    blueprint rules. ``prompt_ids`` (the current pair prompts) and
+    ``min_match_score`` choose the links that show, as the Disagreements
+    search does."""
     report = ArgoReport(dry_run=dry_run)
     graphs = [relation_claim(row) for row in reader.claims()]
     graphs += [argument_claim(row) for row in reader.arguments()]
@@ -534,7 +540,7 @@ def project_argo(
         report.projected += len(batch)
 
     arguers = {row["claim_id"]: row for row in reader.arguers()}
-    links = reader.links(prompt_id, min_match_score)
+    links = reader.links(prompt_ids, min_match_score)
     wanted = changing_triples(claims, arguers, links, report)
     report.changed_inserted, report.changed_removed = sync_graph(
         store,
