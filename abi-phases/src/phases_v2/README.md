@@ -727,12 +727,18 @@ run, and keeps the state in `collection_schedule_states`: no job waits in a loop
    queues `submit_collection_run` with the pinned process, requested by the schedule's
    owner, and follows that request to its end.
 
-Every error (PubMed, model, a collection above 10,000 papers, the disk, a lost Dagster run)
-puts the schedule in `failed` with a plain message; the next run is one interval after the
-start of this one. A Dagster run is lost when Dagster says it ended while its work is still
-pending or running, or when it was created before the `dagster` container started (a
-deploy recreates the container and stops its runs). Its request is then marked failed, so
-that nothing waits for it.
+Every error (PubMed, model, a collection above 10,000 papers, the disk, a lost Dagster run,
+a saved search deleted in the Library) puts the schedule in `failed` with a plain message;
+the next run is one interval after the start of this one. An unexpected error while a step
+only reads (for example a slow DuckLake) is logged and keeps the state, so the next tick
+tries again and the schedule keeps following its work.
+
+A Dagster run is lost when it is STARTED (or CANCELING) but started before the `dagster`
+container did (a deploy recreates the container and stops its runs), or when it ended more
+than 5 minutes ago while its work is still pending or running (its own result and the
+failure sensors go first). Queued runs are never lost: the run queue keeps them across a
+deploy. The request of a lost run is marked failed, so that nothing waits for it; a request
+that ended meanwhile keeps its end.
 
 ## Owners
 

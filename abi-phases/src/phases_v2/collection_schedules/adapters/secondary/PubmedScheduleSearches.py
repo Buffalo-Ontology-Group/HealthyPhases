@@ -13,12 +13,13 @@ from typing import Any
 from phases_v2.collection_schedules.interfaces import (
     RefreshIncomplete,
     RefreshResult,
+    SavedSearchMissing,
     Source,
     SourceUnavailable,
 )
 from pubmed.application.pubmed_saved_searches import ACTIVE_REQUESTS
 from pubmed.application.pubmed_service import PubmedService
-from pubmed.domain.pubmed_errors import AcquisitionError
+from pubmed.domain.pubmed_errors import AcquisitionError, PublicationNotFound
 from pubmed.domain.pubmed_errors import RefreshIncomplete as PubmedRefreshIncomplete
 
 
@@ -60,6 +61,8 @@ class PubmedScheduleSearches:
     def refresh(self, query_id: str) -> RefreshResult:
         try:
             return _result(self._saved.refresh(query_id))
+        except PublicationNotFound as missing:
+            raise SavedSearchMissing(str(missing)) from missing
         except PubmedRefreshIncomplete as partial:
             raise RefreshIncomplete(str(partial), partial.result) from partial
         except AcquisitionError as failed:
@@ -72,10 +75,17 @@ class PubmedScheduleSearches:
             for row in self._service.store.rows("run_requests", status=status)
         ]
 
-    def fail_download(self, request_id: str, message: str) -> None:
+    def fail_download(self, request_id: str, message: str) -> bool:
         rows = self._service.store.rows("run_requests", request_id=request_id)
-        if rows:
-            self._service.fail(request_id, message, rows[0].get("run_id") or "")
+        if not rows or rows[0]["status"] not in ACTIVE_REQUESTS:
+            return False
+        self._service.fail(request_id, message, rows[0].get("run_id") or "")
+        after = self._service.store.rows("run_requests", request_id=request_id)
+        return (
+            bool(after)
+            and after[0]["status"] == "failed"
+            and after[0]["error"] == message
+        )
 
 
 class UnavailableSearches:

@@ -154,6 +154,34 @@ def test_a_schedule_runs_every_day_or_every_week_only(env):
     assert created["interval_hours"] == 168
 
 
+def test_a_full_collection_gets_no_schedule_and_no_saved_search(env):
+    env.collections.max_members = 1
+    env.collections.members["ada-col"] = ["folder-1"]
+
+    with pytest.raises(ValueError, match="at most 1 members"):
+        add(env)
+
+    assert env.searches.tracked == {}
+    assert env.store.rows == {}
+
+
+def test_an_edit_that_read_the_schedule_before_a_delete_does_not_bring_it_back(env):
+    created = add(env)
+    reads = env.store.schedule
+
+    def delete_after_the_read(schedule_id):
+        found = reads(schedule_id)
+        env.store.schedule = reads
+        env.schedules.delete("ada-col", schedule_id, ADA)
+        return found
+
+    env.store.schedule = delete_after_the_read
+
+    with pytest.raises(ScheduleNotFound):
+        env.schedules.update("ada-col", created["schedule_id"], ADA, enabled=False)
+    assert env.schedules.list("ada-col", ADA) == []
+
+
 def test_pubmed_not_available_stops_the_creation_with_its_reason(env):
     env.searches.unavailable = True
     with pytest.raises(SourceUnavailable, match="NCBI"):

@@ -488,3 +488,32 @@ def test_the_schedule_sensor_moves_the_cycle_on_with_the_dagster_instance(
         )
     cycle.refresh.assert_called_once_with("sched-1", "cycle-1")
     assert built[-1] == (entrypoint.engine, None)
+
+
+def test_the_failure_sensor_accepts_a_request_that_already_ended():
+    from phases_v2.orchestrations.PhasesV2Orchestration import record_failure
+    from phases_v2.requests.domain import mark_failed, submit
+    from phases_v2.requests.fakes import FakeRequestStore
+
+    store = FakeRequestStore()
+    request = submit(
+        store,
+        locations=["dataset:collection:c1"],
+        chunker_id="window_1_abc",
+        prompt_ids=["claims_abc"],
+        model_id="openai/gpt-4.1-mini",
+    )
+    mark_failed(store, request.request_id, "lost during a deploy")
+
+    assert record_failure(store, request.request_id, "the run failed") is False
+    assert store.get(request.request_id).error == "lost during a deploy"
+
+    other = submit(
+        store,
+        locations=["dataset:collection:c1"],
+        chunker_id="window_1_abc",
+        prompt_ids=["claims_abc"],
+        model_id="openai/gpt-4.1-mini",
+    )
+    assert record_failure(store, other.request_id, "the run failed") is True
+    assert store.get(other.request_id).error == "the run failed"

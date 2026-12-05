@@ -374,6 +374,12 @@ class AppResources:
         self._limit(members)
         return self.with_owner(self._save(current, members=members), actor)
 
+    def check_room(self, collection_id: str, adding: int = 1) -> None:
+        """Refuse, as adding them would, ``adding`` more members than fit."""
+        members = self.collection(collection_id)["members"]
+        if len(members) + adding > MAX_MEMBERS:
+            self._limit([*members, *([{}] * adding)])
+
     def remove_member(
         self, collection_id: str, member_id: str, actor: Actor = NOBODY
     ) -> dict[str, Any]:

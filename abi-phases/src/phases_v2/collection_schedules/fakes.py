@@ -108,8 +108,11 @@ class FakeSearches:
         ]
 
     def fail_download(self, request_id, message):
+        if self.downloads.get(request_id) not in ("pending", "running"):
+            return False
         self.downloads[request_id] = "failed"
         self.failed[request_id] = message
+        return True
 
 
 def incomplete(result: RefreshResult) -> RefreshIncomplete:
@@ -132,6 +135,7 @@ class FakeCollections:
     owners: dict[str, str | None] = field(default_factory=dict)
     archived: set[str] = field(default_factory=set)
     members: dict[str, list[str]] = field(default_factory=dict)
+    max_members: int = 500
 
     def _known(self, collection_id):
         if collection_id not in self.owners or collection_id in self.archived:
@@ -147,6 +151,12 @@ class FakeCollections:
     def changeable(self, collection_id, actor):
         if not self.can_change(collection_id, actor):
             raise NotAllowed("Only the owner changes this collection.")
+
+    def check_room(self, collection_id):
+        if len(self.members.get(collection_id, [])) >= self.max_members:
+            raise ValueError(
+                f"A collection can hold at most {self.max_members} members."
+            )
 
     def add_search(self, collection_id, query_id, actor):
         self.changeable(collection_id, actor)
@@ -234,7 +244,11 @@ class FakePipeline:
         return RequestState(r["status"], r["error"])
 
     def fail(self, request_id, message):
-        self.requests[request_id].update(status=REQUEST_FAILED, error=message)
+        request = self.requests[request_id]
+        if request["status"] not in (REQUEST_PENDING, REQUEST_RUNNING):
+            return False
+        request.update(status=REQUEST_FAILED, error=message)
+        return True
 
     def finish(self, request_id, status="succeeded", error=""):
         self.requests[request_id].update(status=status, error=error)
@@ -251,8 +265,16 @@ class FakeMonitor:
     """Which runs are lost, by (kind, key)."""
 
     lost_runs: set[tuple[str, str]] = field(default_factory=set)
+    #: Called during the check, to end the work just then (a race).
+    meanwhile: dict[tuple[str, str], Any] = field(default_factory=dict)
+    #: Raised by every check, as a Dagster storage error would be.
+    error: Exception | None = None
 
     def lost(self, kind, key):
+        if self.error is not None:
+            raise self.error
+        if (kind, key) in self.meanwhile:
+            self.meanwhile.pop((kind, key))()
         return (kind, key) in self.lost_runs
 
 

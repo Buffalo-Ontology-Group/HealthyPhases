@@ -14,6 +14,7 @@ from naas_abi_core.services.dataset.adapters.secondary.DatasetSecondaryAdapterDu
 from naas_abi_core.services.dataset.DatasetService import DatasetService
 
 from phases_v2.collection_schedules.adapters.secondary.DagsterRunMonitor import (
+    ENDED_GRACE_SECONDS,
     TAGS,
     DagsterRunMonitor,
     container_started_at,
@@ -35,6 +36,7 @@ from phases_v2.collection_schedules.interfaces import (
     REFRESH,
     Process,
     RefreshIncomplete,
+    SavedSearchMissing,
     Schedule,
     ScheduleNotFound,
     ScheduleState,
@@ -55,24 +57,40 @@ BOOT = NOW.timestamp()
 # -- lost Dagster runs -----------------------------------------------------------
 
 
+LATER = BOOT + 3600
+GRACE = ENDED_GRACE_SECONDS
+
+
 @pytest.mark.parametrize(
-    ("status", "created", "booted", "lost"),
+    ("status", "started", "ended", "booted", "lost"),
     [
-        (None, None, BOOT, False),  # not started yet: its sensor starts it
-        ("STARTED", BOOT + 60, BOOT, False),  # running in this container
-        ("STARTING", BOOT + 60, BOOT, False),
-        ("QUEUED", BOOT + 60, BOOT, False),
-        ("STARTED", BOOT - 60, BOOT, True),  # its container is gone
-        ("NOT_STARTED", BOOT - 60, BOOT, True),
-        ("CANCELING", BOOT - 60, BOOT, True),
-        ("SUCCESS", BOOT + 60, BOOT, True),  # ended without its result
-        ("FAILURE", BOOT + 60, BOOT, True),
-        ("CANCELED", BOOT + 60, BOOT, True),
-        ("STARTED", BOOT - 60, None, False),  # start of the container unknown
+        # No run yet: its sensor starts it.
+        (None, None, None, BOOT, False),
+        # Waiting in the run queue, which a deploy keeps: Dagster starts it.
+        ("QUEUED", None, None, BOOT, False),
+        ("NOT_STARTED", None, None, BOOT, False),
+        ("STARTING", None, None, BOOT, False),
+        ("MANAGED", None, None, BOOT, False),
+        # Working in this container.
+        ("STARTED", BOOT + 60, None, BOOT, False),
+        ("CANCELING", BOOT + 60, None, BOOT, False),
+        # Working in a container that a deploy removed.
+        ("STARTED", BOOT - 60, None, BOOT, True),
+        ("CANCELING", BOOT - 60, None, BOOT, True),
+        # The start of the container is not known: never lost on that ground.
+        ("STARTED", BOOT - 60, None, None, False),
+        # Ended: its own result or its failure sensor goes first.
+        ("SUCCESS", BOOT, LATER - 10, BOOT, False),
+        ("FAILURE", BOOT, LATER - 10, BOOT, False),
+        ("CANCELED", BOOT, LATER - 10, BOOT, False),
+        ("FAILURE", BOOT, LATER - GRACE, BOOT, True),
+        ("CANCELED", BOOT, LATER - GRACE, BOOT, True),
+        ("SUCCESS", BOOT, LATER - GRACE, BOOT, True),
+        ("FAILURE", BOOT, None, BOOT, False),
     ],
 )
-def test_the_lost_run_rule(status, created, booted, lost):
-    assert is_lost(status, created, booted) is lost
+def test_the_lost_run_rule(status, started, ended, booted, lost):
+    assert is_lost(status, started, ended, booted, LATER) is lost
 
 
 class Instance:
@@ -85,32 +103,51 @@ class Instance:
         return self.records
 
 
-def record(status, created):
+def record(status, created, started=None, ended=None, updated=None):
     import dagster as dg
 
     return SimpleNamespace(
         dagster_run=SimpleNamespace(status=dg.DagsterRunStatus(status)),
-        create_timestamp=created,
+        create_timestamp=datetime.fromtimestamp(created, tz=UTC),
+        start_time=started,
+        end_time=ended,
+        update_timestamp=datetime.fromtimestamp(updated or created, tz=UTC),
+    )
+
+
+def monitor(*records):
+    instance = Instance(list(records))
+    return instance, DagsterRunMonitor(
+        instance, booted_at=lambda: BOOT, clock=lambda: LATER
     )
 
 
 def test_the_monitor_finds_the_newest_run_by_the_tag_of_its_work():
-    instance = Instance(
-        [record("STARTED", datetime.fromtimestamp(BOOT - 3600, tz=UTC))]
-    )
-    monitor = DagsterRunMonitor(instance, booted_at=lambda: BOOT)
+    instance, watch = monitor(record("STARTED", BOOT - 7200, started=BOOT - 3600))
 
-    assert monitor.lost(PIPELINE, "request-1") is True
-    assert monitor.lost(DOWNLOAD, "dl-1") is True
-    assert monitor.lost(REFRESH, "cycle-1") is True
+    assert watch.lost(PIPELINE, "request-1") is True
+    assert watch.lost(DOWNLOAD, "dl-1") is True
+    assert watch.lost(REFRESH, "cycle-1") is True
     assert instance.filters == [
         ({"phases_v2/request_id": "request-1"}, 1),
         ({"pubmed/request_id": "dl-1"}, 1),
         ({"phases_v2/schedule_cycle": "cycle-1"}, 1),
     ]
-    assert DagsterRunMonitor(Instance([]), lambda: BOOT).lost(PIPELINE, "r") is False
-    alive = Instance([record("STARTED", datetime.fromtimestamp(BOOT + 5, tz=UTC))])
-    assert DagsterRunMonitor(alive, lambda: BOOT).lost(PIPELINE, "r") is False
+    assert monitor()[1].lost(PIPELINE, "r") is False
+
+
+def test_a_queued_run_created_before_the_deploy_and_started_after_is_alive():
+    _, watch = monitor(record("STARTED", BOOT - 7200, started=BOOT + 30))
+    assert watch.lost(PIPELINE, "r") is False
+
+
+def test_an_ended_run_counts_from_its_end_or_its_last_change():
+    _, recent = monitor(record("FAILURE", BOOT, started=BOOT, ended=LATER - 60))
+    _, old = monitor(record("FAILURE", BOOT, started=BOOT, ended=LATER - GRACE))
+    _, no_end = monitor(record("CANCELED", BOOT, updated=LATER - GRACE - 1))
+    assert recent.lost(PIPELINE, "r") is False
+    assert old.lost(PIPELINE, "r") is True
+    assert no_end.lost(PIPELINE, "r") is True
 
 
 def test_the_tags_are_those_that_the_runs_carry():
@@ -229,8 +266,11 @@ def test_pubmed_counts_tracks_refreshes_and_follows_downloads():
 
     assert (result.matches, result.members_added, result.downloads_queued) == (5, 5, 5)
     assert searches.active_downloads() == result.request_ids
-    searches.fail_download(result.request_ids[0], "lost")
+    assert searches.fail_download(result.request_ids[0], "lost") is True
     assert searches.active_downloads() == []
+    # A request that ended keeps its end.
+    assert searches.fail_download(result.request_ids[0], "lost again") is False
+    assert searches.fail_download("no-such-request", "lost") is False
     failed = publisher.store.rows("run_requests")[0]
     assert (failed["status"], failed["error"]) == ("failed", "lost")
     assert len(publisher.store.rows("queries")) == 1
@@ -257,6 +297,12 @@ def test_pubmed_failures_become_source_unavailable():
     publisher.source.error = AcquisitionError("HTTP 503")
     with pytest.raises(SourceUnavailable, match="HTTP 503"):
         searches.count(Source("solitude"))
+
+
+def test_a_saved_search_that_is_gone_is_said_so():
+    _publisher, searches = pubmed()
+    with pytest.raises(SavedSearchMissing):
+        searches.refresh("00000000-0000-0000-0000-000000000000")
 
 
 def test_without_pubmed_every_use_says_why():

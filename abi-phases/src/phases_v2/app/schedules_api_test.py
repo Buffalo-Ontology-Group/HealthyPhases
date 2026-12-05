@@ -251,6 +251,26 @@ def test_invalid_schedules_are_refused_with_the_reason(env):
     assert ok(env.ada.get(url(env)))["schedules"] == []
 
 
+def test_a_full_collection_refuses_a_schedule_before_any_write(env, monkeypatch):
+    monkeypatch.setattr("phases_v2.app.app_resources.MAX_MEMBERS", 1)
+    add(env)
+    saved = len(env.publisher.store.rows("queries"))
+
+    response = env.ada.post(
+        url(env),
+        json={
+            "source": {"query": "loneliness"},
+            "process": process(),
+            "interval_hours": 24,
+        },
+    )
+
+    assert response.status_code == 422, response.text
+    assert "at most 1 members" in response.json()["detail"]
+    assert len(env.publisher.store.rows("queries")) == saved
+    assert len(ok(env.ada.get(url(env)))["schedules"]) == 1
+
+
 def test_pubmed_not_available_is_a_502_with_the_reason(env):
     env.ncbi.down = True
     response = env.ada.post(url(env, "count"), json={"query": "solitude"})

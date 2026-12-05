@@ -389,17 +389,33 @@ def run_failure_sensor(context: dg.RunFailureSensorContext):
     if not request_id:
         return
 
-    from phases_v2.requests.domain import mark_failed
     from phases_v2.requests.factory import request_store
 
     engine = _engine()
     if not engine.services.dataset_available():
         return
-    mark_failed(
+    record_failure(
         request_store(engine),
         request_id,
         context.failure_event.message or "the run failed",
     )
+
+
+def record_failure(store, request_id: str, error: str) -> bool:
+    """Mark the request failed. False when it had already ended.
+
+    Something can record the end of the request first, for example a
+    collection schedule that found its run lost: that end stands, and the
+    failure sensor's tick does not fail on it.
+    """
+    from phases_v2.requests.domain import mark_failed
+    from phases_v2.requests.interfaces import InvalidTransition
+
+    try:
+        mark_failed(store, request_id, error)
+    except InvalidTransition:
+        return False
+    return True
 
 
 # --------------------------------------------------------------------------

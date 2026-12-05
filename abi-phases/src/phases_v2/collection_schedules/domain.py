@@ -201,6 +201,7 @@ class CollectionSchedules:
         self._collections.changeable(collection_id, actor)
         check_interval(interval_hours)
         self._process.check(collection_id, process)
+        self._collections.check_room(collection_id)
         matches = self._searches.count(source)
         if matches > LARGE_SOURCE and not accept_large:
             raise LargeSource(matches)
@@ -250,6 +251,8 @@ class CollectionSchedules:
             self._process.check(collection_id, process)
             changes.update(process=process, process_changed_at=now)
         updated = replace(current, updated_at=now, **changes)
+        # A delete saved since the read above stands: never write it back.
+        self._own(collection_id, schedule_id)
         self._store.save(updated)
         return view(updated, self._store.state(schedule_id), True)
 

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
+
 from phases_v2.requests.interfaces import (
     PENDING,
     RUNNING,
@@ -30,7 +32,10 @@ class FakeRequestStore:
         return [r for r in self.requests.values() if r.status == PENDING]
 
     def active(self) -> list[RunRequest]:
-        return [r for r in self.requests.values() if r.status in (PENDING, RUNNING)]
+        active = [r for r in self.requests.values() if r.status in (PENDING, RUNNING)]
+        return sorted(
+            active, key=lambda r: r.requested_at or datetime.min.replace(tzinfo=UTC)
+        )
 
     def recent(self, limit: int = 50, requested_by=None) -> list[RunRequest]:
         found = list(self.requests.values())

@@ -29,6 +29,9 @@ class AppCollections:
         collection = self._resources.collection(collection_id)
         return bool(self._resources.with_owner(collection, actor)["can_change"])
 
+    def check_room(self, collection_id: str) -> None:
+        self._resources.check_room(collection_id)
+
     def add_search(self, collection_id: str, query_id: str, actor: Actor) -> None:
         self._resources.add_members(
             collection_id,
@@ -87,12 +90,13 @@ class AppPipeline:
         request = self._requests.get(request_id)
         return RequestState(request.status, request.error or "")
 
-    def fail(self, request_id: str, message: str) -> None:
+    def fail(self, request_id: str, message: str) -> bool:
         try:
             mark_failed(self._requests, request_id, message)
         except InvalidTransition:
             # Its run recorded an end meanwhile: that end stands.
-            pass
+            return False
+        return True
 
 
 def _inputs(collection_id: str, process: Process) -> dict[str, Any]:

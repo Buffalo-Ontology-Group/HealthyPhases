@@ -11,6 +11,7 @@ from phases_v2.collection_schedules.cycle import (
     LOST_PIPELINE,
     LOST_REFRESH,
     LOST_REQUEST,
+    SEARCH_GONE,
     ScheduleCycle,
 )
 from phases_v2.collection_schedules.domain import CollectionSchedules
@@ -33,6 +34,7 @@ from phases_v2.collection_schedules.interfaces import (
     Launch,
     Process,
     RefreshResult,
+    SavedSearchMissing,
     Source,
     SourceUnavailable,
 )
@@ -542,15 +544,128 @@ def test_a_deleted_schedule_stops_even_during_its_refresh(env):
     assert env.cycle.tick() == []
 
 
-def test_an_unexpected_error_fails_the_run_with_its_message(env, caplog):
+# -- errors and races ---------------------------------------------------------
+
+
+def test_a_read_error_keeps_the_state_and_the_next_tick_tries_again(env, caplog):
     refreshed(env)
+    papers = env.pipeline.papers
 
     def broken(collection_id):
         raise RuntimeError("catalog connection reset")
 
     env.pipeline.papers = broken
     env.cycle.tick()
+    assert state(env).status == "downloading"
+    assert "tries again" in caplog.text
+
+    env.pipeline.papers = papers
+    env.cycle.tick()
+    assert state(env).status == "running"
+
+
+def test_the_run_keeps_following_its_request_through_a_read_error(env):
+    refreshed(env)
+    env.cycle.tick()
+    request_id = state(env).request_id
+    env.monitor.error = RuntimeError("Dagster run storage timed out")
+    env.pipeline.requests[request_id]["status"] = "running"
+
+    env.cycle.tick()
+    assert state(env).status == "running"
+
+    env.monitor.error = None
+    env.pipeline.finish(request_id)
+    env.cycle.tick()
+    assert state(env).status == "succeeded"
+    assert state(env).completed_request_id == request_id
+
+
+def test_an_error_while_queueing_fails_the_run(env):
+    refreshed(env)
+
+    def broken(collection_id, process, requested_by):
+        raise RuntimeError("commit conflict")
+
+    env.pipeline.submit = broken
+    env.cycle.tick()
 
     assert state(env).status == "failed"
-    assert "catalog connection reset" in state(env).error
-    assert "Collection schedule" in caplog.text
+    assert "could not be queued: commit conflict" in state(env).error
+
+
+def test_a_refused_submission_keeps_why_there_was_new_work(env):
+    env.pipeline.submit_error = (
+        "The selected model_id is unavailable on this deployment"
+    )
+    refreshed(env)
+    env.cycle.tick()
+
+    assert state(env).status == "failed"
+    assert state(env).work_reason == "No scheduled run has completed yet."
+
+
+def test_a_saved_search_deleted_in_the_library_fails_with_what_to_do(env):
+    refreshed(env, SavedSearchMissing(env.query_id))
+
+    assert state(env).status == "failed"
+    assert state(env).error == SEARCH_GONE
+    next_day(env)
+    assert len(env.cycle.tick()) == 1
+
+
+def test_an_unexpected_refresh_error_is_recorded_then_raised(env):
+    env.searches.next_refresh = RuntimeError("store write failed")
+    launch = env.cycle.tick()[0]
+
+    with pytest.raises(RuntimeError, match="store write failed"):
+        env.cycle.refresh(launch.schedule_id, launch.cycle_id)
+
+    assert state(env).status == "failed"
+    assert "store write failed" in state(env).error
+    # Nothing blocks the other schedules.
+    assert env.cycle.tick() == []
+
+
+def test_a_refresh_that_ends_during_the_check_is_not_lost(env):
+    launch = env.cycle.tick()[0]
+    key = (REFRESH, launch.cycle_id)
+    env.monitor.lost_runs.add(key)
+    env.monitor.meanwhile[key] = lambda: env.cycle.refresh(
+        launch.schedule_id, launch.cycle_id
+    )
+
+    env.cycle.tick()
+
+    assert state(env).status == "downloading"
+    assert state(env).error == ""
+
+
+def test_a_phase_v2_run_that_succeeds_during_the_check_is_completed(env):
+    refreshed(env)
+    env.cycle.tick()
+    request_id = state(env).request_id
+    env.pipeline.requests[request_id]["status"] = "running"
+    key = (PIPELINE, request_id)
+    env.monitor.lost_runs.add(key)
+    env.monitor.meanwhile[key] = lambda: env.pipeline.finish(request_id)
+
+    env.cycle.tick()
+
+    assert state(env).status == "succeeded"
+    assert state(env).completed_request_id == request_id
+    assert env.pipeline.requests[request_id]["status"] == "succeeded"
+
+
+def test_a_download_that_ends_during_the_check_is_not_lost(env):
+    refreshed(env, RefreshResult(matches=321, request_ids=["dl-1"]))
+    key = (DOWNLOAD, "dl-1")
+    env.monitor.lost_runs.add(key)
+    env.monitor.meanwhile[key] = lambda: env.searches.downloads.update(
+        {"dl-1": "succeeded"}
+    )
+
+    env.cycle.tick()
+
+    assert env.searches.failed == {}
+    assert state(env).status == "running"

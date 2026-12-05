@@ -45,6 +45,7 @@ from phases_v2.collection_schedules.interfaces import (
     REFRESH,
     REFRESHING,
     REQUEST_FAILED,
+    REQUEST_PENDING,
     REQUEST_SUCCEEDED,
     RUNNING,
     SUCCEEDED,
@@ -56,6 +57,7 @@ from phases_v2.collection_schedules.interfaces import (
     RefreshIncomplete,
     RefreshResult,
     RunMonitor,
+    SavedSearchMissing,
     Schedule,
     ScheduleCollections,
     ScheduleNotFound,
@@ -66,25 +68,37 @@ from phases_v2.collection_schedules.interfaces import (
 
 logger = logging.getLogger(__name__)
 
-#: What a lost Dagster run means for the user.
+#: What a lost Dagster run means for the user. A run is lost when it ended
+#: without its result, or when a deploy stopped it.
 LOST_REFRESH = (
-    "The PubMed refresh stopped before it ended, for example because Dagster "
-    "restarted during a deploy. The next run tries again."
+    "The PubMed refresh stopped before it recorded its result, for example "
+    "because it was canceled or Dagster restarted during a deploy. The next run "
+    "tries again."
 )
 LOST_DOWNLOAD = (
-    "A PDF download stopped before it ended, for example because Dagster "
-    "restarted during a deploy. The next run downloads the missing PDFs."
+    "A PDF download stopped before it recorded its result, for example because "
+    "it was canceled or Dagster restarted during a deploy. The next run "
+    "downloads the missing PDFs."
 )
 LOST_PIPELINE = (
-    "The Phase v2 run stopped before it ended, for example because Dagster "
-    "restarted during a deploy. The next run queues it again, and it skips the "
-    "work that is already done."
+    "The Phase v2 run stopped before it recorded its result, for example "
+    "because it was canceled or Dagster restarted during a deploy. The next run "
+    "queues it again, and that run skips the work that is already done."
 )
 #: Recorded on a request whose Dagster run was lost.
 LOST_REQUEST = (
-    "The Dagster run of this request stopped before it ended, for example "
-    "because Dagster restarted during a deploy."
+    "The Dagster run of this request stopped before it recorded its result, for "
+    "example because it was canceled or Dagster restarted during a deploy."
 )
+SEARCH_GONE = (
+    "The PubMed saved search of this schedule is gone, for example because it "
+    "was deleted in the Library. Delete this schedule and add it again."
+)
+REQUEST_ENDED = (REQUEST_SUCCEEDED, REQUEST_FAILED)
+
+
+class SubmitFailed(RuntimeError):
+    """The Phase v2 run could not be queued. The message says why."""
 
 
 def _now() -> datetime:
@@ -187,6 +201,14 @@ class ScheduleCycle:
         )
 
     def _advance(self, schedule: Schedule, state: ScheduleState) -> list[Launch]:
+        """Do the step of ``state``. Errors are handled in three ways.
+
+        A refusal in plain words (``ValueError``, ``SourceUnavailable``) and
+        any error of the submission fail the run. Any other error while the
+        step only reads (storage slow, Dagster storage error) leaves the state
+        as it is, so the next tick tries again and the schedule keeps
+        following its work. A failure is recorded on the newest saved state.
+        """
         try:
             if state.status == REFRESHING:
                 return self._refreshing(schedule, state)
@@ -196,41 +218,45 @@ class ScheduleCycle:
                 self._waiting(schedule, state)
             elif state.status == RUNNING:
                 self._running(state)
-        except (ValueError, SourceUnavailable) as refused:
-            self._store.save_state(self._failed(state, str(refused)))
-        except Exception as unexpected:  # noqa: BLE001 - recorded, and logged in full
+        except (ValueError, SourceUnavailable, SubmitFailed) as refused:
+            self._fail_latest(state, str(refused))
+        except Exception:
             logger.exception(
-                "Collection schedule %s failed in step %s",
+                "Collection schedule %s: step %s stopped on an error. Its state "
+                "stays as it is, and the next tick tries again.",
                 schedule.schedule_id,
                 state.status,
             )
-            self._store.save_state(
-                self._failed(
-                    state,
-                    f"The run stopped on an unexpected error: {unexpected}. "
-                    "The next run tries again.",
-                )
-            )
         return []
+
+    def _fail_latest(self, state: ScheduleState, error: str) -> None:
+        latest = self._store.state(state.schedule_id) or state
+        if latest.cycle_id == state.cycle_id and latest.status in ACTIVE:
+            self._store.save_state(self._failed(latest, error))
 
     def _refreshing(self, schedule: Schedule, state: ScheduleState) -> list[Launch]:
         if self._lost(REFRESH, state.cycle_id):
-            self._store.save_state(self._failed(state, LOST_REFRESH))
+            # The job saves its result before its run ends: read it again.
+            latest = self._store.state(schedule.schedule_id)
+            if latest == state:
+                self._store.save_state(self._failed(state, LOST_REFRESH))
             return []
         return [Launch(schedule.schedule_id, state.cycle_id)]
 
     def _downloading(self, schedule: Schedule, state: ScheduleState) -> None:
         # A lost request of another source stops the PubMed queue, so every
         # active request is checked, not only the schedule's own.
-        active = self._searches.active_downloads()
-        lost = {rid for rid in active if self._lost(DOWNLOAD, rid)}
-        for request_id in sorted(lost):
-            self._searches.fail_download(request_id, LOST_REQUEST)
         ours = set(state.download_request_ids)
-        if ours & lost:
+        lost_ours = False
+        for request_id in self._searches.active_downloads():
+            if self._lost(DOWNLOAD, request_id):
+                # False when the request ended meanwhile: its end stands.
+                recorded = self._searches.fail_download(request_id, LOST_REQUEST)
+                lost_ours = lost_ours or (recorded and request_id in ours)
+        if lost_ours:
             self._store.save_state(self._failed(state, LOST_DOWNLOAD))
             return
-        if ours & (set(active) - lost):
+        if ours & set(self._searches.active_downloads()):
             return
         current = self._pipeline.papers(schedule.collection_id)
         completed = (
@@ -252,26 +278,52 @@ class ScheduleCycle:
         busy = False
         for request_id in self._pipeline.active():
             if self._lost(PIPELINE, request_id):
+                # Recorded as failed now, or it ended meanwhile: either way it
+                # is not active any more.
                 self._pipeline.fail(request_id, LOST_REQUEST)
             else:
                 busy = True
         if busy:
             return
-        request_id = self._pipeline.submit(
-            schedule.collection_id, schedule.process, schedule.owner_id
-        )
+        try:
+            request_id = self._pipeline.submit(
+                schedule.collection_id, schedule.process, schedule.owner_id
+            )
+        except (ValueError, SourceUnavailable):
+            raise
+        except Exception as failed:
+            logger.exception(
+                "Collection schedule %s: the Phase v2 run could not be queued",
+                schedule.schedule_id,
+            )
+            raise SubmitFailed(
+                f"The Phase v2 run could not be queued: {failed}. "
+                "The next run tries again."
+            ) from failed
         self._store.save_state(
             replace(
                 state,
                 status=RUNNING,
                 request_id=request_id,
-                request_status="pending",
+                request_status=REQUEST_PENDING,
                 submitted_at=self._clock(),
             )
         )
 
     def _running(self, state: ScheduleState) -> None:
         request = self._pipeline.request(state.request_id)
+        if request.status not in REQUEST_ENDED and self._lost(
+            PIPELINE, state.request_id
+        ):
+            if self._pipeline.fail(state.request_id, LOST_REQUEST):
+                self._store.save_state(
+                    self._failed(
+                        replace(state, request_status=REQUEST_FAILED), LOST_PIPELINE
+                    )
+                )
+                return
+            # The run recorded its end meanwhile: follow that end.
+            request = self._pipeline.request(state.request_id)
         if request.status == REQUEST_SUCCEEDED:
             self._store.save_state(
                 replace(
@@ -291,13 +343,6 @@ class ScheduleCycle:
                     "The next run queues it again.",
                 )
             )
-        elif self._lost(PIPELINE, state.request_id):
-            self._pipeline.fail(state.request_id, LOST_REQUEST)
-            self._store.save_state(
-                self._failed(
-                    replace(state, request_status=REQUEST_FAILED), LOST_PIPELINE
-                )
-            )
         elif request.status != state.request_status:
             self._store.save_state(replace(state, request_status=request.status))
 
@@ -308,7 +353,8 @@ class ScheduleCycle:
 
         Does nothing (``None``) unless the run is still at this step: a job
         started twice, or one whose run the sensor already marked lost,
-        changes nothing.
+        changes nothing. Every error is recorded on the run in plain words;
+        an unexpected one is raised again after that, so the job fails too.
         """
         state = self._store.state(schedule_id)
         if state is None or state.status != REFRESHING or state.cycle_id != cycle_id:
@@ -319,6 +365,7 @@ class ScheduleCycle:
             return None
         if schedule.deleted_at is not None:
             return None
+        unexpected: Exception | None = None
         try:
             result = self._searches.refresh(schedule.query_id)
         except RefreshIncomplete as partial:
@@ -328,6 +375,15 @@ class ScheduleCycle:
             )
         except SourceUnavailable as unavailable:
             done = self._failed(state, f"PubMed is not available: {unavailable}")
+        except SavedSearchMissing:
+            done = self._failed(state, SEARCH_GONE)
+        except Exception as error:  # noqa: BLE001 - recorded, then raised again
+            unexpected = error
+            done = self._failed(
+                state,
+                f"The PubMed refresh stopped on an unexpected error: {error}. "
+                "The next run tries again.",
+            )
         else:
             done = replace(self._with(state, result), status=DOWNLOADING)
         # The sensor may have marked the run lost meanwhile: keep its word.
@@ -335,6 +391,8 @@ class ScheduleCycle:
         if latest is None or latest.status != REFRESHING or latest.cycle_id != cycle_id:
             return None
         self._store.save_state(done)
+        if unexpected is not None:
+            raise unexpected
         return done
 
     # -- helpers ------------------------------------------------------------

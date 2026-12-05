@@ -66,6 +66,10 @@ class SourceUnavailable(RuntimeError):
     """PubMed could not answer. The message says why, in plain words."""
 
 
+class SavedSearchMissing(LookupError):
+    """The tracked saved search of a schedule does not exist any more."""
+
+
 class RefreshIncomplete(SourceUnavailable):
     """PubMed failed part way through a refresh. ``result`` holds what it did."""
 
@@ -240,8 +244,12 @@ class PubmedSearches(Protocol):
         """
         ...
 
-    def fail_download(self, request_id: str, message: str) -> None:
-        """Record a download request as failed, when its run was lost."""
+    def fail_download(self, request_id: str, message: str) -> bool:
+        """Record a download request as failed, when its run was lost.
+
+        False when the request was not pending or running any more: the end
+        that its run recorded stands.
+        """
         ...
 
 
@@ -258,6 +266,10 @@ class ScheduleCollections(Protocol):
 
     def can_change(self, collection_id: str, actor: Actor) -> bool:
         """Whether ``actor`` may change the collection. ``KeyError`` as above."""
+        ...
+
+    def check_room(self, collection_id: str) -> None:
+        """Raise ``ValueError`` in plain words when no member can be added."""
         ...
 
     def add_search(self, collection_id: str, query_id: str, actor: Actor) -> None:
@@ -311,8 +323,12 @@ class Pipeline(Protocol):
 
     def request(self, request_id: str) -> RequestState: ...
 
-    def fail(self, request_id: str, message: str) -> None:
-        """Record the request as failed, when its run was lost."""
+    def fail(self, request_id: str, message: str) -> bool:
+        """Record the request as failed, when its run was lost.
+
+        False when the request had ended already: the end that its run
+        recorded stands.
+        """
         ...
 
 
