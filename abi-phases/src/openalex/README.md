@@ -44,8 +44,9 @@ All tables use the existing DatasetService catalog, namespace `openalex`. Shapes
 | `paper_enrichments` | `pmid` | Exact-match outcome, input DOI, work link, citation/topic/institution projection and check timestamps |
 | `run_requests` | `request_id` | Private queue, source snapshot, request budget and progress |
 | `request_results` | `request_id`, `pmid` | Private completed-paper checkpoints |
+| `missing_works` | `work_id` | Cited works that a batch call asked for and OpenAlex did not return |
 
-PubMed reads the optional `paper_enrichments` projection via DatasetService, filtered to contract version 1. OpenAlex reads only `pubmed.queries`, `pubmed.query_papers` and `pubmed.papers`; neither module imports the other's application code. The existing shared catalog is the integration boundary. PubMed records and artifact locations are never overwritten. No new persistence service or cross-domain RPC is introduced.
+PubMed reads the optional `paper_enrichments` projection via DatasetService, filtered to contract version 1. Phase v2's arguers stage reads `paper_enrichments` and `works` (authorships, references) the same way. OpenAlex reads only `pubmed.queries`, `pubmed.query_papers`, `pubmed.papers` and, to keep the members with a PDF, `pubmed.artifacts`; neither module imports the other's application code. The existing shared catalog is the integration boundary. PubMed records and artifact locations are never overwritten. No new persistence service or cross-domain RPC is introduced.
 
 ## Dagster and recovery
 
@@ -54,6 +55,24 @@ The `openalex_enrichment_sensor` polls every 30 seconds and submits one pending 
 A request pins the PubMed catalog snapshot captured at submission and pages its members by PMID. Keep that snapshot until the request completes; expiring it prevents continuation. Completed per-paper outcomes allow recovery if the worker stops after publishing metadata but before advancing its cursor. The source API itself is live, so a large request does not represent a single OpenAlex point-in-time snapshot.
 
 The daemon and worker must share the same configured catalog. Enabling the sensor alone does not create requests. Phase v2 scheduling, graph/vector updates, automatic enrichment of new PubMed arrivals, and fuzzy/manual identity resolution are outside this version.
+
+## Cited works
+
+An enriched paper's work lists the OpenAlex ids of the works it cites (`referenced_work_ids`). Phase v2 matches an author-year citation ("Smith et al., 2010") against them (see the arguers section of `phases_v2/README.md`), so these works must be in `works`. `application/openalex_cited_works.py` fetches them:
+
+- It reads the referenced ids of the enriched papers in scope (every one, the PMIDs given, or a saved query's members, with `--with-pdf` only those with a ready PDF), and leaves out the ids already in `works` and in `missing_works`.
+- It asks for 50 ids a call (`GET /works?filter=openalex:W1|W2|...`), with the source's rate limit, retries, timeout, redirect checks and credentials, as the enrichment does. An id that OpenAlex does not return (merged, deleted or never indexed) goes to `missing_works`; `--retry-missing` asks for those again.
+- Before any call it prints its estimate (ids to fetch, calls) and stops when the calls are above `--max-requests` (default 300). Every HTTP attempt, retries and redirects included, counts against that allowance; when it is used up, or OpenAlex fails, the run writes what it fetched and stops with exit code 1. The next run goes on from there.
+- It writes every 500 ids: the works first, then the missing ids. A re-run on the same data makes no call and writes no row.
+
+```sh
+uv run abi run script src/openalex/openalex_cited_works.py -- \
+    --query-id <uuid> --with-pdf --dry-run          # the estimate; no call
+uv run abi run script src/openalex/openalex_cited_works.py -- \
+    --query-id <uuid> --with-pdf [--max-requests 300] [--retry-missing]
+```
+
+OpenAlex charges each call against a daily allowance (in 2026-12: USD 0.0001 a call; USD 1 a day with a key, about 10,000 calls; USD 0.10 a day for all callers of one address without a key). The response headers `X-RateLimit-Remaining` and `X-RateLimit-Remaining-USD` show what is left. A 429 at the end of the allowance is retried 3 times, then the run stops.
 
 ## API and development
 
