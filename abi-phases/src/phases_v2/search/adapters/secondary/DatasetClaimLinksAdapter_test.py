@@ -98,13 +98,24 @@ def test_a_link_whose_judgement_no_longer_gives_it_is_hidden(dataset):
     rows.write_rows("pair_judgements", [judgement | {"link": "none"}])
     adapter = _adapter(rows)
     assert _every(adapter) == (["link-undermines", "link-stress", "link-echo"], 3)
-    # Claim 3 was cited only in link-cited: now link-echo gives it.
-    [echo] = [
-        h
-        for h in adapter.links_page(LinkQuery(tokens=("stress",)), 10, 0)[0]
-        if h.link_id == "link-echo"
-    ]
-    assert echo.a_arguer == "this_paper"
+
+    def echo():
+        [hit] = [
+            h
+            for h in adapter.links_page(LinkQuery(tokens=("stress",)), 10, 0)[0]
+            if h.link_id == "link-echo"
+        ]
+        return hit
+
+    # Claim 3 was cited only in link-cited, but its arguers row says cited.
+    assert echo().a_arguer == "cited"
+    # With a this_paper row, link-echo and the row agree.
+    [row] = [r for r in canonical_link_rows()["arguers"] if r["claim_id"] == "claim-3"]
+    rows.write_rows(
+        "arguers",
+        [row | {"kind": "this_paper", "citation": None, "author_names": "Bo Two"}],
+    )
+    assert (echo().a_arguer, echo().a_authors) == ("this_paper", "Bo Two")
     # A failed judgement hides its link too.
     rows.write_rows("pair_judgements", [judgement | {"status": "failed", "link": None}])
     assert _every(adapter)[1] == 3
@@ -144,6 +155,79 @@ def test_a_link_with_no_arguer_recorded_is_unattributed(dataset):
             1
         ]
         == 1
+    )
+
+
+def test_a_stale_arguers_row_never_names_the_paper_on_a_cited_claim(dataset):
+    """The row was made before a judgement that calls the claim cited: the
+    claim shows as cited, with neither the paper's authors nor a citation."""
+    rows = DatasetRowStore(dataset)
+    [row] = [r for r in canonical_link_rows()["arguers"] if r["claim_id"] == "claim-3"]
+    rows.write_rows(
+        "arguers",
+        [
+            row
+            | {
+                "kind": "this_paper",
+                "method": "pubmed",
+                "author_names": "Paper Two Author",
+                "citation": None,
+                "unresolved_reason": None,
+            }
+        ],
+    )
+    hits, _ = _adapter(rows).links_page(
+        LinkQuery(matches_all=True, links=("supports",)), 10, 0
+    )
+    cited = {h.link_id: h for h in hits}["link-cited"]
+    assert (cited.b_arguer, cited.b_authors, cited.b_arguer_method) == (
+        "cited",
+        None,
+        None,
+    )
+    assert (
+        _adapter(rows).links_page(
+            LinkQuery(matches_all=True, arguers=("this_paper",)), 10, 0
+        )[1]
+        == 2
+    )
+
+
+def test_a_resolved_cited_work_shows_with_its_authors(dataset):
+    rows = DatasetRowStore(dataset)
+    [row] = [r for r in canonical_link_rows()["arguers"] if r["claim_id"] == "claim-3"]
+    rows.write_rows(
+        "arguers",
+        [
+            row
+            | {
+                "citation": "Smith et al., 2010",
+                "cited_work_id": "W1",
+                "cited_work_title": "Alone and well",
+                "cited_work_year": 2010,
+                "author_names": "Ann Smith; Bo Lee",
+                "method": "reference_match",
+                "unresolved_reason": None,
+            }
+        ],
+    )
+    hits, _ = _adapter(rows).links_page(
+        LinkQuery(matches_all=True, links=("supports",)), 10, 0
+    )
+    cited = {h.link_id: h for h in hits}["link-cited"]
+    assert (cited.b_arguer, cited.b_citation) == ("cited", "Smith et al., 2010")
+    assert (
+        cited.b_cited_work_id,
+        cited.b_cited_work_title,
+        cited.b_cited_work_year,
+    ) == (
+        "W1",
+        "Alone and well",
+        2010,
+    )
+    assert (cited.b_authors, cited.b_arguer_method) == (
+        "Ann Smith; Bo Lee",
+        "reference_match",
     )
 
 

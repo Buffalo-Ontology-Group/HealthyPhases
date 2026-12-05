@@ -451,6 +451,26 @@ test('a link shows both claims, marks the cited one as cited, and links each pap
   assert.match(card, /Participant: adolescent/);
 });
 
+test('each claim names its arguers: the paper’s authors, or the cited work and its authors', async () => {
+  const { render } = await search();
+  const html = render.renderLink(linkHit({
+    a_citation: 'Smith et al., 2010', a_cited_work_id: 'W1', a_cited_work_title: 'Alone & well', a_cited_work_year: 2010,
+    a_authors: 'Ann Smith; Bo Lee', a_arguer_method: 'reference_match',
+    b_authors: 'Jane Doe; Rob Roe', b_arguer_method: 'openalex',
+  }), '');
+  const [a, b] = html.split('data-side="b"');
+  assert.match(a, /Citation: Smith et al\., 2010/);
+  assert.match(a, /href="https:\/\/openalex\.org\/W1"[^>]*>Alone &amp; well<\/a> \(2010\)/);
+  assert.match(a, /Cited authors: Ann Smith; Bo Lee <span class="names-from">\(from the paper’s references in OpenAlex\)/);
+  assert.match(b, /Authors: Jane Doe; Rob Roe <span class="names-from">\(from OpenAlex\)/);
+  assert.doesNotMatch(b, /Citation:|Cited work:/);
+  // No names known: nothing more than the arguer.
+  const bare = render.renderLink(linkHit(), '');
+  assert.doesNotMatch(bare, /Authors:|Citation:|Cited work:/);
+  const escaped = render.renderLink(linkHit({ a_citation: '<b>x</b>', b_authors: '<i>y</i>' }), '');
+  assert.doesNotMatch(escaped, /<b>x|<i>y/);
+});
+
 test('link text from papers stays escaped', async () => {
   const { render } = await search();
   const html = render.renderLink(linkHit({ a_subject: '<img src=x onerror=alert(1)>', a_quote: '<script>x</script>', reason: '<b>r</b>', b_paper_title: '<i>t</i>' }), 'img');

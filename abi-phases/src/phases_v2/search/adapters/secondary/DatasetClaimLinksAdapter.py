@@ -21,13 +21,17 @@ Only some rows of ``claim_links`` show, all through one filter
   longer gives one;
 - both claims still in ``claims``.
 
-The arguer of a claim is read from all the links of that prompt, not from one
-link: each pair judgement gives it again, from the same quote, and the model
-does not always give the same answer. A claim that any link marks ``cited``
-is ``cited`` in every result and for the arguer filter, so a claim that its
-paper only reports is never shown as the paper's own claim. Only the links
-that show give an arguer. This holds until the ``arguers`` dataset (#1263)
-gives one arguer per claim.
+The arguer of a claim comes from the ``arguers`` dataset (#1263), which also
+names the arguers: the paper's authors, or the cited work and its authors.
+The links that show still count: each pair judgement gives the arguer again,
+and a judgement made after the last arguers run is not in ``arguers`` yet. So
+a claim is ``cited`` when its ``arguers`` row or any link that shows marks it
+cited; else it has the kind of its ``arguers`` row; else the links' answer
+(``this_paper``), else ``unattributed``. A claim that its paper only reports
+is never shown as the paper's own claim. The names, the citation and the
+cited work show only when the claim's arguer is the kind of its ``arguers``
+row: a stale ``this_paper`` row never puts the paper's authors on a claim
+that a link marks cited.
 """
 
 from __future__ import annotations
@@ -55,6 +59,12 @@ _SIDE = {
     "target_end": "{s}_target_end.text",
     "quote": "l.quote_{s}",
     "arguer": f"coalesce({{s}}_arguer.arguer, '{UNATTRIBUTED}')",
+    "authors": "{s}_arguer.authors",
+    "arguer_method": "{s}_arguer.arguer_method",
+    "citation": "{s}_arguer.citation",
+    "cited_work_id": "{s}_arguer.cited_work_id",
+    "cited_work_title": "{s}_arguer.cited_work_title",
+    "cited_work_year": "{s}_arguer.cited_work_year",
     "paper_id": "l.paper_{s}_id",
     "paper_title": "nullif(trim({s}_title.title), '')",
     "pmid": "{s}_title.pmid",
@@ -103,17 +113,38 @@ def query_match(words: bool | None, score: float | None) -> str | None:
 
 
 def _arguers() -> str:
-    """SQL for ``(claim_id, arguer)``, from the links that show: ``cited``
-    when a link marks the claim cited, else ``this_paper`` when one marks it
-    so, else ``unattributed``."""
+    """SQL for one row per claim of the links that show: ``claim_id``,
+    ``arguer`` and, when ``arguer`` is the kind of the claim's ``arguers``
+    row, its ``authors`` (names), ``arguer_method``, ``citation`` and cited
+    work. See the module's docstring for the rule."""
     sides = " UNION ALL ".join(
         f"SELECT claim_{side}_id AS claim_id, arguer_{side} AS arguer FROM shown"
         for side in ("a", "b")
     )
-    return (
+    links = (
         "SELECT claim_id, CASE WHEN bool_or(arguer = 'cited') THEN 'cited' "
         "WHEN bool_or(arguer = 'this_paper') THEN 'this_paper' "
-        f"ELSE '{UNATTRIBUTED}' END AS arguer FROM ({sides}) GROUP BY claim_id"
+        f"ELSE NULL END AS arguer FROM ({sides}) GROUP BY claim_id"
+    )
+    merged = (
+        "SELECT k.claim_id, r.kind, r.author_names, r.method, r.citation, "  # nosec B608
+        "r.cited_work_id, r.cited_work_title, r.cited_work_year, "
+        "CASE WHEN r.kind = 'cited' OR k.arguer = 'cited' THEN 'cited' "
+        "WHEN r.kind IS NOT NULL THEN r.kind "
+        f"ELSE coalesce(k.arguer, '{UNATTRIBUTED}') END AS arguer "
+        f"FROM ({links}) k LEFT JOIN arguers r ON r.claim_id = k.claim_id"
+    )
+    same = "arguer = kind"
+    return (
+        "SELECT claim_id, arguer, "  # nosec B608
+        f"CASE WHEN {same} THEN author_names END AS authors, "
+        f"CASE WHEN {same} THEN method END AS arguer_method, "
+        f"CASE WHEN {same} AND kind = 'cited' THEN citation END AS citation, "
+        f"CASE WHEN {same} AND kind = 'cited' THEN cited_work_id END AS cited_work_id, "
+        f"CASE WHEN {same} AND kind = 'cited' THEN cited_work_title END "
+        "AS cited_work_title, "
+        f"CASE WHEN {same} AND kind = 'cited' THEN cited_work_year END "
+        f"AS cited_work_year FROM ({merged})"
     )
 
 
@@ -152,7 +183,7 @@ class DatasetClaimLinksAdapter:
         )
 
     def _with(self) -> str:
-        return f"shown AS ({self._shown()}), arguers AS ({_arguers()})"
+        return f"shown AS ({self._shown()}), claim_arguers AS ({_arguers()})"
 
     def _filters(self, query: LinkQuery) -> list[str]:
         filters = ["TRUE"]
@@ -182,8 +213,8 @@ class DatasetClaimLinksAdapter:
         where = " AND ".join(self._filters(query))
         links = (
             "FROM shown l "
-            "LEFT JOIN arguers a_arguer ON a_arguer.claim_id = l.claim_a_id "
-            "LEFT JOIN arguers b_arguer ON b_arguer.claim_id = l.claim_b_id "
+            "LEFT JOIN claim_arguers a_arguer ON a_arguer.claim_id = l.claim_a_id "
+            "LEFT JOIN claim_arguers b_arguer ON b_arguer.claim_id = l.claim_b_id "
             f"WHERE {where}"
         )
         if query.matches_all:
@@ -246,7 +277,7 @@ class DatasetClaimLinksAdapter:
             ]
             joins.append(
                 f"LEFT JOIN claims {side}_claim ON {side}_claim.claim_id = l.claim_{side}_id "
-                f"LEFT JOIN arguers {side}_arguer ON {side}_arguer.claim_id = l.claim_{side}_id "
+                f"LEFT JOIN claim_arguers {side}_arguer ON {side}_arguer.claim_id = l.claim_{side}_id "
                 f"LEFT JOIN claim_ends {side}_subject_end "
                 f"ON {side}_subject_end.end_id = {side}_claim.subject_end_id "
                 f"LEFT JOIN claim_ends {side}_target_end "

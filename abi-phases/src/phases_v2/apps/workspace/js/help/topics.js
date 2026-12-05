@@ -437,6 +437,7 @@ const search = {
       title: 'Each link',
       body: p(`A link shows its type and which claim bears on which, then Claim A and Claim B side by side. Each claim gives its subject, direction, target and participant, the quote it comes from, and its paper: the title (or the file name), the PMID when PubMed has the paper, the source folder and the chunk. ${ui('Open paper')} and ${ui('Download paper')} work for each paper.`)
         + p(`Each claim says who argues it. ${ui('This paper’s own claim')} is what the authors state. A ${term('cited')} claim is one the paper only reports from another source: it is marked as cited, never as the paper’s own claim. When the model marked a claim as cited in one link, it shows as cited in every link.`)
+        + p(`Where the data has them, the claim names its arguers. For the paper’s own claim: the paper’s authors, from OpenAlex or PubMed. For a cited claim: the citation as the paper writes it and, when the citation gives one author and a year (“Smith et al., 2010”) and exactly one work that the paper cites in OpenAlex has that first author and that year, the cited work (a link to OpenAlex) and its authors. A numbered citation (“[12]”) stays as text. A paper with no PubMed or OpenAlex record shows no names.`)
         + list([
           '<strong>match score</strong>: how near in meaning the subjects and the targets of the two claims are (0 to 1).',
           '<strong>query match</strong>: how your words matched the link: by words, by meaning (with how near, 0 to 1), or both.',

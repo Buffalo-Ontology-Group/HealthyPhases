@@ -5,6 +5,9 @@ import inspect
 import pytest
 
 from phases_v2.disagreements import interfaces
+from phases_v2.disagreements.adapters.secondary.DatasetArguersStore import (
+    DatasetArguersStore,
+)
 from phases_v2.disagreements.adapters.secondary.DatasetClaimStore import (
     DatasetClaimStore,
 )
@@ -13,6 +16,7 @@ from phases_v2.disagreements.adapters.secondary.DatasetJudgementStore import (
 )
 from phases_v2.disagreements.adapters.secondary.QdrantEndIndex import QdrantEndIndex
 from phases_v2.disagreements.fakes import (
+    FakeArguerStore,
     FakeClaimStore,
     FakeEndIndex,
     FakeJudgementStore,
@@ -33,6 +37,7 @@ def methods(protocol) -> set[str]:
         (interfaces.ClaimStore, (DatasetClaimStore, FakeClaimStore)),
         (interfaces.EndIndex, (QdrantEndIndex, FakeEndIndex)),
         (interfaces.JudgementStore, (DatasetJudgementStore, FakeJudgementStore)),
+        (interfaces.ArguerStore, (DatasetArguersStore, FakeArguerStore)),
     ],
 )
 def test_every_port_method_is_implemented(protocol, implementations):

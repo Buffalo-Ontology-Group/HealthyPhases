@@ -568,6 +568,52 @@ def judge_claim_pairs_job():
     judge_claim_pairs_op()
 
 
+class FindArguersConfig(dg.Config):
+    """Who argues each claim of one model (``disagreements.arguers``).
+
+    ``model_id`` has no default: the model comes from the declared models,
+    never from a literal here. The stage makes no call.
+    """
+
+    model_id: str
+    dry_run: bool = False
+
+
+@dg.op
+def find_arguers_op(context: dg.OpExecutionContext, config: FindArguersConfig):
+    from dataclasses import asdict
+
+    from phases_v2.disagreements.factory import arguers
+
+    report = arguers(
+        _engine(),
+        model_id=config.model_id,
+        dry_run=config.dry_run,
+        log=context.log.info,
+    )
+    context.log.info(f"Arguers: {asdict(report)}")
+    context.add_output_metadata(
+        {
+            "claims": report.claims,
+            "with_names": report.with_names,
+            "cited": report.cited,
+            "cited_resolved": report.cited_resolved,
+            "written": report.written,
+        }
+    )
+
+
+@dg.job(
+    name="phases_v2_find_arguers",
+    # Started by hand only: it is not part of the full pipeline. It shares
+    # the extraction runs' concurrency key, so a limit on that key keeps it
+    # from writing while they write.
+    tags={"dagster/concurrency_key": "phases_v2_extraction"},
+)
+def find_arguers_job():
+    find_arguers_op()
+
+
 class PhasesV2Orchestration(DagsterOrchestration):
     @classmethod
     def New(cls) -> "PhasesV2Orchestration":
@@ -584,6 +630,7 @@ class PhasesV2Orchestration(DagsterOrchestration):
                     refresh_vector_metadata_job,
                     find_claim_pairs_job,
                     judge_claim_pairs_job,
+                    find_arguers_job,
                     full_pipeline_job,
                 ],
                 sensors=[run_request_sensor, run_failure_sensor],

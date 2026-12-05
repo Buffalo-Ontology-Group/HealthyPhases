@@ -358,6 +358,58 @@ ARGUMENTS = _spec(
     primary_key=("argument_id",),
 )
 
+# Who argues a claim (#1263): one row per claim the pairing reads or will read,
+# keyed by ``claim_id`` (``identity.claim_id``: a relation claim of ``claims``,
+# or a pass-1 argument). ``kind``: ``this_paper`` (the paper's authors),
+# ``cited`` (the source the paper cites) or ``unattributed``. ``authors`` are
+# the arguers when known: the paper's authors (``method`` ``openalex`` or
+# ``pubmed``) or the cited work's (``reference_match``); else ``method`` is
+# ``unresolved`` and ``unresolved_reason`` says why. ``digest`` is a hash of
+# every other column but ``resolved_at``: a row is written again only when it
+# changes. See ``disagreements/arguers.py``.
+ARGUERS = _spec(
+    "arguers",
+    (
+        ("claim_id", "string"),
+        # "relation" | "argument"; the id of the row in that source
+        ("source", "string"),
+        ("source_id", "string"),
+        ("paper_id", "string"),
+        ("chunk_id", "string"),
+        ("model_id", "string"),
+        ("kind", "string"),
+        # Where the kind comes from: "arguments", "pair_judgements", or both
+        ("kind_from", "string"),
+        # How many succeeded pair judgements call the claim cited, and its
+        # paper's own
+        ("cited_votes", "integer"),
+        ("this_paper_votes", "integer"),
+        # For "cited": the citation as written, and how it is written
+        # ("author_year", "numbered", "author_only", "empty")
+        ("citation", "string"),
+        ("citation_kind", "string"),
+        # [{"surname", "year", "work_ids"}]: the works each reference matches
+        ("references", "json"),
+        ("cited_work_id", "string"),
+        ("cited_work_title", "string"),
+        ("cited_work_year", "integer"),
+        # [{"name", "author_id", "orcid"}], in the source's order
+        ("authors", "json"),
+        # The names of ``authors``, joined with "; "
+        ("author_names", "string"),
+        # "openalex" | "pubmed" | "reference_match" | "unresolved"
+        ("method", "string"),
+        ("unresolved_reason", "string"),
+        # The paper's PubMed PMID and OpenAlex work, when it has them
+        ("pmid", "string"),
+        ("paper_work_id", "string"),
+        ("resolver", "string"),
+        ("digest", "string"),
+        ("resolved_at", "timestamp"),
+    ),
+    primary_key=("claim_id",),
+)
+
 PROJECTIONS = _spec(
     "projections",
     (
@@ -496,6 +548,7 @@ DATASETS: tuple[DatasetSpec, ...] = (
     PAIR_JUDGEMENTS,
     CLAIM_LINKS,
     ARGUMENTS,
+    ARGUERS,
     PROJECTIONS,
     RUN_REQUESTS,
     INPUT_LOCATIONS,
