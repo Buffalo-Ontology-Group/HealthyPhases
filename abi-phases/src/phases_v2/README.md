@@ -1339,8 +1339,8 @@ triples): every named class and property loads, and the rules need nothing more.
 
 | What | As |
 |---|---|
-| a claim (`claims` relation, or `arguments` row) | `argo:sentencecontent` `urn:phases:v2:claim:<claim_id>`, with `phases-doc:statement_text`, `phases-doc:quote`, `phases-doc:stated_in` its chunk and its paper, `phases-doc:from_extraction` its extraction |
-| its argument | `argo:argument` `urn:phases:v2:argument:<claim_id>`: `hasConclusion` the claim; `hasPremise` the relation's quote, or the pass-1 premises (each with its quote; the claim's quote when it has no premise and no supposition); `hasSupposition` the pass-1 suppositions |
+| a claim (`claims` relation or conditional statement, or `arguments` row) | `argo:sentencecontent` `urn:phases:v2:claim:<claim_id>`, with `phases-doc:statement_text` (for a conditional, its sentence "If X, then Y."), `phases-doc:quote`, `phases-doc:stated_in` its chunk and its paper, `phases-doc:from_extraction` its extraction |
+| its argument | `argo:argument` `urn:phases:v2:argument:<claim_id>`: `hasConclusion` the claim; `hasPremise` the relation's quote (a conditional has no quote, so no premise), or the pass-1 premises (each with its quote; the claim's quote when it has no premise and no supposition); `hasSupposition` the pass-1 suppositions |
 | the acts | `iscreatedby` an `actofargumentcreation`; premises, and the claim when it is a finding, take part (BFO "has participant") in an `actofaffirming`; suppositions, and the claim when it is a hypothesis, in an `actofaccepting` |
 | the arguers (`arguers`) | on the act of argument creation: `phases-doc:arguer_kind`, `phases-doc:citation`, `phases-doc:argued_in_work` (the OpenAlex work); every act `phases-doc:has_arguer` the authors (`phases-doc:Author`: the OpenAlex author IRI, else a name within its paper or work; `rdfs:label`, `phases-doc:orcid`) |
 | a paper | one `argo:complexargument` `urn:phases:v2:paper-argument:<paper_id>` (`phases-doc:argument_of_paper`); its proper parts (`properContinuantPartOf`) are the arguments of its own claims |
@@ -1358,11 +1358,11 @@ Choices:
 - *A paper's own claims.* An argument is part of its paper's complex argument when
   its claim's `arguers` row says `this_paper` (a pass-1 argument with no row yet
   keeps its own `arguer`) and no link that shows marks it cited (the rule of the
-  Disagreements tab). A cited claim, and a relation claim with no `arguers` row,
-  is no part. The paper's complex argument has no conclusion of its own: ARGO
+  Disagreements tab). A cited claim, a conditional statement (its arguer is
+  `unattributed`), and a relation claim with no `arguers` row, is no part. The paper's complex argument has no conclusion of its own: ARGO
   asks one of each argument, and leaves it unstated here.
-- *Which links.* Those the Disagreements tab shows: the current pair prompt
-  (`prompts.pair.pair_prompt().prompt_id`), a match score of
+- *Which links.* Those the Disagreements tab shows: the current pair prompts, one
+  per class of pairs (`prompts.pair.current_pair_prompts()`), a match score of
   `disagreements.domain.LINK_MIN_MATCH_SCORE` or more, a succeeded judgement that
   still gives the link, and both claims in the graph.
 

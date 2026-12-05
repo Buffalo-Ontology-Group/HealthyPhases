@@ -38,7 +38,7 @@ def _run(reader=None, store=None, ledger=None, **kwargs) -> tuple:
         reader=reader,
         store=store,
         ledger=ledger,
-        prompt_id=ARGO_FIXTURE_PROMPT,
+        prompt_ids=kwargs.pop("prompt_ids", (ARGO_FIXTURE_PROMPT,)),
         min_match_score=ARGO_FIXTURE_SCORE,
         **kwargs,
     )
@@ -216,7 +216,7 @@ def test_links_go_between_the_claims_with_a_judgement_that_traces_them():
     assert (judgement, DOC.judged_by_model, Literal("m")) in graph
     assert (judgement, DOC.judged_with_prompt, Literal(ARGO_FIXTURE_PROMPT)) in graph
     assert (judgement, DOC.match_score, Literal(0.9)) in graph
-    assert reader.link_filters == [(ARGO_FIXTURE_PROMPT, ARGO_FIXTURE_SCORE)]
+    assert reader.link_filters == [((ARGO_FIXTURE_PROMPT,), ARGO_FIXTURE_SCORE)]
     assert report.links == 3
 
 
@@ -232,6 +232,58 @@ def test_a_link_to_a_claim_the_graph_lacks_is_skipped():
     assert (v.judgement_uri("j-lx"), RDF.type, DOC.LinkJudgement) not in (
         store.triples(ARGUMENTS)
     )
+
+
+def test_a_conditional_is_its_sentence_with_no_premise_and_links_like_a_relation():
+    reader = argo_fixture()
+    conditional = dict(
+        reader.claim_rows[0],
+        claim_id="cond",
+        source="conditional",
+        source_id="item-cond",
+        kind="conditional",
+        statement="If adults spend time alone, then adults feel lonely.",
+        subject_text="adults spend time alone",
+        direction="if-then",
+        target_text="adults feel lonely",
+        quote=None,
+    )
+    reader.claim_rows.append(conditional)
+    # A link of the mixed pair prompt, between the conditional and b1.
+    reader.link_rows.append(
+        dict(
+            reader.link_rows[0],
+            link_id="lm",
+            judgement_id="j-lm",
+            prompt_id="pair_judgement_mixed_test",
+            argo_name="supports",
+            claim_a_id="cond",
+            claim_b_id="b1",
+        )
+    )
+
+    report, reader, store, _ledger = _run(
+        reader, prompt_ids=(ARGO_FIXTURE_PROMPT, "pair_judgement_mixed_test")
+    )
+    graph = store.triples(ARGUMENTS)
+
+    cond = v.claim_uri("cond")
+    assert (
+        cond,
+        DOC.statement_text,
+        Literal("If adults spend time alone, then adults feel lonely."),
+    ) in graph
+    assert not [o for s, p, o in graph if s == cond and p == DOC.quote]
+    assert not [o for s, p, o in graph if s == _arg("cond") and p == ARGO.hasPremise]
+    assert (cond, ARGO.supports, v.claim_uri("b1")) in graph
+    assert report.links == 4
+
+
+def test_a_link_of_a_prompt_not_named_does_not_show():
+    report, _reader, store, _ledger = _run(prompt_ids=("pair_judgement_other",))
+
+    assert report.links == 0
+    assert not [t for t in store.triples(ARGUMENTS) if t[1] == ARGO.contradicts]
 
 
 def test_a_link_that_is_not_an_argo_link_is_refused():
