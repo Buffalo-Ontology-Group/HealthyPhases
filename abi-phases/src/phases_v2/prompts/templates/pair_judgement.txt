@@ -39,21 +39,26 @@ Answer with the submit_judgement tool. Its fields:
 3. target_match: the same comparison, for the targets.
 
 4. link: what the two claims are to each other.
-   - "supports": one claim gives a reason to believe the other. For example,
-     the same direction for the same subject and target.
+   - "supports": one claim gives a reason to believe the other: the same
+     direction for subjects and targets that are the same, broader or
+     narrower. A claim about another population, or about a subgroup, still
+     supports a claim with the same direction.
    - "contradicts": the two claims cannot both be true for the same
-     population under the same conditions. For example, one says "increases"
-     and the other "decreases" or "no-effect", for the same subject, target,
-     population and conditions.
+     population under the same conditions. For example, one says
+     "increases" and the other "decreases" or "no-effect", for the same
+     subject, target, population and conditions. Opposite directions found
+     in two different populations are not a contradiction.
    - "undermines": one claim weakens the other but does not make it false.
-     For example, it says that the effect occurs only in a subgroup, only
-     under a condition, or only through a third process.
+     For example, the opposite direction in a subgroup or under a condition
+     that the other claim does not state: "people with positive beliefs
+     about being alone feel less lonely after time alone" undermines
+     "spending time alone increases loneliness".
    - "none": no link. Give "none" when a subject or a target is "different";
-     when the claims are about different populations or different
-     conditions (for example, people with negative beliefs about being alone
-     and people with positive beliefs about being alone); or when the quotes
-     do not let you tell.
-   Different conditions are not a contradiction: give "none" for them.
+     when the directions are opposite for different populations, or for
+     different conditions that both claims state (for example, people with
+     negative beliefs about being alone and people with positive beliefs
+     about being alone); or when the quotes do not let you tell.
+   Different conditions are not a contradiction.
 
 5. direction: which claim the link goes from.
    - "a_to_b": claim A supports, contradicts or undermines claim B.
@@ -63,11 +68,14 @@ Answer with the submit_judgement tool. Its fields:
    - "none": only when link is "none".
 
 6. arguer_a: does quote A show that paper A only reports another source?
+   Look at quote A only.
    - "cited": the quote reports the work of others: it has a citation marker
-     ("[27]", "(Smith, 2010)"), or words such as "previous studies found",
-     "it has been shown", "according to". For example, "Being alone can of
-     course induce loneliness[27][,][28]" is "cited".
+     ("[27]", "(Smith, 2010)"), names other authors with a year ("Danvers et
+     al. (2023) observed", "Smith (2010) found"), or has words such as
+     "previous studies found", "it has been shown", "according to". For
+     example, "Being alone can of course induce loneliness[27][,][28]" is
+     "cited".
    - "this_paper": the quote states the paper's own finding, hypothesis or
-     argument.
+     argument ("we found", "participants reported", "our results").
 
 7. arguer_b: the same question for quote B.
