@@ -200,11 +200,17 @@ def normalize_claim(subject: str, target: str, direction: str) -> NormalizedClai
     """Both ends of a claim, and its direction once their words are removed.
 
     "Lower X increases Y" says "X decreases Y"; two negative words cancel.
+    Raises ``ValueError`` for an unknown direction or an empty end.
     """
     if direction not in DIRECTIONS:
         raise ValueError(f"Unknown direction {direction!r}; expected {DIRECTIONS}")
     subject_end = normalize_end(subject)
     target_end = normalize_end(target)
+    for name, end in (("subject", subject_end), ("target", target_end)):
+        if not end.text:
+            # An empty end would pair every such claim with every other one,
+            # at score 1, and send "" to the embedder.
+            raise ValueError(f"The {name} is empty once normalized")
     normalized = (
         reverse(direction) if subject_end.reversed != target_end.reversed else direction
     )

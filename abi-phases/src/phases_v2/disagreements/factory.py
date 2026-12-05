@@ -110,7 +110,6 @@ def find_pairs(
         count_tokens if count_tokens is not None else TiktokenCounter(model),
         model_id=model_id,
         rule=CandidateRule(
-            embedding_model=model,
             k=k,
             subject_threshold=subject_threshold,
             target_threshold=target_threshold,

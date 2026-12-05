@@ -18,6 +18,7 @@ state no run is working on.
 
 import dagster as dg
 from naas_abi_core.orchestrations.DagsterOrchestration import DagsterOrchestration
+from pydantic import model_validator
 
 SENSOR_INTERVAL_SECONDS = 30
 REQUEST_TAG = "phases_v2/request_id"
@@ -531,6 +532,12 @@ class ClaimPairsConfig(dg.Config):
     collection_id: str = ""
     dry_run: bool = False
     ends_only: bool = False
+
+    @model_validator(mode="after")
+    def _one_mode(self) -> "ClaimPairsConfig":
+        if self.dry_run and self.ends_only:
+            raise ValueError("dry_run and ends_only cannot be combined")
+        return self
 
 
 @dg.op

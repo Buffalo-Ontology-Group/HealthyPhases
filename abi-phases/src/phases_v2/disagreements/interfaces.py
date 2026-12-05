@@ -18,9 +18,18 @@ SOURCE_RELATION = "relation"
 ENDS_COLLECTION = "phases_v2_claim_ends"
 #: The ledger target of the ends already in :data:`ENDS_COLLECTION`.
 VECTOR_CLAIM_ENDS = "vector_claim_ends"
+#: The embedding model of every vector in :data:`ENDS_COLLECTION`. Neither the
+#: collection nor the ledger records a model, so an embedder of another model
+#: is refused: its vectors would be compared with these. Another model needs
+#: a collection and a ledger target of its own.
+ENDS_MODEL = "text-embedding-3-large"
 
 #: Counts the tokens the embedding model reads for these texts.
 TokenCounter = Callable[[list[str]], int]
+
+
+class EmbeddingModelMismatch(Exception):
+    """The embedder's model is not the one of the ends collection."""
 
 
 class CostCapExceeded(Exception):
@@ -79,6 +88,12 @@ class EndIndex(Protocol):
 
     def store(self, ends: list[tuple[str, str]], vectors: list[Any]) -> None:
         """Upsert one vector per ``(end_id, text)``, keyed on the end id."""
+        ...
+
+    def missing(self, end_ids: list[str]) -> set[str]:
+        """The ones of ``end_ids`` that have no vector: the ledger can list an
+        end whose point is gone, for example after the collection was
+        restored or emptied."""
         ...
 
     def nearest(

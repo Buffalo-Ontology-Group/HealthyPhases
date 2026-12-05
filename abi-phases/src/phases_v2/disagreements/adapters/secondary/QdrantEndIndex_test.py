@@ -100,3 +100,20 @@ def test_a_qdrant_failure_is_raised(client):
     client.retrieve = down
     with pytest.raises(ConnectionError):
         index.nearest(["solitude"], k=10, threshold=0.5)
+
+
+def test_missing_names_the_ends_without_a_point(client):
+    index = stored(client, read_page=2)
+    assert index.missing(["solitude", "noise", "never embedded"]) == {"never embedded"}
+    assert index.missing([]) == set()
+
+
+def test_with_no_collection_every_end_is_missing(client):
+    index = index_for(client)
+    assert index.missing(["solitude", "noise"]) == {"solitude", "noise"}
+
+
+def test_the_no_vector_error_says_how_to_recover(client):
+    index = stored(client)
+    with pytest.raises(KeyError, match="Run the stage again"):
+        index.nearest(["solitude", "never embedded"], k=10, threshold=0.5)
