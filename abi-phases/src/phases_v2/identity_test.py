@@ -93,3 +93,31 @@ def test_ids_are_safe_as_uri_local_names_and_vector_ids():
     for value in ids:
         assert value
         assert all(ch.isalnum() or ch in "_-" for ch in value), value
+
+
+def test_claim_id_is_stable_and_depends_on_source_and_source_id():
+    assert identity.claim_id("relation", "r1") == identity.claim_id("relation", "r1")
+    assert identity.claim_id("relation", "r1") != identity.claim_id("relation", "r2")
+    assert identity.claim_id("relation", "r1") != identity.claim_id("argument", "r1")
+
+
+def test_end_id_is_derived_from_the_text_alone():
+    assert identity.end_id("loneliness") == identity.end_id("loneliness")
+    assert identity.end_id("loneliness") != identity.end_id("solitude")
+    assert identity.end_id("loneliness") != identity.claim_id("relation", "loneliness")
+
+
+def test_pair_id_does_not_depend_on_claim_order_but_on_the_rule():
+    assert identity.pair_id("a", "b", "rule") == identity.pair_id("b", "a", "rule")
+    assert identity.pair_id("a", "b", "rule") != identity.pair_id("a", "b", "other")
+    assert identity.pair_id("a", "b", "rule") != identity.pair_id("a", "c", "rule")
+
+
+def test_rule_and_normalizer_ids_change_with_their_parameters():
+    rule = identity.candidate_rule_id("claim_pairs", "1", {"k": 10, "t": 0.8})
+    assert rule == identity.candidate_rule_id("claim_pairs", "1", {"t": 0.8, "k": 10})
+    assert rule != identity.candidate_rule_id("claim_pairs", "1", {"k": 5, "t": 0.8})
+    assert rule.startswith("claim_pairs_1_")
+    assert identity.normalizer_id("claim_end", "1", {}) != identity.normalizer_id(
+        "claim_end", "2", {}
+    )

@@ -103,6 +103,7 @@ def test_the_definitions_expose_every_stage_and_the_pipeline():
         "phases_v2_backfill_probabilistic_relations",
         "phases_v2_project_vectors",
         "phases_v2_refresh_vector_metadata",
+        "phases_v2_find_claim_pairs",
         "phases_v2_full_pipeline",
         "phases_v2_collection_schedule_refresh",
     }
@@ -517,3 +518,19 @@ def test_the_failure_sensor_accepts_a_request_that_already_ended():
     )
     assert record_failure(store, other.request_id, "the run failed") is True
     assert store.get(other.request_id).error == "the run failed"
+
+
+def test_claim_pairs_are_found_by_hand_only_and_need_a_model():
+    from phases_v2.orchestrations.PhasesV2Orchestration import find_claim_pairs_job
+
+    assert "find_claim_pairs_op" not in {
+        node.name for node in full_pipeline_job.graph.node_defs
+    }
+    config = {
+        "ops": {"find_claim_pairs_op": {"config": {"model_id": "openai/gpt-4.1-mini"}}}
+    }
+    assert dg.validate_run_config(find_claim_pairs_job, config)
+    with pytest.raises(dg.DagsterInvalidConfigError):
+        dg.validate_run_config(
+            find_claim_pairs_job, {"ops": {"find_claim_pairs_op": {"config": {}}}}
+        )

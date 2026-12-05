@@ -183,10 +183,77 @@ PROBABILISTIC_RELATIONS = _spec(
     partitions=("direction",),
 )
 
+# The input of the pair judgements (``disagreements``). A claim is one row of a
+# source the pairing reads: today a relation, later a pass-1 argument or a
+# conditional half. Its ends are the normalized subject and target.
+CLAIMS = _spec(
+    "claims",
+    (
+        ("claim_id", "string"),
+        # "relation"; the id of the row in that source
+        ("source", "string"),
+        ("source_id", "string"),
+        ("paper_id", "string"),
+        ("chunk_id", "string"),
+        ("extraction_id", "string"),
+        ("model_id", "string"),
+        ("prompt_id", "string"),
+        # As the source states them
+        ("subject_text", "string"),
+        ("participant_text", "string"),
+        ("target_text", "string"),
+        ("direction", "string"),
+        # After the normalizer: ends in ``claim_ends``, and the direction once
+        # the negative words of the ends are removed
+        ("subject_end_id", "string"),
+        ("target_end_id", "string"),
+        ("normalized_direction", "string"),
+        ("quote", "string"),
+        ("normalizer_id", "string"),
+    ),
+    primary_key=("claim_id",),
+)
+
+CLAIM_ENDS = _spec(
+    "claim_ends",
+    (
+        ("end_id", "string"),
+        ("text", "string"),
+        ("registered_at", "timestamp"),
+    ),
+    primary_key=("end_id",),
+)
+
+# Two claims of one model from two papers whose subjects and targets are near.
+# ``claim_a_id`` < ``claim_b_id``; the other columns are the rule that found it.
+CLAIM_PAIRS = _spec(
+    "claim_pairs",
+    (
+        ("pair_id", "string"),
+        ("rule_id", "string"),
+        ("model_id", "string"),
+        ("claim_a_id", "string"),
+        ("claim_b_id", "string"),
+        ("paper_a_id", "string"),
+        ("paper_b_id", "string"),
+        ("subject_similarity", "double"),
+        ("target_similarity", "double"),
+        ("score", "double"),
+        ("k", "integer"),
+        ("subject_threshold", "double"),
+        ("target_threshold", "double"),
+        ("normalizer_id", "string"),
+        ("embedding_model", "string"),
+        ("found_at", "timestamp"),
+    ),
+    primary_key=("pair_id",),
+)
+
 PROJECTIONS = _spec(
     "projections",
     (
-        # "graph" | "vector_chunks" | "vector_items"
+        # "graph" | "vector_chunks" | "vector_items" | "vector_claim_ends" |
+        # "probabilistic_relations_v1" | "claims_relation_<normalizer_id>"
         ("target", "string"),
         ("key", "string"),
         ("projected_at", "timestamp"),
@@ -369,6 +436,9 @@ DATASETS: tuple[DatasetSpec, ...] = (
     EXTRACTIONS,
     EXTRACTED_ITEMS,
     PROBABILISTIC_RELATIONS,
+    CLAIMS,
+    CLAIM_ENDS,
+    CLAIM_PAIRS,
     PROJECTIONS,
     RUN_REQUESTS,
     INPUT_LOCATIONS,
