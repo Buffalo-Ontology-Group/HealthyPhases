@@ -122,3 +122,26 @@ def find_pairs(
         ends_only=ends_only,
         log=log,
     )
+
+
+def arguers(
+    engine,
+    *,
+    model_id: str,
+    dry_run: bool = False,
+    log: Callable[[str], None] = print,
+):
+    """Who argues each claim of ``model_id``: reads one pinned snapshot,
+    writes ``arguers`` through the live store. Makes no call."""
+    from phases_v2.disagreements.adapters.secondary.DatasetArguersStore import (
+        DatasetArguersStore,
+    )
+    from phases_v2.disagreements.arguers import find_arguers
+
+    live = DatasetRowStore(engine.services.dataset)
+    return find_arguers(
+        DatasetArguersStore(live, live.at_snapshot(live.snapshot())),
+        model_id=model_id,
+        dry_run=dry_run,
+        log=log,
+    )

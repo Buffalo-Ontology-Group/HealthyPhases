@@ -12,8 +12,11 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any, Protocol
 
-#: Where a claim comes from. Pass-1 arguments and conditional halves come later.
+#: Where a claim comes from. Conditional halves come later.
 SOURCE_RELATION = "relation"
+#: A pass-1 argument (``arguments``): its claim id is
+#: ``identity.claim_id(SOURCE_ARGUMENT, argument_id)``.
+SOURCE_ARGUMENT = "argument"
 #: The Qdrant collection of the normalized ends.
 ENDS_COLLECTION = "phases_v2_claim_ends"
 #: The ledger target of the ends already in :data:`ENDS_COLLECTION`.
@@ -164,3 +167,46 @@ class JudgementStore(Protocol):
         ...
 
     def write_links(self, links: list[dict[str, Any]]) -> None: ...
+
+
+class ArguerStore(Protocol):
+    """What the arguers stage reads and writes (``disagreements.arguers``).
+
+    It reads the claims of one model, the votes of the pair judgements, the
+    paper's PubMed and OpenAlex records and the cited works, and it writes
+    ``arguers``.
+    """
+
+    def argument_claims(self, model_id: str) -> list[dict[str, Any]]:
+        """The ``arguments`` rows of ``model_id``: ``argument_id``,
+        ``paper_id``, ``chunk_id``, ``arguer``, ``citation``, ``quote``."""
+        ...
+
+    def relation_claims(self, model_id: str) -> list[dict[str, Any]]:
+        """The ``claims`` of source ``relation`` and of ``model_id`` that a
+        succeeded pair judgement names: ``claim_id``, ``source_id``,
+        ``paper_id``, ``chunk_id``, ``quote``."""
+        ...
+
+    def votes(self, model_id: str) -> dict[str, tuple[int, int]]:
+        """For each claim that a succeeded judgement of ``model_id`` names:
+        how many call it ``cited``, and how many ``this_paper``."""
+        ...
+
+    def papers(self, paper_ids: list[str]) -> dict[str, dict[str, Any]]:
+        """The records of these papers that PubMed or OpenAlex has: ``pmid``,
+        ``pubmed_authors`` (names), ``work_id``, ``authorships``
+        (``name``, ``author_id``, ``orcid``) and ``referenced_work_ids``.
+        A paper with no record is absent."""
+        ...
+
+    def works(self, work_ids: list[str]) -> dict[str, dict[str, Any]]:
+        """The ``openalex.works`` rows of these ids: ``work_id``, ``title``,
+        ``publication_year``, ``authorships``."""
+        ...
+
+    def digests(self, model_id: str) -> dict[str, str]:
+        """``claim_id`` -> ``digest`` of the ``arguers`` rows of ``model_id``."""
+        ...
+
+    def write_arguers(self, rows: list[dict[str, Any]]) -> None: ...

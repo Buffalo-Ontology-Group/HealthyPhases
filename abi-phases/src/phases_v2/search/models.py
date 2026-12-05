@@ -136,7 +136,13 @@ class LinkHit:
     ``meaning``, ``words and meaning``, or ``None`` for an empty query.
     ``model_id`` and ``prompt_id`` are the model and the pair prompt that
     judged the link. ``a_arguer`` and ``b_arguer`` say who argues each claim:
-    ``cited`` is a claim that the paper only reports.
+    ``cited`` is a claim that the paper only reports. ``a_authors`` (and
+    ``b_``) names the arguers where the ``arguers`` dataset knows them, with
+    ``"; "``: the paper's authors for ``this_paper``, the cited work's for
+    ``cited``; ``a_arguer_method`` says where the names come from
+    (``openalex``, ``pubmed``, ``reference_match``). For a ``cited`` claim,
+    ``a_citation`` is the citation as written, and ``a_cited_work_id``,
+    ``_title`` and ``_year`` the cited work when it is resolved.
     """
 
     link_id: str
@@ -162,6 +168,12 @@ class LinkHit:
     a_target_end: str | None = None
     a_quote: str | None = None
     a_arguer: str | None = None
+    a_authors: str | None = None
+    a_arguer_method: str | None = None
+    a_citation: str | None = None
+    a_cited_work_id: str | None = None
+    a_cited_work_title: str | None = None
+    a_cited_work_year: int | None = None
     a_paper_id: str | None = None
     a_paper_title: str | None = None
     a_pmid: str | None = None
@@ -180,6 +192,12 @@ class LinkHit:
     b_target_end: str | None = None
     b_quote: str | None = None
     b_arguer: str | None = None
+    b_authors: str | None = None
+    b_arguer_method: str | None = None
+    b_citation: str | None = None
+    b_cited_work_id: str | None = None
+    b_cited_work_title: str | None = None
+    b_cited_work_year: int | None = None
     b_paper_id: str | None = None
     b_paper_title: str | None = None
     b_pmid: str | None = None

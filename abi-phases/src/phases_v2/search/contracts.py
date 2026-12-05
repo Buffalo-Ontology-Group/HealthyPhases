@@ -232,6 +232,31 @@ _CLAIMS = [
 ]
 
 
+def _arguer(key, kind, method, names, **extra):
+    """An ``arguers`` row of one canonical claim."""
+    claim = {c["claim_id"]: c for c in _CLAIMS}[key]
+    authors = [
+        {"name": n, "author_id": None, "orcid": None}
+        for n in (names or "").split("; ")
+        if n
+    ]
+    return {
+        "claim_id": key,
+        "source": "relation",
+        "source_id": claim["source_id"],
+        "paper_id": claim["paper_id"],
+        "chunk_id": claim["chunk_id"],
+        "model_id": LINKS_MODEL,
+        "kind": kind,
+        "kind_from": "pair_judgements",
+        "authors": authors,
+        "author_names": names,
+        "method": method,
+        "resolver": "arguers_x",
+        "digest": f"digest-{key}",
+    } | extra
+
+
 def canonical_link_rows() -> dict[str, list[dict]]:
     """The datasets every links-port contract test seeds: three papers,
     five claims, and the links of two pair prompts.
@@ -244,6 +269,11 @@ def canonical_link_rows() -> dict[str, list[dict]]:
       this judgement calls it ``this_paper``, but it stays ``cited``.
     - ``link-old``: the same claims as ``link-undermines``, judged by an
       older pair prompt: never shown.
+
+    The ``arguers`` rows (#1263) name the arguers of three claims: claim 1,
+    its paper's authors from OpenAlex; claim 3, cited, "[27][,][28]", with no
+    names (a numbered citation); claim 4, its paper's authors from PubMed.
+    Claims 2 and 5 have no row: their arguer comes from the links.
 
     Four more rows of ``claim_links`` are never links, and their arguers
     must not count (each would mark a shown claim ``cited``):
@@ -279,6 +309,18 @@ def canonical_link_rows() -> dict[str, list[dict]]:
         "link-changed": ("succeeded", "contradicts"),
     }
     return {
+        "arguers": [
+            _arguer("claim-1", "this_paper", "openalex", "Ann Smith; Bo Lee"),
+            _arguer(
+                "claim-3",
+                "cited",
+                "unresolved",
+                None,
+                citation="[27][,][28]",
+                unresolved_reason="numbered",
+            ),
+            _arguer("claim-4", "this_paper", "pubmed", "Lin M"),
+        ],
         "papers": [
             {
                 "paper_id": "paper-1",
@@ -363,21 +405,34 @@ def fake_claim_links(
         )
 
     links = [link for link in rows["claim_links"] if shown(link)]
-    # One arguer per claim, from all the links that show: cited wins.
+    # One arguer per claim: cited when its arguers row or a link that shows
+    # says so; else the row's kind; else the links' answer.
     votes: dict[str, set] = {}
     for link in links:
         for side in ("a", "b"):
             votes.setdefault(link[f"claim_{side}_id"], set()).add(
                 link[f"arguer_{side}"]
             )
-    arguer = {
-        claim: "cited"
-        if "cited" in found
-        else "this_paper"
-        if "this_paper" in found
-        else "unattributed"
-        for claim, found in votes.items()
-    }
+    stored = {row["claim_id"]: row for row in rows.get("arguers", [])}
+    arguer = {}
+    named: dict[str, dict] = {}
+    for claim, found in votes.items():
+        kind = stored.get(claim, {}).get("kind")
+        arguer[claim] = (
+            "cited"
+            if "cited" in found or kind == "cited"
+            else kind or ("this_paper" if "this_paper" in found else "unattributed")
+        )
+        row = stored.get(claim) if arguer[claim] == kind else None
+        cited = row if row and kind == "cited" else {}
+        named[claim] = {
+            "authors": (row or {}).get("author_names"),
+            "arguer_method": (row or {}).get("method"),
+            "citation": cited.get("citation"),
+            "cited_work_id": cited.get("cited_work_id"),
+            "cited_work_title": cited.get("cited_work_title"),
+            "cited_work_year": cited.get("cited_work_year"),
+        }
     out = []
     for link in links:
         sides: dict = {}
@@ -398,6 +453,10 @@ def fake_claim_links(
                 f"{side}_target_end": ends[claim["target_end_id"]],
                 f"{side}_quote": link[f"quote_{side}"],
                 f"{side}_arguer": arguer[claim["claim_id"]],
+                **{
+                    f"{side}_{name}": value
+                    for name, value in named[claim["claim_id"]].items()
+                },
                 f"{side}_paper_id": link[f"paper_{side}_id"],
                 f"{side}_paper_name": paper.get("file_name"),
                 f"{side}_source_path": source_folder(
@@ -544,6 +603,21 @@ def assert_claim_links_contract(port) -> None:
         "loneliness",
     )
     assert cited.a_participant == "person"
+    # The arguers: claim 1's paper's authors; claim 3 is cited, with its
+    # citation and no names; claim 5 has no arguers row.
+    assert (cited.a_authors, cited.a_arguer_method) == ("Ann Smith; Bo Lee", "openalex")
+    assert (cited.b_authors, cited.b_arguer_method) == (None, "unresolved")
+    assert cited.b_citation == "[27][,][28]" and cited.b_cited_work_id is None
+    assert cited.a_citation is None
+    assert (echo.b_authors, echo.b_arguer_method) == ("Lin M", "pubmed")
+    [stress] = port.links_page(
+        LinkQuery(matches_all=True, links=("contradicts",)), 10, 0
+    )[0]
+    assert (stress.b_claim_id, stress.b_arguer, stress.b_authors) == (
+        "claim-5",
+        "this_paper",
+        None,
+    )
     assert (cited.a_paper_id, cited.a_paper_name) == ("paper-1", "alone.pdf")
     assert cited.a_source_path == "phases_v2/solitude"
     assert cited.b_source_path == "pubmed/papers/PMC2"

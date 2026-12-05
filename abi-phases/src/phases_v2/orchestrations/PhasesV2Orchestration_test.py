@@ -106,6 +106,7 @@ def test_the_definitions_expose_every_stage_and_the_pipeline():
         "phases_v2_refresh_vector_metadata",
         "phases_v2_find_claim_pairs",
         "phases_v2_judge_claim_pairs",
+        "phases_v2_find_arguers",
         "phases_v2_full_pipeline",
         "phases_v2_collection_schedule_refresh",
     }
@@ -605,3 +606,38 @@ def test_the_judge_op_passes_its_config_to_the_stage(monkeypatch):
     assert seen["limit"] == 5
     assert seen["rule_id"] is None and seen["dry_run"] is False
     assert "max_usd" not in seen
+
+
+def test_the_arguers_run_by_hand_only_and_the_op_passes_its_config(monkeypatch):
+    from types import SimpleNamespace
+
+    from phases_v2.disagreements import factory
+    from phases_v2.disagreements.arguers import ArguersReport
+    from phases_v2.orchestrations import PhasesV2Orchestration as orchestration
+
+    job = orchestration.find_arguers_job
+    assert "find_arguers_op" not in {
+        node.name for node in full_pipeline_job.graph.node_defs
+    }
+    assert job.tags["dagster/concurrency_key"] == "phases_v2_extraction"
+    with pytest.raises(dg.DagsterInvalidConfigError):
+        dg.validate_run_config(job, {"ops": {"find_arguers_op": {"config": {}}}})
+    seen = {}
+
+    def arguers(engine, **kwargs):
+        seen.update(kwargs)
+        return ArguersReport(model_id=kwargs["model_id"])
+
+    monkeypatch.setattr(factory, "arguers", arguers)
+    monkeypatch.setattr(orchestration, "_engine", lambda: SimpleNamespace())
+    result = job.execute_in_process(
+        run_config={
+            "ops": {
+                "find_arguers_op": {
+                    "config": {"model_id": "openai/gpt-4.1-mini", "dry_run": True}
+                }
+            }
+        }
+    )
+    assert result.success
+    assert seen["model_id"] == "openai/gpt-4.1-mini" and seen["dry_run"] is True

@@ -90,6 +90,7 @@ def test_the_expected_datasets_are_declared():
         "pair_judgements",
         "claim_links",
         "arguments",
+        "arguers",
         "projections",
         "run_requests",
         "input_locations",

@@ -108,6 +108,7 @@ Namespace `phases_v2`. Every one is keyed and written only with `mode="upsert"`.
 | `pair_judgements` | claim A + claim B + model + pair prompt: raw and parsed answer | `judgement_id` |
 | `claim_links` | judged link that is not `none`, with its ARGO name | `link_id` |
 | `arguments` | claim in an item of an `arguments` prompt, with who argues it | `argument_id` |
+| `arguers` | who argues a claim: kind, citation, cited work, authors (names, ids, ORCID) | `claim_id` |
 | `projections` | key already projected to a target | `target` + `key` |
 | `run_requests` | requested run | `request_id` |
 | `paper_collections` | collection of papers | `collection_id` |
@@ -257,19 +258,29 @@ exist. Ports: `search.interfaces.IClaimLinksPort` and `IEndMatchPort`; adapters:
   `prompt_id`, `judgement_id`, the model's `reason`, `subject_match` and
   `target_match`; and for claim A and claim B (prefix `a_`, `b_`): claim id,
   subject, direction, target, participant, the two normalized ends, quote,
-  arguer, paper id, title, PMID, file name, source folder, chunk id, sequence
-  and text. The app links each paper's page and PDF (`/paper?paper_id=`).
+  arguer, `authors` (the arguers' names, joined with "; "), `arguer_method`
+  (where the names come from: `openalex`, `pubmed`, `reference_match`), for a
+  cited claim its `citation` and the `cited_work_id`, `cited_work_title` and
+  `cited_work_year` when resolved, paper id, title, PMID, file name, source
+  folder, chunk id, sequence and text. The app links each paper's page and PDF
+  (`/paper?paper_id=`) and each cited work's OpenAlex page.
   A `cited` claim is shown as cited, never as its paper's own claim.
 - **One arguer per claim.** Each pair judgement gives the arguer of both
   claims again, from the same quote, and the model does not always give the
   same answer: on production (2026-12-05), 82 of the 1,348 linked claims were
   `cited` in some links and `this_paper` in others; "Being alone can of course
   induce loneliness[27][,][28]" was `cited` in 17 links and `this_paper` in 2.
-  So the search reads one arguer per claim from all the links that show:
-  `cited` when a link marks it cited, else `this_paper`, else `unattributed`
-  (no arguer recorded). The results and the `arguer` filter use it. The
-  per-link answers stay in `claim_links`. The `arguers` dataset (#1263) will
-  replace this rule.
+  So the search reads one arguer per claim from the `arguers` dataset (see
+  [Arguers](#arguers-authors-and-cited-works)), which counts every succeeded
+  judgement. A judgement made after the last arguers run is not in it yet,
+  so the links that show still count: a claim is `cited` when its `arguers`
+  row or any link that shows marks it cited; else it has the kind of its
+  row; else `this_paper` when a link says so; else `unattributed`. The
+  names, the citation and the cited work show only when the claim's arguer
+  is the kind of its row, so a stale `this_paper` row never puts the paper's
+  authors on a cited claim. The results and the `arguer` filter use this
+  arguer (`DatasetClaimLinksAdapter._arguers`). The per-link answers stay in
+  `claim_links`.
 - **CSV.** One row per link: query, mode, the link's columns, then the
   columns of claim A and of claim B (`LINK_CSV_COLUMNS`).
 
@@ -294,7 +305,7 @@ phases_v2/
 ├── projection/             #  │
 ├── requests/               #  │
 ├── search/                 #  │ reverse search: semantic, keyword, effects (extracted_items) and disagreements (claim_links)
-├── disagreements/          # ─┘ claims, their normalized ends, candidate pairs, pair judgements, links, precision sheet
+├── disagreements/          # ─┘ claims, their normalized ends, candidate pairs, pair judgements, links, arguers, precision sheet
 ├── paper_collections/      # collections of papers and resolving one into exact documents
 ├── collection_schedules/   # daily or weekly PubMed ingestion and Phase v2 runs of a collection
 ├── prompts/                # templates declared in code + their text
@@ -339,9 +350,11 @@ phases_v2_chunk_papers       phases_v2_project_vectors
 phases_v2_run_extraction     phases_v2_full_pipeline
 ```
 
-`phases_v2_find_claim_pairs` and `phases_v2_judge_claim_pairs` are started by
-hand only (see [Claims, ends and candidate pairs](#claims-ends-and-candidate-pairs)
-and [Pair judgements and claim links](#pair-judgements-and-claim-links)).
+`phases_v2_find_claim_pairs`, `phases_v2_judge_claim_pairs` and
+`phases_v2_find_arguers` are started by hand only (see
+[Claims, ends and candidate pairs](#claims-ends-and-candidate-pairs),
+[Pair judgements and claim links](#pair-judgements-and-claim-links) and
+[Arguers](#arguers-authors-and-cited-works)).
 
 ### Configuration
 
@@ -1115,6 +1128,74 @@ stays outstanding; since the extraction contract already holds the same rules, t
 should not occur, so `ingestion_status --strict` counts it as behind. Results per paper,
 Search and Prompts → Try it show each claim with its arguer (with the citation), status,
 effect, quote, premises, suppositions and what it argues against.
+
+### Arguers: authors and cited works
+
+Who argues each claim, by name (#1263). The model, the prompt and the chunk are
+provenance only: the arguer is the paper's authors (`this_paper`), the source the
+paper cites (`cited`), or no one the text names (`unattributed`). Package
+`disagreements/` (`arguers.py`, `citations.py`, `adapters/secondary/DatasetArguersStore.py`).
+The stage makes no call: it reads stored data only.
+
+- **Claims.** For one model: every pass-1 argument (`arguments`; its claim id is
+  `identity.claim_id("argument", argument_id)`, the id the pairing gives it when
+  pass-1 claims become pair inputs) and every relation claim of `claims` that a
+  succeeded pair judgement names. A relation claim that no judgement names has no
+  arguer to read, and no row.
+- **Kind.** A pass-1 argument keeps its `arguer`. A relation claim takes the
+  reported flags of its pair judgements (`arguer_a`, `arguer_b` of every succeeded
+  judgement of the model, whatever the pair prompt): `cited` when any judgement
+  calls it cited, else `this_paper`. A pass-1 argument that a judgement calls cited
+  is cited too. `cited_votes` and `this_paper_votes` keep the counts, `kind_from`
+  the sources (`arguments`, `pair_judgements`, or both).
+- **This paper.** The paper's authors. The paper's content hash finds its PubMed
+  record (`pubmed.artifacts`, status `ready`), its PMID its OpenAlex work
+  (`openalex.paper_enrichments`, status `enriched`, or `failed` with the last
+  matched work). OpenAlex `authorships` give the name, the author id and the ORCID
+  (`method` `openalex`); else `pubmed.papers.authors` give the names (`pubmed`). An
+  uploaded PDF with no record keeps `this_paper` with no names
+  (`unresolved_reason` `no_author_record`).
+- **Cited.** The citation as written: the pass-1 `citation`, or, for a relation
+  claim, the citations its quote writes ("[27][,][28]", "(Smith et al., 2010)").
+  `citations.parse_citation` reads the first author's surname and the year of each
+  author-year reference ("Author, Year", "Author et al., Year", "Author and Author,
+  Year", "Author, A., & Author, B. (Year)", "Martin RA, ... Year"). When the citation
+  names exactly one reference, it is matched with the works the citing paper cites:
+  its OpenAlex `referenced_work_ids` that `openalex.works` holds (the openalex module
+  fetches them, see its README). Exactly one work whose first author has that
+  surname (no accents, no apostrophes, whole words) and whose year is that year
+  resolves it (`reference_match`: `cited_work_id`, title, year and the work's
+  authors). Otherwise the text stays, with the reason: `numbered` ("[12]": the
+  reference lists are out of scope), `no_year`, `no_citation`,
+  `several_references` (each reference's matches are still in `references`),
+  `no_references` (no OpenAlex reference list), `references_not_fetched`,
+  `no_match`, `ambiguous`. A cited claim never takes its paper's authors
+  (`validate_arguer` refuses it).
+- **Incremental.** Each run builds every row of the model again from one pinned
+  snapshot, and writes only the rows whose `digest` (a hash of every column but
+  `resolved_at`) differs from the stored one. A re-run on the same data writes
+  nothing; new judgements, new cited works or a new resolver version rewrite the
+  rows they change. The resolver version is in `resolver` (`arguers_1`).
+- **Report.** Claims by source, kind and method; claims with names; `this_paper`
+  claims with names; cited claims resolved; unresolved claims by reason; rows
+  changed and written.
+
+```sh
+cd abi-phases
+uv run abi run script src/phases_v2/disagreements/find_arguers.py -- \
+    --model openai/gpt-4.1-mini --dry-run    # the report; writes nothing
+uv run abi run script src/phases_v2/disagreements/find_arguers.py -- \
+    --model openai/gpt-4.1-mini
+```
+
+The Dagster job `phases_v2_find_arguers` runs the same stage (config: `model_id`,
+`dry_run`). It is not part of the full pipeline. Run it after the pair judgements,
+after a pass-1 run, and after new OpenAlex records or cited works: the Disagreements
+tab reads its rows (see "One arguer per claim").
+
+Known limits: the chapters of a book have the book's authors; the first author of a
+cited work is OpenAlex's first authorship; a citation with a typo in the surname or
+the year does not resolve; "[12]" needs the reference list.
 
 ## Collection schedules
 

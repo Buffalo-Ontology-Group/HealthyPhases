@@ -128,6 +128,24 @@ export function arguerLabel(arguer) {
   return 'Unattributed: the text names no one who argues it';
 }
 
+// Where the names of the arguers come from.
+const NAMES_FROM = { openalex: 'OpenAlex', pubmed: 'PubMed', reference_match: 'the paper’s references in OpenAlex' };
+
+// Who argues the claim, by name: the paper's authors, or the cited source
+// (its citation as written, the cited work when it is found, and its authors).
+export function renderArguers(get) {
+  const from = NAMES_FROM[get('arguer_method')];
+  const cited = get('arguer') === 'cited';
+  const names = get('authors')
+    ? `<p class="meta arguers">${cited ? 'Cited authors' : 'Authors'}: ${esc(get('authors'))}${from ? ` <span class="names-from">(from ${esc(from)})</span>` : ''}</p>` : '';
+  if (!cited) return names;
+  const citation = get('citation') ? `<p class="meta">Citation: ${esc(get('citation'))}</p>` : '';
+  const year = get('cited_work_year') ? ` (${esc(get('cited_work_year'))})` : '';
+  const work = get('cited_work_id')
+    ? `<p class="meta">Cited work: <a href="https://openalex.org/${encodeURIComponent(get('cited_work_id'))}" target="_blank" rel="noopener noreferrer">${esc(get('cited_work_title') || get('cited_work_id'))}</a>${year}</p>` : '';
+  return citation + work + names;
+}
+
 // Query words are marked in the subject and the target when they matched by words.
 export function renderClaim(h, side, query, words, paperHref) {
   const get = (name) => h[`${side}_${name}`];
@@ -142,6 +160,7 @@ export function renderClaim(h, side, query, words, paperHref) {
     ? `<details><summary>Show source chunk</summary><div class="context">${esc(get('chunk_text'))}</div></details>` : '';
   return `<section class="claim ${get('arguer') === 'cited' ? 'cited' : ''}" data-side="${side}">
     <h3 class="claim-title">Claim ${side.toUpperCase()} <span class="arguer">${esc(arguerLabel(get('arguer')))}</span></h3>
+    ${renderArguers(get)}
     <p class="claim-text"><strong>${mark(get('subject') || '')}</strong>
       <span class="relation-edge ${esc(get('direction') || '')}">${esc(direction)}</span>
       <strong>${mark(get('target') || '')}</strong></p>
