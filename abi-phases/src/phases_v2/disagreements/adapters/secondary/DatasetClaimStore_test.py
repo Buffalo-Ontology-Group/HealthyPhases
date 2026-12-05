@@ -58,7 +58,7 @@ def run(live, index, embedder, **options):
         embedder,
         lambda texts: sum(len(t.split()) for t in texts),
         model_id=MODEL,
-        rule=CandidateRule("test-embedding"),
+        rule=CandidateRule(),
         usd_per_million=0.13,
         **options,
     )
@@ -110,7 +110,8 @@ def test_a_run_writes_claims_ends_pairs_and_ledger_and_a_second_writes_nothing(r
 def test_a_dry_run_writes_no_rows(rows):
     before = rows.snapshot()
     report = run(rows, FakeEndIndex(), TableEmbedder(), dry_run=True)
-    assert report.claims_written == 7 and report.estimate.to_embed == 2
+    assert report.claims_new == 7 and report.claims_written == 0
+    assert report.estimate.to_embed == 2
     assert rows.snapshot() == before
 
 

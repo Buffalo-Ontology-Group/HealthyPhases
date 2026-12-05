@@ -34,7 +34,7 @@ def test_the_wired_stage_uses_the_shared_embedding_model_in_its_rule(rows):  # n
         count_tokens=lambda texts: len(texts),
         log=messages.append,
     )
-    assert report.rule_id == CandidateRule("text-embedding-3-large").rule_id
+    assert report.rule_id == CandidateRule().rule_id
     assert report.pairs_written == 18
     assert report.estimate.usd == pytest.approx(2 / 1e6 * 0.13)
     assert messages and messages[0].startswith("Embedding estimate")

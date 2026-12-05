@@ -441,3 +441,13 @@ def test_claim_pairs_are_found_by_hand_only_and_need_a_model():
         dg.validate_run_config(
             find_claim_pairs_job, {"ops": {"find_claim_pairs_op": {"config": {}}}}
         )
+
+
+def test_claim_pairs_config_refuses_a_dry_run_that_embeds():
+    from pydantic import ValidationError
+
+    from phases_v2.orchestrations.PhasesV2Orchestration import ClaimPairsConfig
+
+    assert ClaimPairsConfig(model_id="m", ends_only=True).ends_only
+    with pytest.raises(ValidationError, match="cannot be combined"):
+        ClaimPairsConfig(model_id="m", dry_run=True, ends_only=True)

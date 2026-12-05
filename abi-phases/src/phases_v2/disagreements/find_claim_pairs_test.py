@@ -71,3 +71,34 @@ def test_the_options_reach_the_stage(monkeypatch, capsys):
     assert seen["configuration"] == "c"
     assert seen["paper_ids"] == ["a", "b"] and seen["estimate_only"] is True
     assert '"rule_id": "r"' in capsys.readouterr().out
+
+
+def test_an_explicit_zero_threshold_is_passed_on_not_replaced(monkeypatch, capsys):
+    import phases_v2
+    from phases_v2.disagreements import factory
+    from phases_v2.disagreements.domain import Report
+
+    seen = {}
+
+    def find_pairs(engine, **options):
+        seen.update(options)
+        return Report(model_id=options["model_id"], rule_id="r")
+
+    monkeypatch.setattr(factory, "find_pairs", find_pairs)
+    monkeypatch.setattr(
+        phases_v2.ABIModule,
+        "get_instance",
+        classmethod(
+            lambda cls: type("M", (), {"engine": None, "configuration": None})()
+        ),
+    )
+    script.main(["--model", "m", "--subject-threshold", "0"])
+    assert seen["subject_threshold"] == 0.0
+    assert seen["target_threshold"] == DEFAULT_THRESHOLD
+
+
+def test_a_zero_threshold_is_refused_by_the_rule():
+    from phases_v2.disagreements.domain import CandidateRule
+
+    with pytest.raises(ValueError, match="subject_threshold"):
+        CandidateRule(subject_threshold=0.0)

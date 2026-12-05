@@ -711,20 +711,28 @@ incremental.
    which reverse the direction) and positive words ("higher", "increased",
    "more", ..., no change). "Being alone increases experiencing lower positive
    affect" is "being alone decreases positive affect". `no-effect` stays
-   `no-effect`. Its id carries its name, version and word lists. Each distinct
-   text is one `claim_ends` row; `end_id` comes from the text alone. Only the
-   ends that the `vector_claim_ends` ledger does not hold are embedded, into
-   the Qdrant collection `phases_v2_claim_ends` (`text-embedding-3-large`, the
-   shared embedder).
+   `no-effect`. Its id carries its name, version and word lists. A subject or
+   target that is empty once normalized (null, spaces, ".") makes the relation
+   invalid: it is reported and left outstanding. Each distinct text is one
+   `claim_ends` row; `end_id` comes from the text alone. Only the ends that the
+   `vector_claim_ends` ledger does not hold are embedded, into the Qdrant
+   collection `phases_v2_claim_ends` (`text-embedding-3-large`, the shared
+   embedder). An end that the ledger lists but the collection lacks (the
+   collection was emptied or restored) is embedded again, inside the estimate
+   and the cap. Neither the collection nor the ledger records the embedding
+   model, so the stage refuses an embedder of another model; another model
+   needs a collection and a ledger target of its own.
 3. **Candidates.** For each end, its `k` nearest ends (default 10) with a cosine
    similarity of at least the threshold (default 0.75, provisional):
-   subjects among subjects, targets among targets, in scope. Two claims are a
+   subjects among subjects, targets among targets, among all the ends of the
+   model's claims. Two claims are a
    candidate when they are of the same model, from different papers, and
    their subjects are the same end or near, and their targets too. The score
    is the lower of the two similarities. Claims are looked up by their ends,
    so all pairs of claims are never compared. `pair_id` comes from the sorted
-   claim ids and the rule id (k, thresholds, normalizer, embedding model);
-   each `claim_pairs` row also states the rule. A pair is never removed: a
+   claim ids and the rule id (k, thresholds, normalizer, embedding model; the
+   last two are fixed by the code); each `claim_pairs` row also states the
+   rule. A pair is never removed: a
    pair found once stays, and a new rule gives new pair ids.
 
 The nearest ends are exact: the vectors in scope are read back from Qdrant and
@@ -733,8 +741,13 @@ GPT-4.1 mini relations). Far above that, use Qdrant's own search instead.
 
 Before any embedding call, the stage prints its estimate (ends, tokens, USD)
 and stops when it is above the cap (default USD 1). Scope: all papers, the
-papers named, or a collection's; both claims of a pair must be in it. Pairs
-inside one paper are never made, so the chapters of one book are never paired.
+papers named, or a collection's; both claims of a pair must be in it. The
+scope only filters the pairs: claims, ends and nearest ends always cover every
+relation of the model, so a scoped run writes the pairs of an unscoped run
+whose two claims are in scope, under the same rule id. Pairs inside one paper
+are never made, so the chapters of one book are never paired. The report
+counts what is new (`claims_new`, `ends_new`, `pairs_new`) and what was
+written (`*_written`, 0 in a dry run).
 
 ```sh
 cd abi-phases
