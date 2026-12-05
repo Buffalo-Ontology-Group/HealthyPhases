@@ -359,9 +359,11 @@ def test_delete_rows_treats_values_as_data_not_sql(dataset):
 
 
 def _as_before_owners(spec):
-    """``spec`` as production created it, before owners were recorded."""
+    """``spec`` as production created it, before its added columns (owners,
+    and the claim ``kind`` and ``statement``)."""
+    added = set(store.ADDED_COLUMNS.get(spec.name, ()))
     return spec.model_copy(
-        update={"columns": tuple(c for c in spec.columns if c.name != "owner_id")}
+        update={"columns": tuple(c for c in spec.columns if c.name not in added)}
     )
 
 

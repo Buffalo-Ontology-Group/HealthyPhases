@@ -351,3 +351,69 @@ def test_judgements_are_written_before_their_links_and_a_missing_link_is_found(r
     assert store.judgements_without_link(MODEL, PROMPT.prompt_id) == []
     [link] = rows.query("SELECT judgement_id, argo_name FROM claim_links")
     assert link == {"judgement_id": judged["judgement_id"], "argo_name": "contradicts"}
+
+
+def test_each_class_of_pairs_reads_its_own_pairs(rows):
+    from phases_v2.prompts.pair import mixed_pair_prompt
+
+    rows.write_rows(
+        "claims",
+        [
+            claim("c4", "p4") | {"kind": "statement", "statement": "Solitude helps.",
+                                 "source": "argument", "target_text": None,
+                                 "direction": None},
+            claim("c5", "p5") | {"kind": "effect", "source": "argument"},
+        ],
+    )  # fmt: skip
+    rows.write_rows(
+        "claim_pairs",
+        [candidate("c1", "c4", "p1", "p4"), candidate("c1", "c5", "p1", "p5")],
+    )
+    store = DatasetJudgementStore(rows)
+    prompt = mixed_pair_prompt()
+    effects = store.outstanding_pairs(RULE, MODEL, PROMPT.prompt_id, None, None)
+    # c1 has no kind (written before the column): an effect.
+    assert {p["claim_b_id"] for p in effects} == {"c2", "c3", "c5"}
+    assert {p["a_kind"] for p in effects} == {"effect"}
+    [mixed] = store.outstanding_pairs(
+        RULE, MODEL, prompt.prompt_id, None, None, prompt.pairs
+    )
+    assert (mixed["claim_b_id"], mixed["b_kind"], mixed["b_source"]) == (
+        "c4",
+        "statement",
+        "argument",
+    )
+    assert mixed["b_statement"] == "Solitude helps."
+    assert store.count_pairs(RULE, MODEL, None) == 3
+    assert store.count_pairs(RULE, MODEL, None, "mixed") == 1
+    with pytest.raises(ValueError, match="class of pairs"):
+        store.count_pairs(RULE, MODEL, None, "other")
+
+
+def test_judge_all_estimates_every_prompt_then_runs_each_under_one_cap(rows):
+    from phases_v2.disagreements.interfaces import CostCapExceeded
+    from phases_v2.disagreements.judgement_factory import judge_all
+
+    rows.write_rows(
+        "claims",
+        [claim("c4", "p4") | {"kind": "conditional", "direction": "if-then"}],
+    )
+    rows.write_rows("claim_pairs", [candidate("c1", "c4", "p1", "p4")])
+    engine = SimpleNamespace(services=SimpleNamespace(dataset=rows._dataset))
+    model = ScriptedPairModel(lambda prompt, n: json.dumps(LINK))
+    common = dict(
+        model_id=MODEL, model=model, count_tokens=lambda texts: 1000 * len(texts),
+        log=lambda _m: None, workers=1,
+    )  # fmt: skip
+    estimates = judge_all(engine, estimate_only=True, **common)
+    assert [r.estimate.calls for r in estimates] == [2, 1]
+    with pytest.raises(CostCapExceeded, match="every pair prompt"):
+        judge_all(engine, max_usd=estimates[0].estimate.usd, **common)
+    assert model.calls == 0
+    reports = judge_all(engine, **common)
+    assert [r.succeeded for r in reports] == [2, 1]
+    assert model.calls == 3
+    again = judge_all(engine, **common)
+    assert [r.estimate.calls for r in again] == [0, 0] and model.calls == 3
+    only = judge_all(engine, pairs="mixed", estimate_only=True, **common)
+    assert [r.prompt_id for r in only] == [reports[1].prompt_id]

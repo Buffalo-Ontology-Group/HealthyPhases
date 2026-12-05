@@ -184,13 +184,15 @@ PROBABILISTIC_RELATIONS = _spec(
 )
 
 # The input of the pair judgements (``disagreements``). A claim is one row of a
-# source the pairing reads: today a relation, later a pass-1 argument or a
-# conditional half. Its ends are the normalized subject and target.
+# source the pairing reads: a relation, a pass-1 argument or a conditional
+# statement. Its ends are the normalized subject and target; a statement has
+# one end, its subject, and no target.
 CLAIMS = _spec(
     "claims",
     (
         ("claim_id", "string"),
-        # "relation"; the id of the row in that source
+        # "relation" | "argument" | "conditional"; the id of the row in that
+        # source (``relation_id``, ``argument_id``, the item's ``item_id``)
         ("source", "string"),
         ("source_id", "string"),
         ("paper_id", "string"),
@@ -210,6 +212,14 @@ CLAIMS = _spec(
         ("normalized_direction", "string"),
         ("quote", "string"),
         ("normalizer_id", "string"),
+        # Added by #1265 (``store.ADDED_COLUMNS``): "effect" (subject,
+        # direction, target), "conditional" ("If X, then Y.": X, "if-then",
+        # Y) or "statement" (one end). NULL on the relation claims written
+        # before: they are effects.
+        ("kind", "string"),
+        # The claim as one sentence: the argument's conclusion, or the
+        # conditional statement. NULL for a relation.
+        ("statement", "string"),
     ),
     primary_key=("claim_id",),
 )
@@ -359,8 +369,8 @@ ARGUMENTS = _spec(
 )
 
 # Who argues a claim (#1263): one row per claim the pairing reads or will read,
-# keyed by ``claim_id`` (``identity.claim_id``: a relation claim of ``claims``,
-# or a pass-1 argument). ``kind``: ``this_paper`` (the paper's authors),
+# keyed by ``claim_id`` (``identity.claim_id``: a relation claim or a
+# conditional statement of ``claims``, or a pass-1 argument). ``kind``: ``this_paper`` (the paper's authors),
 # ``cited`` (the source the paper cites) or ``unattributed``. ``authors`` are
 # the arguers when known: the paper's authors (``method`` ``openalex`` or
 # ``pubmed``) or the cited work's (``reference_match``); else ``method`` is
@@ -371,7 +381,8 @@ ARGUERS = _spec(
     "arguers",
     (
         ("claim_id", "string"),
-        # "relation" | "argument"; the id of the row in that source
+        # "relation" | "argument" | "conditional"; the id of the row in that
+        # source
         ("source", "string"),
         ("source_id", "string"),
         ("paper_id", "string"),
@@ -414,7 +425,7 @@ PROJECTIONS = _spec(
     "projections",
     (
         # "graph" | "vector_chunks" | "vector_items" | "vector_claim_ends" |
-        # "probabilistic_relations_v1" | "claims_relation_<normalizer_id>" |
+        # "probabilistic_relations_v1" | "claims_<source>_<normalizer_id>" |
         # "arguments_v1" | "argo_claims_v1"
         ("target", "string"),
         ("key", "string"),

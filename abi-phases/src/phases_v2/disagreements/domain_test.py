@@ -10,6 +10,8 @@ import pytest
 
 from phases_v2.disagreements.domain import (
     CandidateRule,
+    claim_from_argument,
+    claim_from_conditional,
     claim_from_relation,
     claims_target,
     find_candidates,
@@ -19,6 +21,8 @@ from phases_v2.disagreements.domain import (
 from phases_v2.disagreements.fakes import FakeClaimStore, FakeEndIndex, TableEmbedder
 from phases_v2.disagreements.interfaces import (
     ENDS_MODEL,
+    SOURCE_ARGUMENT,
+    SOURCE_CONDITIONAL,
     SOURCE_RELATION,
     CostCapExceeded,
     EmbeddingModelMismatch,
@@ -29,7 +33,14 @@ from phases_v2.models.catalog import DECLARED_MODELS, UnknownModelError
 
 MODEL = DECLARED_MODELS[0].model_id
 OTHER_MODEL = DECLARED_MODELS[1].model_id
-RULE = CandidateRule()
+#: The rule of the relations alone: the rule before #1265, same id.
+RULE = CandidateRule(sources=(SOURCE_RELATION,))
+ARGUMENTS_PROMPT = "arguments_current"
+CONDITIONAL_PROMPT = "conditional_statement_current"
+PROMPTS = {
+    SOURCE_ARGUMENT: ARGUMENTS_PROMPT,
+    SOURCE_CONDITIONAL: CONDITIONAL_PROMPT,
+}
 
 
 def relation(rid, paper, subject, target, direction="increases", model=MODEL):
@@ -55,6 +66,7 @@ def words(*tokens: str) -> int:
 def run(store, index=None, embedder=None, **options):
     options.setdefault("model_id", MODEL)
     options.setdefault("rule", RULE)
+    options.setdefault("prompts", PROMPTS)
     return find_claim_pairs(
         store,
         index if index is not None else FakeEndIndex(),
@@ -104,7 +116,7 @@ def test_a_claim_keeps_the_relation_and_adds_its_normalized_ends():
 def test_claims_ends_and_ledger_are_written_once_per_relation():
     store = FakeClaimStore(KNOWN_CASE)
     report = run(store)
-    assert report.claims_written == 7 and report.relations_examined == 7
+    assert report.claims_written == 7 and report.examined == {SOURCE_RELATION: 7}
     assert len(store.claims_by_id) == 7
     # Two ends only: the wrappers are removed.
     assert {e["text"] for e in store.ends.values()} == {
@@ -376,11 +388,32 @@ def test_the_rule_id_changes_with_every_part_of_the_rule():
     assert CandidateRule().rule_id == CandidateRule().rule_id
 
 
-def test_the_default_rule_is_the_one_of_the_production_pairs():
-    # The 3,141 production pairs of 2026-12-04 were written under this id.
-    assert CandidateRule().rule_id == "claim_pairs_1_2c2eea10fbfa"
-    assert CandidateRule().embedding_model == ENDS_MODEL
-    assert CandidateRule().normalizer_id == NORMALIZER_ID
+def test_the_rule_of_the_relations_is_the_one_of_the_production_pairs():
+    # The 3,141 production pairs of 2026-12-04 were written under this id,
+    # before the rule had sources.
+    assert RULE.rule_id == "claim_pairs_1_2c2eea10fbfa"
+    assert RULE.embedding_model == ENDS_MODEL
+    assert RULE.normalizer_id == NORMALIZER_ID
+    # A statement threshold does not matter without statements.
+    assert CandidateRule(sources=("relation",), statement_threshold=0.5).rule_id == (
+        RULE.rule_id
+    )
+
+
+def test_the_default_rule_pairs_every_source_and_names_them_in_its_id():
+    rule = CandidateRule()
+    assert rule.sources == (SOURCE_RELATION, SOURCE_ARGUMENT, SOURCE_CONDITIONAL)
+    assert rule.rule_id != RULE.rule_id
+    # The order of the sources does not change the id.
+    assert (
+        CandidateRule(sources=(SOURCE_CONDITIONAL, SOURCE_RELATION)).rule_id
+        == CandidateRule(sources=(SOURCE_RELATION, SOURCE_CONDITIONAL)).rule_id
+    )
+    assert CandidateRule(statement_threshold=0.8).rule_id != rule.rule_id
+    with pytest.raises(ValueError, match="sources"):
+        CandidateRule(sources=("chunk",))
+    with pytest.raises(ValueError, match="sources"):
+        CandidateRule(sources=())
 
 
 @pytest.mark.parametrize("fixed", ["normalizer_id", "embedding_model"])
@@ -505,7 +538,7 @@ def test_a_vector_store_failure_records_nothing_in_the_ledger():
 
 def test_a_neighbour_search_failure_writes_no_pairs():
     class Down(FakeEndIndex):
-        def nearest(self, end_ids, k, threshold):
+        def nearest(self, end_ids, k, threshold, among=None):
             raise ConnectionError("qdrant is down")
 
     store = FakeClaimStore(KNOWN_CASE)
@@ -573,3 +606,320 @@ def test_ends_only_cannot_be_a_dry_run_or_an_estimate(mode):
     with pytest.raises(ValueError, match="ends_only"):
         run(store, ends_only=True, **mode)
     assert store.writes == []
+
+
+# -- pass-1 arguments and conditional statements (#1265) ---------------------
+
+
+def argument(
+    aid,
+    paper,
+    conclusion,
+    subject=None,
+    direction=None,
+    target=None,
+    prompt=ARGUMENTS_PROMPT,
+    model=MODEL,
+):
+    return {
+        "argument_id": aid,
+        "extraction_id": f"e-{aid}",
+        "chunk_id": f"c-{paper}",
+        "paper_id": paper,
+        "prompt_id": prompt,
+        "model_id": model,
+        "conclusion": conclusion,
+        "quote": f"quote {aid}",
+        "subject": subject,
+        "direction": direction,
+        "target": target,
+    }
+
+
+def conditional(iid, paper, text, prompt=CONDITIONAL_PROMPT, model=MODEL):
+    return {
+        "item_id": iid,
+        "extraction_id": f"e-{iid}",
+        "chunk_id": f"c-{paper}",
+        "paper_id": paper,
+        "prompt_id": prompt,
+        "model_id": model,
+        "text": text,
+    }
+
+
+def test_an_argument_with_an_effect_is_an_effect_claim():
+    row, ends = claim_from_argument(
+        argument(
+            "a1",
+            "p1",
+            "Time alone increases loneliness in adolescents.",
+            "spending time alone",
+            "increases",
+            "experiencing loneliness",
+        )
+    )
+    assert row["claim_id"] == claim_id(SOURCE_ARGUMENT, "a1")
+    assert (row["source"], row["source_id"], row["kind"]) == (
+        SOURCE_ARGUMENT,
+        "a1",
+        "effect",
+    )
+    assert row["subject_end_id"] == end_id("spending time alone")
+    assert row["target_end_id"] == end_id("loneliness")
+    assert row["direction"] == row["normalized_direction"] == "increases"
+    assert row["statement"] == "Time alone increases loneliness in adolescents."
+    assert row["quote"] == "quote a1" and row["participant_text"] is None
+    assert row["prompt_id"] == ARGUMENTS_PROMPT
+    assert set(ends.values()) == {"spending time alone", "loneliness"}
+
+
+def test_an_argument_without_an_effect_is_a_statement_with_one_end():
+    row, ends = claim_from_argument(
+        argument("a2", "p1", "  No gender differences were found in loneliness. ")
+    )
+    assert row["kind"] == "statement"
+    # Only cleaned: the word rules are for process names, so "no" stays.
+    assert ends == {
+        end_id("no gender differences were found in loneliness"): (
+            "no gender differences were found in loneliness"
+        )
+    }
+    assert row["subject_end_id"] == end_id(
+        "no gender differences were found in loneliness"
+    )
+    assert row["target_end_id"] is None and row["target_text"] is None
+    assert row["direction"] is None and row["normalized_direction"] is None
+    assert row["subject_text"] == "No gender differences were found in loneliness."
+
+
+def test_an_argument_with_only_part_of_an_effect_is_a_statement():
+    row, _ = claim_from_argument(
+        argument("a3", "p1", "Solitude matters.", "solitude", None, None)
+    )
+    assert row["kind"] == "statement"
+
+
+@pytest.mark.parametrize(
+    "values, message",
+    [
+        ({"conclusion": "  "}, "no conclusion"),
+        ({"subject": "x", "direction": "influences", "target": "y"}, "direction"),
+        ({"subject": "x", "direction": "if-then", "target": "y"}, "direction"),
+    ],
+)
+def test_an_argument_the_claims_cannot_read_is_refused(values, message):
+    with pytest.raises(ValueError, match=message):
+        claim_from_argument({**argument("a4", "p1", "A claim."), **values})
+
+
+def test_a_conditional_statement_is_split_into_subject_and_target():
+    row, ends = claim_from_conditional(
+        conditional(
+            "i1",
+            "p2",
+            "If older adults spend time alone, then older adults experience loneliness.",
+        )
+    )
+    assert row["claim_id"] == claim_id(SOURCE_CONDITIONAL, "i1")
+    assert (row["source"], row["source_id"], row["kind"]) == (
+        SOURCE_CONDITIONAL,
+        "i1",
+        "conditional",
+    )
+    assert row["subject_text"] == "older adults spend time alone"
+    assert row["target_text"] == "older adults experience loneliness"
+    assert row["direction"] == row["normalized_direction"] == "if-then"
+    # No quote: the prompt states the claim in its own words.
+    assert row["quote"] is None
+    assert row["statement"].startswith("If older adults spend time alone")
+    assert set(ends.values()) == {
+        "older adults spend time alone",
+        "older adults experience loneliness",
+    }
+
+
+def test_a_reversed_half_reverses_a_conditional():
+    row, ends = claim_from_conditional(
+        conditional("i2", "p2", "If lower social support, then loneliness.")
+    )
+    assert row["normalized_direction"] == "if-then-reversed"
+    assert row["subject_end_id"] == end_id("social support")
+
+
+def test_a_conditional_not_in_the_form_is_refused():
+    with pytest.raises(ValueError, match="If X, then Y"):
+        claim_from_conditional(conditional("i3", "p2", "Solitude allows reflection."))
+
+
+#: Relations, arguments and conditionals of three papers about one effect,
+#: and two statements.
+SOURCES_CASE = {
+    "relations": [
+        relation("r1", "p1", "spending time alone", "experiencing loneliness"),
+    ],
+    "arguments": [
+        argument(
+            "a1",
+            "p2",
+            "Time alone increases loneliness.",
+            "spending time alone",
+            "increases",
+            "loneliness",
+        ),
+        argument("a2", "p2", "Solitude can be restorative."),
+        argument("a3", "p1", "Solitude can be restorative."),
+        # Another version of the prompt: not read.
+        argument("a9", "p3", "Old.", "spending time alone", "increases",
+                 "loneliness", prompt="arguments_old"),
+    ],
+    "conditionals": [
+        conditional("i1", "p3", "If spending time alone, then loneliness."),
+        conditional("i2", "p3", "Solitude allows reflection."),
+        # Another version of the prompt: not read.
+        conditional("i9", "p4", "If spending time alone, then loneliness.",
+                    prompt="conditional_statement_old"),
+    ],
+}  # fmt: skip
+
+
+def sources_store():
+    return FakeClaimStore(**SOURCES_CASE)
+
+
+def test_every_source_gives_claims_with_a_ledger_of_its_own():
+    store = sources_store()
+    report = run(store, rule=CandidateRule())
+    assert report.examined == {
+        SOURCE_RELATION: 1,
+        SOURCE_ARGUMENT: 3,
+        SOURCE_CONDITIONAL: 2,
+    }
+    assert report.claims_new_by_source == {
+        SOURCE_RELATION: 1,
+        SOURCE_ARGUMENT: 3,
+        SOURCE_CONDITIONAL: 1,
+    }
+    assert report.invalid_by_source == {SOURCE_CONDITIONAL: 1}
+    assert "i2" in report.errors
+    assert store.ledger[claims_target(SOURCE_RELATION)] == {"r1"}
+    assert store.ledger[claims_target(SOURCE_ARGUMENT)] == {"a1", "a2", "a3"}
+    assert store.ledger[claims_target(SOURCE_CONDITIONAL)] == {"i1"}
+    # One end per distinct text, whatever its source.
+    assert {e["text"] for e in store.ends.values()} == {
+        "spending time alone",
+        "loneliness",
+        "solitude can be restorative",
+    }
+
+
+def test_claims_of_different_sources_pair_and_statements_pair_only_together():
+    store, index, embedder = sources_store(), FakeEndIndex(), TableEmbedder()
+    report = run(store, index, embedder, rule=CandidateRule())
+    pairs = {
+        frozenset((p["claim_a_id"], p["claim_b_id"])): p for p in store.pairs.values()
+    }
+    r1, a1 = claim_id(SOURCE_RELATION, "r1"), claim_id(SOURCE_ARGUMENT, "a1")
+    i1 = claim_id(SOURCE_CONDITIONAL, "i1")
+    a2, a3 = claim_id(SOURCE_ARGUMENT, "a2"), claim_id(SOURCE_ARGUMENT, "a3")
+    assert set(pairs) == {
+        frozenset((r1, a1)),
+        frozenset((r1, i1)),
+        frozenset((a1, i1)),
+        frozenset((a2, a3)),
+    }
+    statements = pairs[frozenset((a2, a3))]
+    assert statements["subject_similarity"] == statements["score"] == 1.0
+    assert statements["target_similarity"] is None
+    assert report.candidates == 4 and report.pairs_written == 4
+
+    writes, calls = len(store.writes), embedder.calls
+    second = run(store, index, embedder, rule=CandidateRule())
+    assert len(store.writes) == writes, "a second run must write no rows"
+    assert embedder.calls == calls, "a second run must embed nothing"
+    assert second.claims_new == 0 and second.pairs_new == 0
+    assert second.candidates == 4
+
+
+def test_a_statement_never_pairs_with_an_effect_of_the_same_text():
+    store = FakeClaimStore(
+        relations=[relation("r1", "p1", "solitude", "solitude")],
+        arguments=[argument("a1", "p2", "Solitude.")],
+    )
+    run(store, rule=CandidateRule(sources=(SOURCE_RELATION, SOURCE_ARGUMENT)))
+    assert store.pairs == {}
+
+
+def test_a_rule_without_a_source_reads_none_of_its_rows():
+    store = sources_store()
+    run(store, rule=CandidateRule(sources=(SOURCE_RELATION, SOURCE_CONDITIONAL)))
+    assert claims_target(SOURCE_ARGUMENT) not in store.ledger
+    assert {c["source"] for c in store.claims_by_id.values()} == {
+        SOURCE_RELATION,
+        SOURCE_CONDITIONAL,
+    }
+
+
+def test_the_arguments_and_conditionals_need_their_current_prompt():
+    with pytest.raises(ValueError, match="arguments"):
+        run(sources_store(), rule=CandidateRule(), prompts={})
+
+
+def test_each_source_has_its_own_nearest_ends():
+    # The relation subject "being alone" has one relation neighbour, at 0.8,
+    # and 3 conditional halves nearer than it. With k = 1 among all ends,
+    # the relation pair would be lost; each source has its own k.
+    def unit(*xs):
+        norm = math.sqrt(sum(x * x for x in xs))
+        return [x / norm for x in xs] + [0.0] * (16 - len(xs))
+
+    table = {
+        "being alone": unit(1, 0, 0),
+        "time alone": unit(0.8, 0.6, 0),
+        "alone a": unit(0.95, 0, 0.312),
+        "alone b": unit(0.94, 0, 0.341),
+        "alone c": unit(0.93, 0, 0.368),
+        "loneliness": unit(0, 0, 0, 1),
+    }
+    store = FakeClaimStore(
+        relations=[
+            relation("r1", "p1", "being alone", "loneliness"),
+            relation("r2", "p2", "time alone", "loneliness"),
+        ],
+        conditionals=[
+            conditional(f"i{n}", f"p{n + 3}", f"If alone {x}, then loneliness.")
+            for n, x in enumerate("abc")
+        ],
+    )
+    index = FakeEndIndex()
+    rule = CandidateRule(k=1, sources=(SOURCE_RELATION, SOURCE_CONDITIONAL))
+    run(store, index, TableEmbedder(table), rule=rule)
+    pairs = {
+        frozenset((p["claim_a_id"], p["claim_b_id"])) for p in store.pairs.values()
+    }
+    assert (
+        frozenset((claim_id(SOURCE_RELATION, "r1"), claim_id(SOURCE_RELATION, "r2")))
+        in pairs
+    )
+    subjects_call = next(
+        groups for ends, groups in index.calls if end_id("being alone") in ends
+    )
+    assert sorted(map(len, subjects_call)) == [2, 3]
+
+
+def test_a_rule_of_the_relations_finds_the_pairs_it_found_before_other_sources():
+    # The relations alone, then with the other sources: the relation pairs
+    # of the first rule are found again, under the new rule's id.
+    store = FakeClaimStore(KNOWN_CASE)
+    run(store)
+    before = {
+        frozenset((p["claim_a_id"], p["claim_b_id"])) for p in store.pairs.values()
+    }
+    store.rows[SOURCE_CONDITIONAL] = list(SOURCES_CASE["conditionals"])
+    run(store, rule=CandidateRule(sources=(SOURCE_RELATION, SOURCE_CONDITIONAL)))
+    after = {
+        frozenset((p["claim_a_id"], p["claim_b_id"]))
+        for p in store.pairs.values()
+        if p["rule_id"] != RULE.rule_id
+    }
+    assert before <= after

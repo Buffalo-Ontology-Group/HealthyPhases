@@ -110,6 +110,8 @@ def assert_extracted_items_contract(items: IExtractedItemsPort) -> None:
 #: The pair prompt whose links the canonical rows hold, and an older one.
 LINKS_PROMPT = "pair_judgement_current"
 OLD_LINKS_PROMPT = "pair_judgement_older"
+#: The current pair prompt of the pairs with a conditional or a statement.
+MIXED_LINKS_PROMPT = "pair_judgement_mixed_current"
 LINKS_MODEL = "openai/gpt-4.1-mini"
 #: The lowest match score of a link that shows, for the canonical rows.
 LINKS_MIN_MATCH_SCORE = 0.4
@@ -154,7 +156,7 @@ def _claim(key, paper, subject, direction, target, quote, chunk):
 
 
 def _link(key, a, b, link, score, arguers=("this_paper", "this_paper"), **extra):
-    claims = {c["claim_id"]: c for c in _CLAIMS}
+    claims = {c["claim_id"]: c for c in (*_CLAIMS, *_SOURCE_CLAIMS)}
     first, second = claims[a], claims[b]
     return {
         "link_id": f"link-{key}",
@@ -376,7 +378,7 @@ def canonical_link_rows() -> dict[str, list[dict]]:
 
 def fake_claim_links(
     rows: dict[str, list[dict]],
-    prompt_id: str = LINKS_PROMPT,
+    prompt_id: str | tuple[str, ...] = LINKS_PROMPT,
     min_match_score: float = LINKS_MIN_MATCH_SCORE,
 ):
     """A :class:`FakeClaimLinks` holding the links that ``rows`` hold, chosen
@@ -393,10 +395,12 @@ def fake_claim_links(
     judgements = {row["judgement_id"]: row for row in rows["pair_judgements"]}
     reasons = {key: row["reason"] for key, row in judgements.items()}
 
+    prompt_ids = (prompt_id,) if isinstance(prompt_id, str) else tuple(prompt_id)
+
     def shown(link) -> bool:
         judgement = judgements.get(link["judgement_id"], {})
         return (
-            link["prompt_id"] == prompt_id
+            link["prompt_id"] in prompt_ids
             and link["match_score"] >= min_match_score
             and judgement.get("status") == "succeeded"
             and judgement.get("link") == link["argo_name"]
@@ -406,13 +410,15 @@ def fake_claim_links(
 
     links = [link for link in rows["claim_links"] if shown(link)]
     # One arguer per claim: cited when its arguers row or a link that shows
-    # says so; else the row's kind; else the links' answer.
+    # says so; else the row's kind; else the links' answer. The links'
+    # answer does not count for a conditional statement: it has no quote.
     votes: dict[str, set] = {}
     for link in links:
         for side in ("a", "b"):
-            votes.setdefault(link[f"claim_{side}_id"], set()).add(
-                link[f"arguer_{side}"]
-            )
+            key = link[f"claim_{side}_id"]
+            found = votes.setdefault(key, set())
+            if claims[key].get("source") != "conditional":
+                found.add(link[f"arguer_{side}"])
     stored = {row["claim_id"]: row for row in rows.get("arguers", [])}
     arguer = {}
     named: dict[str, dict] = {}
@@ -442,15 +448,19 @@ def fake_claim_links(
             paper = papers.get(link[f"paper_{side}_id"], {})
             chunk = chunks.get(link[f"chunk_{side}_id"], {})
             for end in (claim["subject_end_id"], claim["target_end_id"]):
-                four[end] = ends[end]
+                if end is not None:  # a statement has one end
+                    four[end] = ends[end]
             sides |= {
                 f"{side}_claim_id": claim["claim_id"],
+                f"{side}_source": claim["source"],
+                f"{side}_kind": claim.get("kind") or "effect",
+                f"{side}_statement": claim.get("statement"),
                 f"{side}_subject": claim["subject_text"],
                 f"{side}_direction": claim["direction"],
                 f"{side}_target": claim["target_text"],
                 f"{side}_participant": claim["participant_text"],
                 f"{side}_subject_end": ends[claim["subject_end_id"]],
-                f"{side}_target_end": ends[claim["target_end_id"]],
+                f"{side}_target_end": ends.get(claim["target_end_id"]),
                 f"{side}_quote": link[f"quote_{side}"],
                 f"{side}_arguer": arguer[claim["claim_id"]],
                 **{
@@ -625,4 +635,176 @@ def assert_claim_links_contract(port) -> None:
         "chunk-2",
         2,
         "Chunk 2.",
+    )
+
+
+# -- claims of the other sources (#1265) -------------------------------------
+
+SOURCE_ENDS = {
+    "end-cond-subject": "adults spend time alone",
+    "end-cond-target": "adults feel loneliness",
+    "end-restorative": "solitude can be restorative",
+}
+
+
+def _source_claim(key, paper, source, kind, chunk, **values):
+    return {
+        "claim_id": key,
+        "source": source,
+        "source_id": f"{source}-{key}",
+        "paper_id": paper,
+        "chunk_id": chunk,
+        "extraction_id": f"extraction-{key}",
+        "model_id": LINKS_MODEL,
+        "prompt_id": f"{source}_x",
+        "participant_text": None,
+        "normalized_direction": values.get("direction"),
+        "normalizer_id": "normalizer_x",
+        "kind": kind,
+    } | values
+
+
+_SOURCE_CLAIMS = [
+    # A pass-1 argument that states an effect.
+    _source_claim(
+        "claim-6", "paper-3", "argument", "effect", "chunk-3",
+        subject_text="spending time alone", direction="increases",
+        target_text="loneliness", subject_end_id="end-alone",
+        target_end_id="end-lonely", quote="We found that time alone raised loneliness.",
+        statement="Time alone increases loneliness.",
+    ),
+    # A conditional statement: no quote.
+    _source_claim(
+        "claim-7", "paper-3", "conditional", "conditional", "chunk-3",
+        subject_text="adults spend time alone", direction="if-then",
+        target_text="adults feel loneliness", subject_end_id="end-cond-subject",
+        target_end_id="end-cond-target", quote=None,
+        statement="If adults spend time alone, then adults feel loneliness.",
+    ),
+    # Two statements: one end each.
+    _source_claim(
+        "claim-8", "paper-1", "argument", "statement", "chunk-1",
+        subject_text="Solitude can be restorative.", direction=None,
+        target_text=None, subject_end_id="end-restorative", target_end_id=None,
+        quote="Solitude can be restorative.", statement="Solitude can be restorative.",
+    ),
+    _source_claim(
+        "claim-9", "paper-2", "argument", "statement", "chunk-2",
+        subject_text="Solitude can be restorative.", direction=None,
+        target_text=None, subject_end_id="end-restorative", target_end_id=None,
+        quote="Time alone restores.", statement="Solitude can be restorative.",
+    ),
+]  # fmt: skip
+
+
+def source_link_rows() -> dict[str, list[dict]]:
+    """:func:`canonical_link_rows` and the claims of the other sources:
+
+    - ``link-argument`` (0.93): paper 1's relation supported by paper 3's
+      pass-1 argument (pair prompt :data:`LINKS_PROMPT`: two effects).
+    - ``link-conditional`` (0.91): paper 1's relation and paper 3's
+      conditional statement (:data:`MIXED_LINKS_PROMPT`). Its judgement
+      calls the conditional ``cited``: that answer does not count, the
+      conditional has no quote. It is ``unattributed``.
+    - ``link-statements`` (0.88): two statements, one end each.
+    """
+    rows = canonical_link_rows()
+    links = [
+        _link("argument", "claim-1", "claim-6", "supports", 0.93),
+        _link("conditional", "claim-1", "claim-7", "supports", 0.91,
+              ("this_paper", "cited"), prompt_id=MIXED_LINKS_PROMPT),
+        _link("statements", "claim-8", "claim-9", "supports", 0.88,
+              prompt_id=MIXED_LINKS_PROMPT),
+    ]  # fmt: skip
+    rows["claims"] = [*rows["claims"], *_SOURCE_CLAIMS]
+    rows["claim_ends"] = [
+        *rows["claim_ends"],
+        *({"end_id": key, "text": text} for key, text in SOURCE_ENDS.items()),
+    ]
+    rows["claim_links"] = [*rows["claim_links"], *links]
+    rows["pair_judgements"] = [
+        *rows["pair_judgements"],
+        *(
+            {
+                "judgement_id": link["judgement_id"],
+                "claim_a_id": link["claim_a_id"],
+                "claim_b_id": link["claim_b_id"],
+                "model_id": LINKS_MODEL,
+                "prompt_id": link["prompt_id"],
+                "status": "succeeded",
+                "reason": f"Reason for {link['link_id']}.",
+                "link": link["argo_name"],
+            }
+            for link in links
+        ),
+    ]
+    rows["arguers"] = [
+        *rows["arguers"],
+        {
+            "claim_id": "claim-7",
+            "source": "conditional",
+            "source_id": "conditional-claim-7",
+            "paper_id": "paper-3",
+            "chunk_id": "chunk-3",
+            "model_id": LINKS_MODEL,
+            "kind": "unattributed",
+            "kind_from": "conditional_statement",
+            "authors": [],
+            "author_names": None,
+            "method": "unresolved",
+            "unresolved_reason": "no_quote",
+            "resolver": "arguers_x",
+            "digest": "digest-claim-7",
+        },
+    ]
+    return rows
+
+
+def assert_source_links_contract(port) -> None:
+    """``port`` holds :func:`source_link_rows`, for :data:`LINKS_PROMPT` and
+    :data:`MIXED_LINKS_PROMPT`, and :data:`LINKS_MIN_MATCH_SCORE`."""
+    from phases_v2.search.models import LinkQuery
+
+    def hits(query):
+        found, total = port.links_page(query, 20, 0)
+        assert total == len(found)
+        return {h.link_id: h for h in found}
+
+    every = hits(LinkQuery(matches_all=True))
+    assert set(every) == {
+        "link-undermines", "link-cited", "link-stress", "link-echo",
+        "link-argument", "link-conditional", "link-statements",
+    }  # fmt: skip
+    argument = every["link-argument"]
+    assert (argument.a_source, argument.b_source) == ("relation", "argument")
+    assert (argument.a_kind, argument.b_kind) == ("effect", "effect")
+    assert argument.a_statement is None
+    assert argument.b_statement == "Time alone increases loneliness."
+    assert argument.prompt_id == LINKS_PROMPT
+
+    conditional = every["link-conditional"]
+    assert (conditional.b_source, conditional.b_kind) == ("conditional", "conditional")
+    assert conditional.b_direction == "if-then" and conditional.b_quote is None
+    assert conditional.b_statement.startswith("If adults spend time alone")
+    # The link says cited, but a conditional has no quote: unattributed.
+    assert conditional.b_arguer == "unattributed"
+    assert conditional.a_arguer == "this_paper"
+    assert conditional.prompt_id == MIXED_LINKS_PROMPT
+
+    statements = every["link-statements"]
+    assert (statements.a_kind, statements.b_kind) == ("statement", "statement")
+    assert statements.a_target is None and statements.a_target_end is None
+    assert statements.a_subject_end == "solitude can be restorative"
+
+    # The tab finds a link between a relation and a conditional by the
+    # conditional's own ends, and the statements by their one end.
+    assert "link-conditional" in hits(LinkQuery(tokens=("adults",)))
+    assert set(hits(LinkQuery(tokens=("restorative",)))) == {"link-statements"}
+    assert set(hits(LinkQuery(end_scores=(("end-cond-target", 0.8),)))) == {
+        "link-conditional"
+    }
+    # Who argues each claim: a filter on unattributed finds the conditional.
+    assert set(hits(LinkQuery(matches_all=True, arguers=("unattributed",)))) == set()
+    assert "link-conditional" in hits(
+        LinkQuery(matches_all=True, arguers=("this_paper", "unattributed"))
     )

@@ -480,7 +480,7 @@ def test_a_model_with_no_candidate_pairs_says_so():
     report = run(store, model, model_id="openai/gpt-5-mini", log=messages.append)
     assert report.candidates == 0 and model.calls == 0
     assert report.stopped == (
-        "no candidate pairs of claims of openai/gpt-5-mini under rule "
+        "no candidate pairs (effect) of claims of openai/gpt-5-mini under rule "
         f"{RULE}: the judging model is the model of the claims"
     )
     assert messages[0] == report.stopped
@@ -570,3 +570,56 @@ def test_a_provider_failure_keeps_the_providers_words():
         )
         == "provider failure: Connection error."
     )
+
+
+# -- the pairs of each pair prompt (#1265) -----------------------------------
+
+
+def test_each_pair_prompt_judges_only_its_own_pairs_and_never_twice():
+    from phases_v2.prompts.pair import mixed_pair_prompt
+
+    effects = pair(1)
+    mixed = pair(2) | {
+        "a_kind": "conditional",
+        "a_direction": "if-then",
+        "a_quote": None,
+        "a_statement": "If adults spend time alone, then adults feel lonely.",
+        "b_kind": "effect",
+    }
+    statements = pair(3) | {
+        "a_kind": "statement",
+        "b_kind": "statement",
+        "a_statement": "Solitude can be restorative.",
+    }
+    store = FakeJudgementStore([effects, mixed, statements])
+    model = ScriptedPairModel(lambda prompt, n: answer())
+
+    first = run(store, model)
+    assert (first.candidates, first.succeeded) == (1, 1)
+    assert {j["pair_id"] for j in store.judgements.values()} == {effects["pair_id"]}
+
+    second = run(store, model, prompt=mixed_pair_prompt())
+    assert (second.candidates, second.succeeded) == (2, 2)
+    assert second.prompt_id.startswith("pair_judgement_mixed_")
+    rendered = "\n".join(model.prompts[1:])
+    assert "- Kind: conditional" in rendered and "- Kind: statement" in rendered
+    assert "- Claim: If adults spend time alone, then adults feel lonely." in rendered
+    assert '- Quote: "(not stated)"' in rendered
+
+    calls = model.calls
+    for prompt in (PROMPT, mixed_pair_prompt()):
+        again = run(store, model, prompt=prompt)
+        assert again.outstanding == 0 and again.judgements_written == 0
+    assert model.calls == calls, "a re-run makes no call"
+
+
+def test_the_effect_prompt_renders_as_before_the_other_kinds():
+    # The fields kind and statement are not in its text: the rendered text,
+    # and so the estimate, of a pair of two effects does not change.
+    rendered = PROMPT.rendered_for(
+        {"subject": "x", "kind": "kind-zq1", "statement": "statement-zq1"},
+        {"subject": "y"},
+    )
+    assert "zq1" not in rendered
+    assert rendered == PROMPT.rendered_for({"subject": "x"}, {"subject": "y"})
+    assert "{claim_a_kind}" not in PROMPT.template

@@ -12,11 +12,37 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any, Protocol
 
-#: Where a claim comes from. Conditional halves come later.
+#: Where a claim comes from: a ``probabilistic_relations`` row.
 SOURCE_RELATION = "relation"
 #: A pass-1 argument (``arguments``): its claim id is
 #: ``identity.claim_id(SOURCE_ARGUMENT, argument_id)``.
 SOURCE_ARGUMENT = "argument"
+#: A conditional statement, "If X, then Y." (an ``extracted_items`` row of
+#: the ``conditional_statement`` prompt): its claim id is
+#: ``identity.claim_id(SOURCE_CONDITIONAL, item_id)``.
+SOURCE_CONDITIONAL = "conditional"
+SOURCES = (SOURCE_RELATION, SOURCE_ARGUMENT, SOURCE_CONDITIONAL)
+#: The column of each source's rows that the claim id and the ledger use.
+SOURCE_KEYS = {
+    SOURCE_RELATION: "relation_id",
+    SOURCE_ARGUMENT: "argument_id",
+    SOURCE_CONDITIONAL: "item_id",
+}
+#: The prompt whose rows each source reads, when it reads one prompt only:
+#: its current version. Relations come from every prompt that gives them.
+SOURCE_PROMPTS = {
+    SOURCE_ARGUMENT: "arguments",
+    SOURCE_CONDITIONAL: "conditional_statement",
+}
+
+#: What a claim says (``claims.kind``). An effect: a subject increases,
+#: decreases or has no effect on a target. A conditional: "If <subject>, then
+#: <target>." A statement: one sentence, one end (a pass-1 conclusion that
+#: states no effect). A statement is paired only with statements.
+KIND_EFFECT = "effect"
+KIND_CONDITIONAL = "conditional"
+KIND_STATEMENT = "statement"
+KINDS = (KIND_EFFECT, KIND_CONDITIONAL, KIND_STATEMENT)
 #: The Qdrant collection of the normalized ends.
 ENDS_COLLECTION = "phases_v2_claim_ends"
 #: The ledger target of the ends already in :data:`ENDS_COLLECTION`.
@@ -40,17 +66,32 @@ class CostCapExceeded(Exception):
 
 
 class ClaimStore(Protocol):
-    def outstanding_relations(
+    def outstanding(
         self,
+        source: str,
         model_id: str,
+        prompt_id: str | None,
         target: str,
         paper_ids: list[str] | None,
         after: str,
         limit: int,
     ) -> list[dict[str, Any]]:
-        """Relations of ``model_id`` with no ledger key under ``target``, in
-        ``relation_id`` order, after ``after``. ``paper_ids``: ``None`` is
-        every paper, ``[]`` is none."""
+        """Rows of ``source`` (see :data:`SOURCES`) of ``model_id`` with no
+        ledger key under ``target``, in the order of their key
+        (:data:`SOURCE_KEYS`), after ``after``. ``prompt_id``: only the rows
+        of that prompt version; ``None`` is every prompt. ``paper_ids``:
+        ``None`` is every paper, ``[]`` is none.
+
+        - ``relation``: ``probabilistic_relations`` (``relation_id``,
+          ``subject_process``, ``subject_participant``, ``target_process``,
+          ``direction``, ``evidence_text``, ...);
+        - ``argument``: ``arguments`` (``argument_id``, ``conclusion``,
+          ``quote``, ``subject``, ``direction``, ``target``, ...);
+        - ``conditional``: the succeeded ``extracted_items`` (``item_id``,
+          ``text``, ...).
+
+        Each row also has ``extraction_id``, ``chunk_id``, ``paper_id``,
+        ``prompt_id`` and ``model_id``."""
         ...
 
     def known_ends(self, end_ids: list[str]) -> set[str]:
@@ -66,9 +107,15 @@ class ClaimStore(Protocol):
         ...
 
     def claims(
-        self, model_id: str, paper_ids: list[str] | None
+        self,
+        model_id: str,
+        paper_ids: list[str] | None,
+        sources: dict[str, str | None],
     ) -> list[dict[str, Any]]:
-        """The claims of ``model_id`` in scope."""
+        """The claims of ``model_id`` in scope, of the sources named in
+        ``sources`` (source -> prompt id, ``None`` for every prompt):
+        ``claim_id``, ``source``, ``kind``, ``paper_id``, ``model_id``,
+        ``subject_end_id``, ``target_end_id``, ``normalized_direction``."""
         ...
 
     def end_texts(self, end_ids: list[str]) -> dict[str, str]: ...
@@ -100,11 +147,17 @@ class EndIndex(Protocol):
         ...
 
     def nearest(
-        self, end_ids: list[str], k: int, threshold: float
+        self,
+        end_ids: list[str],
+        k: int,
+        threshold: float,
+        among: list[list[str]] | None = None,
     ) -> dict[str, list[tuple[str, float]]]:
-        """For each of ``end_ids``, up to ``k`` other ends of ``end_ids``
-        with a cosine similarity of at least ``threshold``, nearest first.
-        An end is never its own neighbour. Raises if an end has no vector."""
+        """For each of ``end_ids``, up to ``k`` other ends of each group of
+        ``among`` (by default one group, ``end_ids``) with a cosine
+        similarity of at least ``threshold``. An end found in several groups
+        is listed once; the list is nearest first. An end is never its own
+        neighbour. Raises if an end has no vector."""
         ...
 
 
@@ -119,8 +172,13 @@ class JudgementStore(Protocol):
     A pair row (:meth:`outstanding_pairs`) holds the pair (``pair_id``,
     ``rule_id``, ``model_id``, ``score``, ``claim_a_id``, ``claim_b_id``)
     and, for each claim, ``a_``/``b_`` + ``paper_id``, ``chunk_id``,
-    ``subject``, ``participant``, ``direction``, ``target``, ``quote`` and
-    ``paper`` (the paper's title, or its file name).
+    ``source``, ``kind``, ``statement``, ``subject``, ``participant``,
+    ``direction``, ``target``, ``quote`` and ``paper`` (the paper's title, or
+    its file name).
+
+    ``pairs`` is the class of pairs a prompt judges
+    (``prompts.pair.PAIR_CLASSES``): ``effect``, two claims of kind
+    ``effect``; ``mixed``, the others.
     """
 
     def outstanding_pairs(
@@ -130,17 +188,22 @@ class JudgementStore(Protocol):
         prompt_id: str,
         paper_ids: list[str] | None,
         limit: int | None,
+        pairs: str = "effect",
     ) -> list[dict[str, Any]]:
-        """Candidate pairs of ``rule_id`` and ``model_id`` whose two claims
-        have no ``succeeded`` judgement for this model and prompt, whatever
-        rule found them; in ``pair_id`` order. ``paper_ids``: both papers in
-        it; ``None`` is every paper."""
+        """Candidate pairs of ``rule_id``, ``model_id`` and the class
+        ``pairs`` whose two claims have no ``succeeded`` judgement for this
+        model and prompt, whatever rule found them; in ``pair_id`` order.
+        ``paper_ids``: both papers in it; ``None`` is every paper."""
         ...
 
     def count_pairs(
-        self, rule_id: str, model_id: str, paper_ids: list[str] | None
+        self,
+        rule_id: str,
+        model_id: str,
+        paper_ids: list[str] | None,
+        pairs: str = "effect",
     ) -> int:
-        """Candidate pairs in scope, judged or not."""
+        """Candidate pairs of the class ``pairs`` in scope, judged or not."""
         ...
 
     def is_registered(self, prompt_id: str) -> bool: ...
@@ -186,6 +249,12 @@ class ArguerStore(Protocol):
         """The ``claims`` of source ``relation`` and of ``model_id`` that a
         succeeded pair judgement names: ``claim_id``, ``source_id``,
         ``paper_id``, ``chunk_id``, ``quote``."""
+        ...
+
+    def conditional_claims(self, model_id: str) -> list[dict[str, Any]]:
+        """The ``claims`` of source ``conditional`` and of ``model_id`` that
+        a succeeded pair judgement names: ``claim_id``, ``source_id``,
+        ``paper_id``, ``chunk_id``, ``quote`` (NULL)."""
         ...
 
     def votes(self, model_id: str) -> dict[str, tuple[int, int]]:

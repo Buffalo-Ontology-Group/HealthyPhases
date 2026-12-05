@@ -43,31 +43,10 @@ DEFAULT_DIR = Path(__file__).resolve().parents[2] / "storage/spikes/term_cluster
 ITEMS = "phases_v2_extracted_items"
 # The prompt was renamed once; both names are the same extraction.
 CONDITIONAL_PROMPTS = ("conditional_statement", "logical_sentences")
-# Greedy first group: split on the LAST ", then" so antecedents containing
-# their own commas ("If A, B and C, then D") stay whole. A few items close the
-# antecedent with a dash instead of a comma, put the comma inside a closing
-# quote ("'innocence,' then"; the quote stays with the antecedent), or follow
-# "then" with a comma.
-FORM = re.compile(
-    r"^\s*If\s+(.*)[,—–]([\'\"’”]?)\s*then,?\s+(.*?)\s*\.?\s*$",
-    re.IGNORECASE | re.DOTALL,
-)
-# Only when there is no comma before any "then" ("If X (45+) then Y"). The
-# split is at the FIRST "then": a consequent often goes on with "and then".
-FORM_NO_COMMA = re.compile(
-    r"^\s*If\s+(.*?)\s+then,?\s+(.*?)\s*\.?\s*$", re.IGNORECASE | re.DOTALL
-)
-
-
-def split_sentence(text: str) -> tuple[str, str] | None:
-    """The antecedent and the consequent of "If X, then Y.", or None."""
-    if m := FORM.match(text):
-        antecedent, consequent = m.group(1).strip() + m.group(2), m.group(3).strip()
-    elif m := FORM_NO_COMMA.match(text):
-        antecedent, consequent = m.group(1).strip(), m.group(2).strip()
-    else:
-        return None
-    return (antecedent, consequent) if antecedent and consequent else None
+# The split lives in the module (``phases_v2/disagreements/conditionals.py``),
+# with its tests; this script loads that file by its path, as ``declared.py``
+# loads ``identity.py``.
+split_sentence = declared.conditionals().split_sentence
 
 
 ANOTHER_VERSION = "another version"

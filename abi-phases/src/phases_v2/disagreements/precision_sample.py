@@ -77,7 +77,7 @@ def judged_pairs(
     sides, joins = [], []
     for side in ("a", "b"):
         sides += [
-            f"{side}.{column} AS {side}_{name}"
+            f"{column.format(s=side)} AS {side}_{name}"
             for name, column in CLAIM_COLUMNS.items()
         ]
         sides.append(

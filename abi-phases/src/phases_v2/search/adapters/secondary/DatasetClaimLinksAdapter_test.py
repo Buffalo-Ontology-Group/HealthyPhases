@@ -18,10 +18,13 @@ from phases_v2.search.adapters.secondary.DatasetClaimLinksAdapter import (
 from phases_v2.search.contracts import (
     LINKS_MIN_MATCH_SCORE,
     LINKS_PROMPT,
+    MIXED_LINKS_PROMPT,
     OLD_LINKS_PROMPT,
     assert_claim_links_contract,
+    assert_source_links_contract,
     canonical_link_rows,
     fake_claim_links,
+    source_link_rows,
 )
 from phases_v2.search.models import LinkQuery
 from pubmed.adapters.secondary.pubmed_dataset_store import PubmedDatasetStore
@@ -285,3 +288,48 @@ def test_how_the_query_matched_is_said_in_words():
     assert query_match(True, None) == "words"
     assert query_match(False, 0.8) == "meaning"
     assert query_match(None, None) is None
+
+
+# -- claims of the other sources (#1265) -------------------------------------
+
+_BOTH_PROMPTS = (LINKS_PROMPT, MIXED_LINKS_PROMPT)
+
+
+def test_the_adapter_shows_the_claims_of_every_source(tmp_path):
+    dataset = DatasetService(
+        adapter=DatasetSecondaryAdapterDuckLake(
+            catalog=f"sqlite:{tmp_path / 'catalog.sqlite'}",
+            data_path=str(tmp_path / "warehouse") + "/",
+        )
+    )
+    ensure_datasets(dataset)
+    rows = DatasetRowStore(dataset)
+    for name, table in source_link_rows().items():
+        rows.write_rows(name, table)
+    adapter = _adapter(rows, _BOTH_PROMPTS)
+    assert_source_links_contract(adapter)
+    # The links of one prompt only.
+    effects, _ = _every(_adapter(rows, LINKS_PROMPT))
+    assert "link-argument" in effects and "link-conditional" not in effects
+    assert _every(_adapter(rows, ()))[1] == 0
+
+
+def test_the_fake_shows_the_claims_of_every_source():
+    assert_source_links_contract(fake_claim_links(source_link_rows(), _BOTH_PROMPTS))
+
+
+def test_the_search_reads_the_links_of_every_current_pair_prompt():
+    from types import SimpleNamespace
+
+    from phases_v2.prompts.pair import current_pair_prompts
+    from phases_v2.search.factory import search_service
+
+    service = search_service(
+        SimpleNamespace(services=SimpleNamespace(dataset=None)),
+        semantic_index=object(),
+        extracted_items=object(),
+        end_match=object(),
+    )
+    assert service._links._prompt_ids == tuple(
+        p.prompt_id for p in current_pair_prompts()
+    )
