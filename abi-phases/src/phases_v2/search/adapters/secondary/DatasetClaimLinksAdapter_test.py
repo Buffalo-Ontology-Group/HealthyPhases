@@ -16,6 +16,7 @@ from phases_v2.search.adapters.secondary.DatasetClaimLinksAdapter import (
     query_match,
 )
 from phases_v2.search.contracts import (
+    LINKS_MIN_MATCH_SCORE,
     LINKS_PROMPT,
     OLD_LINKS_PROMPT,
     assert_claim_links_contract,
@@ -45,10 +46,17 @@ def dataset(tmp_path):
     return _dataset(tmp_path)
 
 
+def _adapter(rows, prompt_id=LINKS_PROMPT, minimum=LINKS_MIN_MATCH_SCORE):
+    return DatasetClaimLinksAdapter(rows, prompt_id, minimum)
+
+
+def _every(port) -> tuple[list[str], int]:
+    hits, total = port.links_page(LinkQuery(matches_all=True), 10, 0)
+    return [h.link_id for h in hits], total
+
+
 def test_the_adapter_meets_the_links_contract(dataset):
-    assert_claim_links_contract(
-        DatasetClaimLinksAdapter(DatasetRowStore(dataset), LINKS_PROMPT)
-    )
+    assert_claim_links_contract(_adapter(DatasetRowStore(dataset)))
 
 
 def test_the_fake_meets_the_same_contract():
@@ -56,22 +64,62 @@ def test_the_fake_meets_the_same_contract():
 
 
 def test_only_the_links_of_the_chosen_pair_prompt_show(dataset):
-    older = DatasetClaimLinksAdapter(DatasetRowStore(dataset), OLD_LINKS_PROMPT)
+    older = _adapter(DatasetRowStore(dataset), OLD_LINKS_PROMPT)
     hits, total = older.links_page(LinkQuery(matches_all=True), 10, 0)
     assert ([h.link_id for h in hits], total) == (["link-old"], 1)
     assert hits[0].link == "contradicts"
 
 
+@pytest.mark.parametrize("make", ["dataset", "fake"])
+def test_only_links_at_the_minimum_match_score_or_above_show(dataset, make):
+    port = (
+        _adapter(DatasetRowStore(dataset), minimum=0.85)
+        if make == "dataset"
+        else fake_claim_links(canonical_link_rows(), min_match_score=0.85)
+    )
+    assert _every(port) == (["link-undermines", "link-cited"], 2)
+    port = (
+        _adapter(DatasetRowStore(dataset), minimum=0.92)
+        if make == "dataset"
+        else fake_claim_links(canonical_link_rows(), min_match_score=0.92)
+    )
+    assert _every(port) == (["link-undermines"], 1)
+
+
+def test_a_link_whose_judgement_no_longer_gives_it_is_hidden(dataset):
+    """As after a recheck of the stored answers: the link row stays, the
+    judgement now says ``none``."""
+    rows = DatasetRowStore(dataset)
+    [judgement] = [
+        row
+        for row in canonical_link_rows()["pair_judgements"]
+        if row["judgement_id"] == "judgement-cited"
+    ]
+    rows.write_rows("pair_judgements", [judgement | {"link": "none"}])
+    adapter = _adapter(rows)
+    assert _every(adapter) == (["link-undermines", "link-stress", "link-echo"], 3)
+    # Claim 3 was cited only in link-cited: now link-echo gives it.
+    [echo] = [
+        h
+        for h in adapter.links_page(LinkQuery(tokens=("stress",)), 10, 0)[0]
+        if h.link_id == "link-echo"
+    ]
+    assert echo.a_arguer == "this_paper"
+    # A failed judgement hides its link too.
+    rows.write_rows("pair_judgements", [judgement | {"status": "failed", "link": None}])
+    assert _every(adapter)[1] == 3
+
+
 def test_a_pinned_snapshot_does_not_see_later_links(dataset):
     rows = DatasetRowStore(dataset)
-    pinned = DatasetClaimLinksAdapter(rows, LINKS_PROMPT).at_snapshot(rows.snapshot())
+    pinned = _adapter(rows).at_snapshot(rows.snapshot())
     later = canonical_link_rows()["claim_links"][0] | {
         "link_id": "link-later",
         "match_score": 0.5,
     }
     rows.write_rows("claim_links", [later])
     assert pinned.links_page(LinkQuery(matches_all=True), 10, 0)[1] == 4
-    live = DatasetClaimLinksAdapter(rows, LINKS_PROMPT)
+    live = _adapter(rows)
     assert live.links_page(LinkQuery(matches_all=True), 10, 0)[1] == 5
 
 
@@ -84,7 +132,7 @@ def test_a_link_with_no_arguer_recorded_is_unattributed(dataset):
     ]
     # Claim 5 is in this link only.
     rows.write_rows("claim_links", [first | {"arguer_b": None}])
-    adapter = DatasetClaimLinksAdapter(rows, LINKS_PROMPT)
+    adapter = _adapter(rows)
     hits, total = adapter.links_page(
         LinkQuery(matches_all=True, arguers=("unattributed", "this_paper")), 10, 0
     )
@@ -137,7 +185,7 @@ def test_papers_show_their_pubmed_title_and_pmid_where_known(dataset):
             }
         ],
     )
-    adapter = DatasetClaimLinksAdapter(DatasetRowStore(dataset), LINKS_PROMPT)
+    adapter = _adapter(DatasetRowStore(dataset))
     [hit] = adapter.links_page(LinkQuery(tokens=("quiet",)), 10, 0)[0]
     assert (hit.b_paper_title, hit.b_pmid) == ("Quiet time alone", "222")
     # No PubMed record: no title, no PMID; the file name stays.

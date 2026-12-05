@@ -111,6 +111,8 @@ def assert_extracted_items_contract(items: IExtractedItemsPort) -> None:
 LINKS_PROMPT = "pair_judgement_current"
 OLD_LINKS_PROMPT = "pair_judgement_older"
 LINKS_MODEL = "openai/gpt-4.1-mini"
+#: The lowest match score of a link that shows, for the canonical rows.
+LINKS_MIN_MATCH_SCORE = 0.4
 #: The ends of the canonical claims, by id.
 CANONICAL_ENDS = {
     "end-alone": "spending time alone",
@@ -242,7 +244,16 @@ def canonical_link_rows() -> dict[str, list[dict]]:
       this judgement calls it ``this_paper``, but it stays ``cited``.
     - ``link-old``: the same claims as ``link-undermines``, judged by an
       older pair prompt: never shown.
+
+    Four more rows of ``claim_links`` are never links, and their arguers
+    must not count (each would mark a shown claim ``cited``):
+
+    - ``link-low`` (0.30): below :data:`LINKS_MIN_MATCH_SCORE`.
+    - ``link-stale`` (0.97): its judgement now gives no link.
+    - ``link-changed`` (0.96): its judgement now gives another link type.
+    - ``link-orphan`` (0.98): one of its claims is no longer in ``claims``.
     """
+    cited = ("cited", "cited")
     links = [
         _link("undermines", "claim-1", "claim-2", "undermines", 0.95),
         _link("cited", "claim-1", "claim-3", "supports", 0.9, ("this_paper", "cited")),
@@ -256,7 +267,17 @@ def canonical_link_rows() -> dict[str, list[dict]]:
             0.99,
             prompt_id=OLD_LINKS_PROMPT,
         ),
+        _link("low", "claim-2", "claim-4", "supports", 0.3, cited),
+        _link("stale", "claim-1", "claim-5", "supports", 0.97, cited),
+        _link("changed", "claim-2", "claim-5", "supports", 0.96, cited),
+        _link("orphan", "claim-4", "claim-1", "contradicts", 0.98, cited)
+        | {"claim_b_id": "claim-gone"},
     ]
+    # What the judgements say now, where it differs from the link row.
+    judged = {
+        "link-stale": ("succeeded", "none"),
+        "link-changed": ("succeeded", "contradicts"),
+    }
     return {
         "papers": [
             {
@@ -302,18 +323,23 @@ def canonical_link_rows() -> dict[str, list[dict]]:
                 "claim_b_id": link["claim_b_id"],
                 "model_id": LINKS_MODEL,
                 "prompt_id": link["prompt_id"],
-                "status": "succeeded",
+                "status": judged.get(link["link_id"], ("succeeded",))[0],
                 "reason": f"Reason for {link['link_id']}.",
-                "link": link["argo_name"],
+                "link": judged.get(link["link_id"], (None, link["argo_name"]))[1],
             }
             for link in links
         ],
     }
 
 
-def fake_claim_links(rows: dict[str, list[dict]], prompt_id: str = LINKS_PROMPT):
-    """A :class:`FakeClaimLinks` holding what ``rows`` hold, joined as the
-    dataset adapter joins them (no PubMed tables: no title, no PMID)."""
+def fake_claim_links(
+    rows: dict[str, list[dict]],
+    prompt_id: str = LINKS_PROMPT,
+    min_match_score: float = LINKS_MIN_MATCH_SCORE,
+):
+    """A :class:`FakeClaimLinks` holding the links that ``rows`` hold, chosen
+    and joined as the dataset adapter does (no PubMed tables: no title, no
+    PMID)."""
     from phases_v2.search.fakes import FakeClaimLinks, FakeLink
     from phases_v2.search.models import LinkHit
     from phases_v2.search.paths import source_folder
@@ -322,15 +348,28 @@ def fake_claim_links(rows: dict[str, list[dict]], prompt_id: str = LINKS_PROMPT)
     chunks = {row["chunk_id"]: row for row in rows["chunks"]}
     claims = {row["claim_id"]: row for row in rows["claims"]}
     ends = {row["end_id"]: row["text"] for row in rows["claim_ends"]}
-    reasons = {row["judgement_id"]: row["reason"] for row in rows["pair_judgements"]}
-    # One arguer per claim, from all the links of the prompt: cited wins.
+    judgements = {row["judgement_id"]: row for row in rows["pair_judgements"]}
+    reasons = {key: row["reason"] for key, row in judgements.items()}
+
+    def shown(link) -> bool:
+        judgement = judgements.get(link["judgement_id"], {})
+        return (
+            link["prompt_id"] == prompt_id
+            and link["match_score"] >= min_match_score
+            and judgement.get("status") == "succeeded"
+            and judgement.get("link") == link["argo_name"]
+            and link["claim_a_id"] in claims
+            and link["claim_b_id"] in claims
+        )
+
+    links = [link for link in rows["claim_links"] if shown(link)]
+    # One arguer per claim, from all the links that show: cited wins.
     votes: dict[str, set] = {}
-    for link in rows["claim_links"]:
-        if link["prompt_id"] == prompt_id:
-            for side in ("a", "b"):
-                votes.setdefault(link[f"claim_{side}_id"], set()).add(
-                    link[f"arguer_{side}"]
-                )
+    for link in links:
+        for side in ("a", "b"):
+            votes.setdefault(link[f"claim_{side}_id"], set()).add(
+                link[f"arguer_{side}"]
+            )
     arguer = {
         claim: "cited"
         if "cited" in found
@@ -340,9 +379,7 @@ def fake_claim_links(rows: dict[str, list[dict]], prompt_id: str = LINKS_PROMPT)
         for claim, found in votes.items()
     }
     out = []
-    for link in rows["claim_links"]:
-        if link["prompt_id"] != prompt_id:
-            continue
+    for link in links:
         sides: dict = {}
         four: dict[str, str] = {}
         for side in ("a", "b"):
@@ -389,7 +426,8 @@ def fake_claim_links(rows: dict[str, list[dict]], prompt_id: str = LINKS_PROMPT)
 
 
 def assert_claim_links_contract(port) -> None:
-    """``port`` holds :func:`canonical_link_rows`, for :data:`LINKS_PROMPT`."""
+    """``port`` holds :func:`canonical_link_rows`, for :data:`LINKS_PROMPT`
+    and :data:`LINKS_MIN_MATCH_SCORE`."""
     from phases_v2.search.models import LinkQuery
 
     def ids(query, limit=10, offset=0):
@@ -397,6 +435,8 @@ def assert_claim_links_contract(port) -> None:
         return [h.link_id for h in hits], total
 
     # An empty query lists every link of the prompt, best match score first.
+    # Never a row below the minimum match score, a row whose judgement no
+    # longer gives this link, or a row with a missing claim.
     every = LinkQuery(matches_all=True)
     assert ids(every) == (
         ["link-undermines", "link-cited", "link-stress", "link-echo"],
@@ -449,6 +489,13 @@ def assert_claim_links_contract(port) -> None:
     ]
     # Nothing to match.
     assert ids(LinkQuery()) == ([], 0)
+    # A query reads the same links as an empty query: claim 5's ends match
+    # link-stale and link-changed by words and by meaning, but they are not
+    # links.
+    assert ids(LinkQuery(tokens=("stress",), end_scores=(("end-stress", 0.9),))) == (
+        ["link-stress", "link-echo"],
+        2,
+    )
 
     # Filters.
     assert ids(LinkQuery(matches_all=True, links=("supports", "undermines"))) == (

@@ -527,6 +527,59 @@ def test_the_disagreements_contract_rejects_unknown_values(params):
     assert client.get(f"{PREFIX}/disagreements", params=params).status_code == 422
 
 
+def test_each_link_and_arguer_counts_once():
+    client, links, _ = _disagreements_client()
+    response = client.get(
+        f"{PREFIX}/disagreements",
+        params=[
+            ("link", "supports"),
+            ("link", "supports"),
+            ("link", "contradicts"),
+            ("link", "undermines"),
+            ("arguer", "cited"),
+            ("arguer", "cited"),
+            ("arguer", "this_paper"),
+            ("arguer", "unattributed"),
+        ],
+    )
+    assert response.status_code == 200
+    assert response.json()["total"] == 4
+    assert links.queries[-1].links == ("contradicts", "supports", "undermines")
+
+
+def test_a_minimum_score_under_the_floor_is_refused():
+    from phases_v2.search.domain import MIN_END_THRESHOLD
+
+    client, _, ends = _disagreements_client()
+    low = {"q": "stress", "score_threshold": MIN_END_THRESHOLD - 0.05}
+    response = client.get(f"{PREFIX}/disagreements", params=low)
+    assert response.status_code == 422
+    assert str(MIN_END_THRESHOLD) in response.json()["detail"]
+    export = client.get(f"{PREFIX}/export", params=low | {"mode": "disagreements"})
+    assert export.status_code == 422
+    assert ends.calls == []
+    at_floor = {"q": "stress", "score_threshold": MIN_END_THRESHOLD}
+    assert client.get(f"{PREFIX}/disagreements", params=at_floor).status_code == 200
+
+
+def test_a_failed_match_by_meaning_is_a_clear_error():
+    client, _, ends = _disagreements_client()
+
+    def down(query, threshold):
+        raise ConnectionError("embedding service is down")
+
+    ends.match = down
+    for path, params in (
+        ("disagreements", {"q": "stress"}),
+        ("export", {"q": "stress", "mode": "disagreements"}),
+    ):
+        response = client.get(f"{PREFIX}/{path}", params=params)
+        assert response.status_code == 503
+        assert "Matching by meaning is unavailable" in response.json()["detail"]
+    # Browsing needs no embedding.
+    assert client.get(f"{PREFIX}/disagreements").status_code == 200
+
+
 def test_an_unknown_collection_is_not_found_and_a_known_one_limits_links():
     client, _, _ = _disagreements_client(_papers({COLLECTION: ["paper-1", "paper-2"]}))
     missing = client.get(
