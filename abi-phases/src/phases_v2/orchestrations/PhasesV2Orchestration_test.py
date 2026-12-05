@@ -107,6 +107,7 @@ def test_the_definitions_expose_every_stage_and_the_pipeline():
         "phases_v2_find_claim_pairs",
         "phases_v2_judge_claim_pairs",
         "phases_v2_find_arguers",
+        "phases_v2_project_argo_graph",
         "phases_v2_full_pipeline",
         "phases_v2_collection_schedule_refresh",
     }
@@ -641,3 +642,30 @@ def test_the_arguers_run_by_hand_only_and_the_op_passes_its_config(monkeypatch):
     )
     assert result.success
     assert seen["model_id"] == "openai/gpt-4.1-mini" and seen["dry_run"] is True
+
+
+def test_the_argo_graph_runs_by_hand_only_and_the_op_passes_its_config(monkeypatch):
+    from types import SimpleNamespace
+
+    from phases_v2.orchestrations import PhasesV2Orchestration as orchestration
+    from phases_v2.projection import factory
+    from phases_v2.projection.argo import ArgoReport
+
+    job = orchestration.project_argo_job
+    assert "project_argo_op" not in {
+        node.name for node in full_pipeline_job.graph.node_defs
+    }
+    assert job.tags["dagster/concurrency_key"] == "phases_v2_extraction"
+    seen = {}
+
+    def project_to_argo(engine, **kwargs):
+        seen.update(kwargs)
+        return ArgoReport(dry_run=kwargs["dry_run"])
+
+    monkeypatch.setattr(factory, "project_to_argo", project_to_argo)
+    monkeypatch.setattr(orchestration, "_engine", lambda: SimpleNamespace())
+    result = job.execute_in_process(
+        run_config={"ops": {"project_argo_op": {"config": {"dry_run": True}}}}
+    )
+    assert result.success
+    assert seen["dry_run"] is True

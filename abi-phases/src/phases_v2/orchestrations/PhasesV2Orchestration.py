@@ -712,6 +712,47 @@ def find_arguers_job():
     find_arguers_op()
 
 
+class ProjectArgoConfig(dg.Config):
+    """The ARGO graph and its blueprint rules (``projection/argo.py``). The
+    stage makes no model call."""
+
+    dry_run: bool = False
+
+
+@dg.op
+def project_argo_op(context: dg.OpExecutionContext, config: ProjectArgoConfig):
+    from dataclasses import asdict
+
+    from phases_v2.projection.factory import project_to_argo
+
+    report = project_to_argo(_engine(), dry_run=config.dry_run, log=context.log.info)
+    context.log.info(f"ARGO graph: {asdict(report)}")
+    context.add_output_metadata(
+        {
+            "claims": report.claims,
+            "projected": report.projected,
+            "links": report.links,
+            "paper_parts": report.paper_parts,
+            "changed_inserted": report.changed_inserted,
+            "changed_removed": report.changed_removed,
+            "inferred": report.inferred,
+            "inferred_inserted": report.inferred_inserted,
+            "inferred_removed": report.inferred_removed,
+        }
+    )
+
+
+@dg.job(
+    name="phases_v2_project_argo_graph",
+    # Started by hand only: it is not part of the full pipeline. It shares
+    # the extraction runs' concurrency key, so a limit on that key keeps it
+    # from writing while they write.
+    tags={"dagster/concurrency_key": "phases_v2_extraction"},
+)
+def project_argo_job():
+    project_argo_op()
+
+
 class PhasesV2Orchestration(DagsterOrchestration):
     @classmethod
     def New(cls) -> "PhasesV2Orchestration":
@@ -729,6 +770,7 @@ class PhasesV2Orchestration(DagsterOrchestration):
                     find_claim_pairs_job,
                     judge_claim_pairs_job,
                     find_arguers_job,
+                    project_argo_job,
                     full_pipeline_job,
                     schedule_refresh_job,
                 ],
