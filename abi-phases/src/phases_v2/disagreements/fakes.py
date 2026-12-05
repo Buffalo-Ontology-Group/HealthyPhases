@@ -311,3 +311,72 @@ class ScriptedPairModel:
                 self._usage.input_tokens + self._tokens[0],
                 self._usage.output_tokens + self._tokens[1],
             )
+
+
+class FakeArguerStore:
+    """The inputs of the arguers stage as lists, and ``arguers`` as a
+    dictionary keyed by claim id. ``judgements``: rows with ``claim_a_id``,
+    ``claim_b_id``, ``arguer_a``, ``arguer_b``, ``model_id``, ``status``."""
+
+    def __init__(
+        self,
+        arguments: list[dict[str, Any]] | None = None,
+        claims: list[dict[str, Any]] | None = None,
+        judgements: list[dict[str, Any]] | None = None,
+        papers: dict[str, dict[str, Any]] | None = None,
+        works: dict[str, dict[str, Any]] | None = None,
+    ) -> None:
+        self.arguments = list(arguments or [])
+        self.claims = list(claims or [])
+        self.judgements = list(judgements or [])
+        self.records = dict(papers or {})
+        self.stored_works = dict(works or {})
+        self.arguers: dict[str, dict[str, Any]] = {}
+        self.writes = 0
+
+    def _sides(self, model_id):
+        for j in self.judgements:
+            if j["status"] == "succeeded" and j["model_id"] == model_id:
+                yield j["claim_a_id"], j["arguer_a"]
+                yield j["claim_b_id"], j["arguer_b"]
+
+    def argument_claims(self, model_id):
+        return [a for a in self.arguments if a["model_id"] == model_id]
+
+    def relation_claims(self, model_id):
+        judged = {claim for claim, _ in self._sides(model_id)}
+        return [
+            {
+                k: c[k]
+                for k in ("claim_id", "source_id", "paper_id", "chunk_id", "quote")
+            }
+            for c in self.claims
+            if c["model_id"] == model_id
+            and c["source"] == "relation"
+            and c["claim_id"] in judged
+        ]
+
+    def votes(self, model_id):
+        found: dict[str, tuple[int, int]] = {}
+        for claim, arguer in self._sides(model_id):
+            cited, own = found.get(claim, (0, 0))
+            found[claim] = (cited + (arguer == "cited"), own + (arguer == "this_paper"))
+        return found
+
+    def papers(self, paper_ids):
+        return {p: self.records[p] for p in paper_ids if p in self.records}
+
+    def works(self, work_ids):
+        return {w: self.stored_works[w] for w in work_ids if w in self.stored_works}
+
+    def digests(self, model_id):
+        return {
+            key: row["digest"]
+            for key, row in self.arguers.items()
+            if row["model_id"] == model_id
+        }
+
+    def write_arguers(self, rows):
+        self.writes += 1
+        for row in rows:
+            self.arguers[row["claim_id"]] = dict(row)
