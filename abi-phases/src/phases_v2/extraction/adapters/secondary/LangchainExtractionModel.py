@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import json
+import threading
+from dataclasses import dataclass
 from typing import Any
 
 from phases_v2.extraction.adapters.secondary.extraction_tool_schema import (
     ExtractionToolSchema,
     InvalidArguments,
+    ToolSchema,
 )
 from phases_v2.extraction.interfaces import (
     LEGACY_OUTPUT_KEYS,
@@ -53,15 +56,59 @@ class NotAToolCallMessage(ValueError):
     read the way a live call is."""
 
 
+@dataclass(frozen=True)
+class Usage:
+    """Calls answered by the provider, and the tokens it reported for them."""
+
+    calls: int = 0
+    input_tokens: int = 0
+    output_tokens: int = 0
+
+
 class LangchainExtractionModel:
-    def __init__(self, chat_model: Any, output_key: str = "results"):
+    """One forced tool call per request.
+
+    ``schema``: the tool and its check; by default the extraction contract
+    of ``output_key``. Every answer the provider returns, valid or not, adds
+    the tokens it reports to :meth:`usage`, so a stage can print its real
+    cost.
+    """
+
+    def __init__(
+        self,
+        chat_model: Any,
+        output_key: str = "results",
+        schema: ToolSchema | None = None,
+    ):
         self._output_key = output_key
-        self._schema = ExtractionToolSchema(output_key)
+        self._schema = (
+            schema if schema is not None else ExtractionToolSchema(output_key)
+        )
         self._chat_model = chat_model.bind_tools(
             [self._schema.tool],
-            tool_choice="submit_extraction",
+            tool_choice=self._schema.tool_name,
             parallel_tool_calls=False,
         )
+        self._lock = threading.Lock()
+        self._usage = Usage()
+
+    @property
+    def tool(self) -> dict:
+        """The tool sent with every request (it counts as input tokens)."""
+        return self._schema.tool
+
+    def usage(self) -> Usage:
+        with self._lock:
+            return self._usage
+
+    def _count(self, response: Any) -> None:
+        metadata = getattr(response, "usage_metadata", None) or {}
+        with self._lock:
+            self._usage = Usage(
+                self._usage.calls + 1,
+                self._usage.input_tokens + int(metadata.get("input_tokens") or 0),
+                self._usage.output_tokens + int(metadata.get("output_tokens") or 0),
+            )
 
     def complete(self, prompt: str) -> str:
         if not prompt.strip():
@@ -75,10 +122,13 @@ class LangchainExtractionModel:
                 transient=is_transient(failure),
             ) from failure
 
+        self._count(response)
         return _read_answer(response, self._schema, self._output_key)
 
     @staticmethod
-    def reread(raw_response: str, output_key: str) -> str:
+    def reread(
+        raw_response: str, output_key: str, schema: ToolSchema | None = None
+    ) -> str:
         """Read a stored failed answer again, exactly as a live call reads one.
 
         ``raw_response`` is the message a failed call kept. Nothing is sent to
@@ -88,7 +138,7 @@ class LangchainExtractionModel:
         """
         from langchain_core.messages import AIMessage
 
-        schema = ExtractionToolSchema(output_key)
+        schema = schema if schema is not None else ExtractionToolSchema(output_key)
         try:
             decoded = json.loads(raw_response)
         except (TypeError, ValueError) as failure:
@@ -107,7 +157,7 @@ class LangchainExtractionModel:
         return _read_answer(response, schema, output_key)
 
 
-def _read_answer(response: Any, schema: ExtractionToolSchema, output_key: str) -> str:
+def _read_answer(response: Any, schema: ToolSchema, output_key: str) -> str:
     """The validated tool arguments of ``response``, serialized.
 
     Raises :class:`InvalidAnswer`, carrying the whole message as its raw
@@ -120,7 +170,7 @@ def _read_answer(response: Any, schema: ExtractionToolSchema, output_key: str) -
         if response.invalid_tool_calls or len(calls) != 1:
             raise ValueError("expected exactly one valid extraction tool call")
         call = calls[0]
-        if call["name"] != "submit_extraction":
+        if call["name"] != schema.tool_name:
             raise ValueError("model called an unexpected tool")
         arguments = _current_key(call["args"], output_key)
         schema.validate(arguments)

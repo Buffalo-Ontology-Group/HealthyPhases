@@ -1,0 +1,42 @@
+syntax = "proto3";
+package phases_v2.disagreements.v1;
+import "buf/validate/validate.proto";
+
+// The answer of the pair prompt for claim A and claim B (claim_a_id <
+// claim_b_id). Shape and the rules between fields only; whether the answer is
+// right stays the prompt's duty.
+message PairJudgementOutput {
+  // A link other than "none" needs ends that are related: the two claims
+  // cannot support or oppose each other when they talk about different things.
+  option (buf.validate.message).cel = {
+    id: "pair_judgement.link_with_different_end"
+    message: "a link other than none needs subjects and targets that are not different"
+    expression: "this.link == 'none' || (this.subject_match != 'different' && this.target_match != 'different')"
+  };
+  // A link has a direction; "none" goes with no link only.
+  option (buf.validate.message).cel = {
+    id: "pair_judgement.link_without_direction"
+    message: "a link other than none needs a direction a_to_b, b_to_a or both"
+    expression: "this.link == 'none' || this.direction != 'none'"
+  };
+  // Asked first, so the model states why before it answers.
+  string reason = 1 [(buf.validate.field).string = {min_len: 1, max_len: 300}];
+  // Claim A's subject compared with claim B's subject: the same thing, broader
+  // (A covers B and more), narrower (B covers A and more), or different.
+  string subject_match = 2 [(buf.validate.field).string = {
+    in: ["same", "broader", "narrower", "different"]
+  }];
+  string target_match = 3 [(buf.validate.field).string = {
+    in: ["same", "broader", "narrower", "different"]
+  }];
+  // The ARGO local name of the link, or none.
+  string link = 4 [(buf.validate.field).string = {
+    in: ["supports", "contradicts", "undermines", "none"]
+  }];
+  string direction = 5 [(buf.validate.field).string = {
+    in: ["a_to_b", "b_to_a", "both", "none"]
+  }];
+  // Whether the paper argues the claim itself, or only reports another source.
+  string arguer_a = 6 [(buf.validate.field).string = {in: ["this_paper", "cited"]}];
+  string arguer_b = 7 [(buf.validate.field).string = {in: ["this_paper", "cited"]}];
+}

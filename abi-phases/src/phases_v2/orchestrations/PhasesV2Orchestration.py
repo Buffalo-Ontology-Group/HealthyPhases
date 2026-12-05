@@ -486,6 +486,69 @@ def find_claim_pairs_job():
     find_claim_pairs_op()
 
 
+class JudgeClaimPairsConfig(dg.Config):
+    """The candidate pairs of one rule judged by one model with the pair prompt.
+
+    ``model_id`` has no default: the model comes from the declared models
+    (with a price), never from a literal here. ``rule_id`` defaults to the
+    current candidate rule; ``max_usd`` to the stage's cap.
+    """
+
+    model_id: str
+    rule_id: str = ""
+    max_usd: float | None = None
+    limit: int | None = None
+    workers: int | None = None
+    paper_ids: list[str] | None = None
+    collection_id: str = ""
+    dry_run: bool = False
+
+
+@dg.op
+def judge_claim_pairs_op(context: dg.OpExecutionContext, config: JudgeClaimPairsConfig):
+    from dataclasses import asdict
+
+    from phases_v2.disagreements.judgement_factory import judge
+
+    options = {
+        name: value
+        for name in ("max_usd", "limit", "workers")
+        if (value := getattr(config, name)) is not None
+    }
+    report = judge(
+        _engine(),
+        model_id=config.model_id,
+        rule_id=config.rule_id or None,
+        paper_ids=config.paper_ids,
+        collection_id=config.collection_id or None,
+        dry_run=config.dry_run,
+        log=context.log.info,
+        **options,
+    )
+    context.log.info(f"Pair judgements: {asdict(report)}")
+    context.add_output_metadata(
+        {
+            "usd_estimate": report.estimate.usd,
+            "usd": report.usd,
+            "calls": report.calls,
+            "succeeded": report.succeeded,
+            "failed": report.failed,
+            "links_written": report.links_written,
+        }
+    )
+
+
+@dg.job(
+    name="phases_v2_judge_claim_pairs",
+    # Started by hand only: it is not part of the full pipeline. It shares
+    # the extraction runs' concurrency key, so a limit on that key keeps it
+    # from writing while they write.
+    tags={"dagster/concurrency_key": "phases_v2_extraction"},
+)
+def judge_claim_pairs_job():
+    judge_claim_pairs_op()
+
+
 class PhasesV2Orchestration(DagsterOrchestration):
     @classmethod
     def New(cls) -> "PhasesV2Orchestration":
@@ -500,6 +563,7 @@ class PhasesV2Orchestration(DagsterOrchestration):
                     project_vectors_job,
                     refresh_vector_metadata_job,
                     find_claim_pairs_job,
+                    judge_claim_pairs_job,
                     full_pipeline_job,
                 ],
                 sensors=[run_request_sensor, run_failure_sensor],

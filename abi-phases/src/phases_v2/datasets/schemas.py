@@ -249,6 +249,81 @@ CLAIM_PAIRS = _spec(
     primary_key=("pair_id",),
 )
 
+# The unit of work of the pair judgements: claim A + claim B + model + prompt
+# (``claim_a_id`` < ``claim_b_id``). Kept twice, as for extractions: the parsed
+# answer (``response`` and its fields) and the raw one, so a failed answer can
+# be read again later with no call.
+PAIR_JUDGEMENTS = _spec(
+    "pair_judgements",
+    (
+        ("judgement_id", "string"),
+        ("claim_a_id", "string"),
+        ("claim_b_id", "string"),
+        ("model_id", "string"),
+        ("prompt_id", "string"),
+        # The candidate pair that asked for it, and its rule and score. Another
+        # rule that finds the same claims asks for no new judgement.
+        ("pair_id", "string"),
+        ("rule_id", "string"),
+        ("match_score", "double"),
+        ("paper_a_id", "string"),
+        ("paper_b_id", "string"),
+        ("run_id", "string"),
+        # "succeeded" | "failed"
+        ("status", "string"),
+        ("response", "json"),
+        ("raw_response", "string"),
+        ("error", "string"),
+        # The answer's fields; NULL when it failed
+        ("reason", "string"),
+        ("subject_match", "string"),
+        ("target_match", "string"),
+        ("link", "string"),
+        ("direction", "string"),
+        ("arguer_a", "string"),
+        ("arguer_b", "string"),
+        ("started_at", "timestamp"),
+        ("completed_at", "timestamp"),
+    ),
+    primary_key=("judgement_id",),
+)
+
+# A typed projection of the succeeded judgements whose link is not "none": one
+# row per judgement, with the ARGO local name of the link ("supports",
+# "contradicts", "undermines") and all it traces to.
+CLAIM_LINKS = _spec(
+    "claim_links",
+    (
+        ("link_id", "string"),
+        ("judgement_id", "string"),
+        ("argo_name", "string"),
+        # "a_to_b" | "b_to_a" | "both"
+        ("direction", "string"),
+        # "embedding_knn": a candidate of ``claim_pairs``
+        ("match_method", "string"),
+        ("match_score", "double"),
+        ("pair_id", "string"),
+        ("rule_id", "string"),
+        ("model_id", "string"),
+        ("prompt_id", "string"),
+        ("claim_a_id", "string"),
+        ("claim_b_id", "string"),
+        ("paper_a_id", "string"),
+        ("paper_b_id", "string"),
+        ("chunk_a_id", "string"),
+        ("chunk_b_id", "string"),
+        ("quote_a", "string"),
+        ("quote_b", "string"),
+        # "this_paper" | "cited": who argues each claim, as the quote shows
+        ("arguer_a", "string"),
+        ("arguer_b", "string"),
+        ("subject_match", "string"),
+        ("target_match", "string"),
+        ("linked_at", "timestamp"),
+    ),
+    primary_key=("link_id",),
+)
+
 PROJECTIONS = _spec(
     "projections",
     (
@@ -383,6 +458,8 @@ DATASETS: tuple[DatasetSpec, ...] = (
     CLAIMS,
     CLAIM_ENDS,
     CLAIM_PAIRS,
+    PAIR_JUDGEMENTS,
+    CLAIM_LINKS,
     PROJECTIONS,
     RUN_REQUESTS,
     INPUT_LOCATIONS,

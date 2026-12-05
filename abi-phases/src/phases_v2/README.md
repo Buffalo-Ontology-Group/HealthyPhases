@@ -105,6 +105,8 @@ Namespace `phases_v2`. Every one is keyed and written only with `mode="upsert"`.
 | `claims` | claim the pairing reads (source `relation`) | `claim_id` |
 | `claim_ends` | distinct normalized subject or target text | `end_id` |
 | `claim_pairs` | candidate pair: two claims of one model from two papers | `pair_id` |
+| `pair_judgements` | claim A + claim B + model + pair prompt: raw and parsed answer | `judgement_id` |
+| `claim_links` | judged link that is not `none`, with its ARGO name | `link_id` |
 | `projections` | key already projected to a target | `target` + `key` |
 | `run_requests` | requested run | `request_id` |
 | `paper_collections` | collection of papers | `collection_id` |
@@ -195,7 +197,7 @@ phases_v2/
 ├── projection/             #  │
 ├── requests/               #  │
 ├── search/                 #  │ reverse search: semantic + keyword, over extracted_items
-├── disagreements/          # ─┘ claims, their normalized ends, candidate pairs
+├── disagreements/          # ─┘ claims, their normalized ends, candidate pairs, pair judgements, links
 ├── paper_collections/      # collections of papers and resolving one into exact documents
 ├── prompts/                # templates declared in code + their text
 ├── playground/             # trying a prompt on a few chunks of one paper; writes nothing
@@ -239,8 +241,9 @@ phases_v2_chunk_papers       phases_v2_project_vectors
 phases_v2_run_extraction     phases_v2_full_pipeline
 ```
 
-`phases_v2_find_claim_pairs` is started by hand only (see
-[Claims, ends and candidate pairs](#claims-ends-and-candidate-pairs)).
+`phases_v2_find_claim_pairs` and `phases_v2_judge_claim_pairs` are started by
+hand only (see [Claims, ends and candidate pairs](#claims-ends-and-candidate-pairs)
+and [Pair judgements and claim links](#pair-judgements-and-claim-links)).
 
 ### Configuration
 
@@ -767,6 +770,99 @@ any pair is written. The Dagster job `phases_v2_find_claim_pairs` runs the same
 stage (config: `model_id`, and optionally `k`, the thresholds, `max_usd`,
 `paper_ids` or `collection_id`, `dry_run`, `ends_only`). It is not part of the full
 pipeline. A second run on the same data makes no embedding call and writes no
+rows.
+
+### Pair judgements and claim links
+
+The second half of pass 2 (#1257): a short prompt judges each candidate pair
+of `claim_pairs`, and the judged links are stored with their ARGO name. Package
+`disagreements/` (`judgement.py`, `judgement_factory.py`).
+
+- **Unit of work.** Claim A + claim B + model + prompt, not chunk + model +
+  prompt. `judgement_id` comes from the sorted claim ids, the model id and the
+  prompt id (`identity.judgement_id`): claim A is always the claim with the
+  lower id, so (B, A) is the same unit as (A, B), rendered the same way. The
+  candidate rule is not part of it: the outstanding query is an anti-join on
+  `pair_judgements` (two claims, model, prompt, status `succeeded`), so a pair
+  that another rule finds again is not judged again. Failed judgements are
+  outstanding again on the next run.
+- **Pair prompt.** `prompts/templates/pair_judgement.txt`, declared in
+  `prompts/pair.py`, with a placeholder per field of each claim
+  (`{claim_a_subject}`, `{claim_a_participant}`, `{claim_a_direction}`,
+  `{claim_a_target}`, `{claim_a_quote}`, `{claim_a_paper}`, and the same for
+  `claim_b`). The paper is its PubMed title, or its file name. Its id is its
+  name and a hash of its text, and the stage stores each version in `prompts`
+  (text, id, shared) before its first call. Its output key, `pair_judgement`,
+  is in `prompts.domain.NOT_CHUNK_OUTPUT_KEYS`: the extraction stage refuses
+  it, and Runs, Prompts, the Assistant, the playground and the coverage report
+  never list it (`SavePrompt` accepts only the chunk output keys).
+- **What it asks.** Are the subjects the same thing, and the targets (`same`,
+  `broader`, `narrower`, `different`, A compared with B); the link
+  (`supports`, `contradicts`, `undermines`, `none`) and its direction
+  (`a_to_b`, `b_to_a`, `both`; `none` for no link). `contradicts` only when
+  the two claims cannot both be true for the same population under the same
+  conditions; different conditions (negative or positive beliefs about being
+  alone) give `none`. For each claim, whether its quote shows that the paper
+  only reports another source ("Being alone can of course induce
+  loneliness[27][,][28]"): the arguer, `this_paper` or `cited`, until pass 1
+  gives a better one. A short `reason` comes first.
+- **Contract.** `disagreements/contracts/pair_judgement.proto`
+  (`PairJudgementOutput`), with Protovalidate rules. The tool sent with each
+  call (`submit_judgement`) is derived from it; answers are checked under the
+  accepted limits of `extraction_tool_schema.py` (the reason is asked for at
+  most 300 characters and accepted up to 500). Two CEL rules of the message
+  reject a link other than `none` with an end `different`, and a link with no
+  direction. `make proto` builds `pair_judgement.pb` with the others.
+- **Calls.** The rules and the code of the extraction stage: `RetryPolicy`
+  for transient failures, `extraction.domain.ask` for the invalid-answer
+  retries (3 answers in all), `extraction.domain.pooled` for the workers
+  (default 10). Only the calls run in workers. The coordinating thread writes
+  in batches, every 100 judgements or 10 s: the links of the batch, then its
+  judgements, so a crash loses at most one batch, which the next run sends
+  again.
+- **`pair_judgements`.** Status, `response` (JSON), `raw_response`, `error`,
+  the parsed fields (`reason`, `subject_match`, `target_match`, `link`,
+  `direction`, `arguer_a`, `arguer_b`), the pair, rule and score that asked
+  for it, both papers, the run id, `started_at` and `completed_at`.
+- **`claim_links`.** A typed projection of the succeeded judgements whose
+  link is not `none`, written with them: `link_id` (from the judgement id),
+  `judgement_id`, `argo_name` (`supports`, `contradicts`, `undermines`, the
+  ARGO local names), `direction`, `match_method` (`embedding_knn`) and
+  `match_score`, the pair and rule, model, prompt, both claim ids, papers,
+  chunks and quotes, the arguer of each claim, and the two end matches. Each
+  link traces to both claims (and through `claims` to their extraction), their
+  chunks and papers, the model and the prompt version.
+- **Cost.** Each declared model carries its price (`models/catalog.py`:
+  input and output USD per million tokens, the date and the source). Before
+  any call the stage prints its estimate (calls; input tokens of the
+  rendered prompts, the tool and the request framing; 150 output tokens a
+  call; USD) and stops when it is above the cap (default USD 10). While it
+  runs, it starts no call once the real cost (the tokens the provider reports)
+  and one more call would pass the cap; the rest waits for the next run. The
+  report gives calls, tokens and the real cost, failures by reason and
+  judgements by link. A model with no price cannot judge pairs.
+- **Re-check.** `migrations/recheck_pair_judgements.py` reads the stored
+  failed answers again with no calls (as `recheck_failed_extractions.py`);
+  `--links` writes the link of every succeeded judgement again from its stored
+  answer, for when the columns or rules of `claim_links` change.
+
+```sh
+cd abi-phases
+uv run abi run script src/phases_v2/disagreements/judge_claim_pairs.py -- \
+    --model openai/gpt-4.1-mini --estimate      # the estimate; writes nothing
+uv run abi run script src/phases_v2/disagreements/judge_claim_pairs.py -- \
+    --model openai/gpt-4.1-mini --dry-run       # no write, no call
+uv run abi run script src/phases_v2/disagreements/judge_claim_pairs.py -- \
+    --model openai/gpt-4.1-mini [--max-usd 10] [--limit 20] [--workers 10] \
+    [--rule claim_pairs_1_...] [--collection ID | --paper ID ...]
+uv run abi run script src/phases_v2/migrations/recheck_pair_judgements.py -- --dry-run
+```
+
+`--rule` defaults to the current candidate rule; the model must be declared,
+with a price. The Dagster job `phases_v2_judge_claim_pairs` runs the same
+stage (config: `model_id`, and optionally `rule_id`, `max_usd`, `limit`,
+`workers`, `paper_ids` or `collection_id`, `dry_run`). It is not part of the
+full pipeline. A second run on the same data makes no model call and writes no
 rows.
 
 ## Owners

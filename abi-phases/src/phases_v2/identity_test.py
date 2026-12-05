@@ -121,3 +121,26 @@ def test_rule_and_normalizer_ids_change_with_their_parameters():
     assert identity.normalizer_id("claim_end", "1", {}) != identity.normalizer_id(
         "claim_end", "2", {}
     )
+
+
+def test_judgement_id_is_one_unit_whatever_the_claim_order():
+    unit = identity.judgement_id("a", "b", "openai/gpt-4.1-mini", "pair_judgement_1")
+    assert unit == identity.judgement_id(
+        "b", "a", "openai/gpt-4.1-mini", "pair_judgement_1"
+    )
+    assert unit != identity.judgement_id(
+        "a", "b", "openai/gpt-5-mini", "pair_judgement_1"
+    )
+    assert unit != identity.judgement_id(
+        "a", "b", "openai/gpt-4.1-mini", "pair_judgement_2"
+    )
+    assert unit != identity.judgement_id(
+        "a", "c", "openai/gpt-4.1-mini", "pair_judgement_1"
+    )
+    assert unit != identity.pair_id("a", "b", "openai/gpt-4.1-mini")
+
+
+def test_link_id_comes_from_its_judgement():
+    assert identity.link_id("j1") == identity.link_id("j1")
+    assert identity.link_id("j1") != identity.link_id("j2")
+    assert identity.link_id("j1") != identity.end_id("j1")

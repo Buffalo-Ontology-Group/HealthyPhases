@@ -109,3 +109,17 @@ def pair_id(claim_a: str, claim_b: str, rule: str) -> str:
     pair has one id whichever claim found the other."""
     first, second = sorted((claim_a, claim_b))
     return _sha256(_join("pair", first, second, rule).encode())
+
+
+def judgement_id(claim_a: str, claim_b: str, model: str, prompt: str) -> str:
+    """The unit of work of the pair judgements: two claims, one model, one
+    prompt version. The claim ids are sorted, so (B, A) is the same unit as
+    (A, B); the candidate rule that found the pair is not part of it, so a
+    pair that two rules find is judged once."""
+    first, second = sorted((claim_a, claim_b))
+    return _sha256(_join("judgement", first, second, model, prompt).encode())
+
+
+def link_id(judgement: str) -> str:
+    """The link one judgement gives: a judgement gives at most one."""
+    return _sha256(_join("link", judgement).encode())
