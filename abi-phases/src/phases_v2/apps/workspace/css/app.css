@@ -338,6 +338,13 @@ mark { background: var(--mark); color: inherit; padding: 0 .1rem; border-radius:
 .claim.cited .arguer { color: var(--warn); }
 .claim-text { margin: 0; font-size: .9rem; }
 .claim-text .relation-edge { display: inline; font-weight: 600; margin: 0 .25rem; }
+.argument { margin: 0; padding: .9rem; border: 1px solid var(--rule); border-radius: 10px; background: var(--surface-2); overflow-wrap: anywhere; }
+.argument figcaption { font-size: .75rem; font-weight: 700; color: var(--mute); }
+.argument-conclusion { margin: .35rem 0 0; font-weight: 600; }
+.argument-effect { margin: .35rem 0 0; font-size: .85rem; }
+.argument-effect .relation-edge { display: inline; font-weight: 600; }
+.argument-part { margin-top: .6rem; font-size: .82rem; }
+.argument-part ul { margin: 0; padding-left: 1.2rem; }
 #sr-load-more { margin: .5rem 0 2rem; }
 
 /* Prompts: Try it and Versions */

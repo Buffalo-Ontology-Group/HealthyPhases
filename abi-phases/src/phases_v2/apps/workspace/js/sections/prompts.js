@@ -20,7 +20,7 @@ import { createVersions, template as versionsTemplate } from './prompt_versions.
 
 export const NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9 _-]*$/;
 
-export const OUTPUT_KEYS = ['results', 'what', 'causes', 'how', 'when', 'where', 'effects', 'conditional_statement', 'relations'];
+export const OUTPUT_KEYS = ['results', 'what', 'causes', 'how', 'when', 'where', 'effects', 'conditional_statement', 'relations', 'arguments'];
 
 // Versions share a name; a short fingerprint tells them apart only when needed.
 export function promptLabel(prompt, prompts) {
@@ -63,9 +63,9 @@ export function copyName(name, prompts) {
 }
 
 export function formatExample(key) {
-  return key === 'relations'
-    ? 'Structured process and disposition relations. Duplicate the probabilistic_processes prompt for its full format.'
-    : `Return up to 10 non-empty strings: ${JSON.stringify({ [key]: ['An extracted claim'] })}`;
+  if (key === 'relations') return 'Structured process and disposition relations. Duplicate the probabilistic_processes prompt for its full format.';
+  if (key === 'arguments') return 'Up to 8 claims, each with who argues it (this paper, a cited source or unattributed), its premises, status and what it argues against. Duplicate the arguments prompt for its full format.';
+  return `Return up to 10 non-empty strings: ${JSON.stringify({ [key]: ['An extracted claim'] })}`;
 }
 
 const template = () => `
