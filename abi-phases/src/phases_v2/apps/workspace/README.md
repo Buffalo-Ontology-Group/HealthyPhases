@@ -59,7 +59,7 @@ response sets.
 | `#/runs/new` | The new-run form and saved configurations |
 | `#/results?q=...&collection=...&prompt=...&model=...&has_results=true\|false&request=...&sort=...&page=2` | Ingested papers with their counts, filtered |
 | `#/results/<paper_id>?group=...&a=...&b=...` | One paper: its records, what ran, results by chunk for one prompt version × model (`group`, as `<prompt_id>\|<model_id>`), and two compared side by side (`a`, `b`) |
-| `#/search?q=...&mode=semantic\|keyword\|effects&prompt=...&model=...&path=...&collection=...` | Search results |
+| `#/search?q=...&mode=semantic\|keyword\|effects\|disagreements&prompt=...&model=...&path=...&collection=...` | Search results; Disagreements also takes `link=supports\|contradicts\|undermines` and `arguer=this_paper\|cited\|unattributed`, each repeatable |
 | `#/help` | Help: Getting started (signing in, opening the app, the four steps), then every help page |
 | `#/help/<topic>` | A help page: `overview`, `library`, `collections`, `prompts`, `runs`, `results`, `search`, `glossary`, `assistant`, `faq` (`getting-started` is the index) |
 | `#/help/<topic>/<entry>` | A help page opened at one entry, scrolled to it with focus on its heading, for example `#/help/collections/schedules` or `#/help/faq/run-failed` |

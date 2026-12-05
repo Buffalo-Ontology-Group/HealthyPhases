@@ -409,3 +409,208 @@ def test_collection_filter_failures_say_why():
         f"{PREFIX}/keyword", params={"q": "x", "collection": COLLECTION}
     )
     assert unwired.status_code == 503
+
+
+# -- the Disagreements search -------------------------------------------
+
+
+def _disagreements_client(resolve=None, quote=None):
+    from phases_v2.search.contracts import canonical_link_rows, fake_claim_links
+    from phases_v2.search.fakes import FakeEndMatch, FakeItem
+    from phases_v2.search.models import ItemLocation
+
+    rows = canonical_link_rows()
+    if quote is not None:
+        for link in rows["claim_links"]:
+            link["quote_a"] = quote
+    items = [
+        FakeItem(f"i{n}", "x", ItemLocation(paper_id=f"paper-{n}", source_path=path))
+        for n, path in (
+            (1, "phases_v2/solitude"),
+            (2, "pubmed/papers/PMC2"),
+            (3, "phases_v2/gero"),
+        )
+    ]
+    links = fake_claim_links(rows)
+    ends = FakeEndMatch({"end-wellbeing": 0.7})
+    service = SearchService(
+        FakeSemanticIndex(items),
+        FakeExtractedItems(items),
+        claim_links=links,
+        end_match=ends,
+    )
+    app = FastAPI()
+    register(app, service, collection_papers=resolve)
+    return TestClient(app), links, ends
+
+
+def test_disagreements_endpoint_returns_links_with_both_claims():
+    client, _, _ = _disagreements_client()
+    response = client.get(f"{PREFIX}/disagreements", params={"q": "loneliness"})
+    assert response.status_code == 200
+    body = response.json()
+    assert (body["mode"], body["total"], body["count"]) == ("disagreements", 4, 4)
+    # By words first, then by meaning (the fake finds "well-being" near
+    # every query); in each, the higher query score first.
+    assert [(hit["link_id"], hit["query_match"]) for hit in body["hits"]] == [
+        ("link-echo", "words and meaning"),
+        ("link-undermines", "words"),
+        ("link-cited", "words"),
+        ("link-stress", "meaning"),
+    ]
+    assert body["hits"][3]["query_score"] == 0.7
+    cited = body["hits"][2]
+    assert cited["link"] == "supports"
+    assert (cited["a_arguer"], cited["b_arguer"]) == ("this_paper", "cited")
+    assert cited["a_subject"] == "spending time alone"
+    assert cited["b_paper_id"] == "paper-2"
+    assert cited["query_match"] == "words"
+    assert cited["model_id"] == "openai/gpt-4.1-mini"
+    assert cited["prompt_id"] == "pair_judgement_current"
+
+
+def test_an_empty_disagreements_query_lists_every_link():
+    client, _, ends = _disagreements_client()
+    body = client.get(f"{PREFIX}/disagreements").json()
+    assert body["total"] == 4
+    assert ends.calls == []
+
+
+@pytest.mark.parametrize(
+    "params, expected",
+    [
+        (
+            [("link", "supports"), ("link", "undermines")],
+            ["link-undermines", "link-cited", "link-echo"],
+        ),
+        ([("link", "contradicts")], ["link-stress"]),
+        ([("arguer", "this_paper")], ["link-undermines", "link-stress"]),
+        ([("arguer", "cited")], []),
+        (
+            [("model", "openai/gpt-4.1-mini")],
+            ["link-undermines", "link-cited", "link-stress", "link-echo"],
+        ),
+        ([("model", "openai/gpt-5-mini")], []),
+        (
+            [("path", "phases_v2/solitude"), ("path", "pubmed")],
+            ["link-undermines", "link-cited"],
+        ),
+        ([("q", "well being")], ["link-stress", "link-echo"]),
+        (
+            [("q", "well being"), ("score_threshold", "0.9")],
+            ["link-stress", "link-echo"],
+        ),
+        ([("q", "zzz"), ("score_threshold", "0.9")], []),
+        ([("q", "zzz")], ["link-stress", "link-echo"]),
+    ],
+)
+def test_disagreements_filters(params, expected):
+    client, _, _ = _disagreements_client()
+    response = client.get(f"{PREFIX}/disagreements", params=params)
+    assert response.status_code == 200
+    assert [hit["link_id"] for hit in response.json()["hits"]] == expected
+
+
+@pytest.mark.parametrize(
+    "params",
+    [
+        {"link": "opposes"},
+        {"arguer": "the_model"},
+        {"limit": 0},
+        {"limit": 101},
+        {"offset": -1},
+        {"collection": "../../etc"},
+    ],
+)
+def test_the_disagreements_contract_rejects_unknown_values(params):
+    client, _, _ = _disagreements_client()
+    assert client.get(f"{PREFIX}/disagreements", params=params).status_code == 422
+
+
+def test_an_unknown_collection_is_not_found_and_a_known_one_limits_links():
+    client, _, _ = _disagreements_client(_papers({COLLECTION: ["paper-1", "paper-2"]}))
+    missing = client.get(
+        f"{PREFIX}/disagreements",
+        params={"collection": "00000000-0000-4000-8000-00000000000b"},
+    )
+    assert missing.status_code == 404
+    assert "Collection not found" in missing.json()["detail"]
+    found = client.get(f"{PREFIX}/disagreements", params={"collection": COLLECTION})
+    assert [hit["link_id"] for hit in found.json()["hits"]] == [
+        "link-undermines",
+        "link-cited",
+    ]
+    empty, _, _ = _disagreements_client(_papers({COLLECTION: []}))
+    assert (
+        empty.get(f"{PREFIX}/disagreements", params={"collection": COLLECTION}).json()[
+            "total"
+        ]
+        == 0
+    )
+
+
+def test_disagreements_pages_snapshot_and_export_give_the_same_rows():
+    import csv
+    import io
+
+    client, _, ends = _disagreements_client()
+    first = client.get(f"{PREFIX}/disagreements", params={"limit": 2}).json()
+    assert (first["page_count"], first["has_more"], first["next_offset"]) == (
+        2,
+        True,
+        2,
+    )
+    pinned = {} if first["snapshot"] is None else {"snapshot": first["snapshot"]}
+    second = client.get(
+        f"{PREFIX}/disagreements", params={"limit": 2, "offset": 2, **pinned}
+    ).json()
+    assert (second["page_count"], second["has_more"], second["next_offset"]) == (
+        2,
+        False,
+        None,
+    )
+    paged = [hit["link_id"] for hit in first["hits"] + second["hits"]]
+    export = client.get(f"{PREFIX}/export", params={"mode": "disagreements", **pinned})
+    assert export.status_code == 200
+    assert export.content.startswith(b"\xef\xbb\xbf")
+    rows = list(csv.DictReader(io.StringIO(export.content.decode("utf-8-sig"))))
+    assert [row["link_id"] for row in rows] == paged
+    assert rows[1]["b_arguer"] == "cited"
+    assert rows[1]["mode"] == "disagreements"
+    assert (
+        rows[1]["b_quote"] == "Being alone can of course induce loneliness[27][,][28]"
+    )
+    assert ends.calls == []
+
+
+def test_the_disagreements_export_quotes_every_cell_and_guards_formulas():
+    from phases_v2.app.adapters.primary.SearchAPI import LINK_CSV_COLUMNS
+
+    client, _, _ = _disagreements_client(quote='=HYPERLINK("http://x")')
+    export = client.get(
+        f"{PREFIX}/export", params={"mode": "disagreements", "q": "loneliness"}
+    )
+    text = export.content.decode("utf-8-sig")
+    header, first = text.splitlines()[:2]
+    assert header == ",".join(f'"{column}"' for column in LINK_CSV_COLUMNS)
+    assert '"\'=HYPERLINK(""http://x"")"' in first
+    assert first.startswith('"loneliness","disagreements","link-echo"')
+
+
+def test_a_failed_disagreements_search_or_export_is_an_error():
+    client, links, _ = _disagreements_client()
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("database unavailable")
+
+    links.links_page = broken
+    assert client.get(f"{PREFIX}/disagreements").status_code == 503
+    response = client.get(f"{PREFIX}/export", params={"mode": "disagreements"})
+    assert response.status_code == 503
+    assert "text/csv" not in response.headers["content-type"]
+
+
+def test_disagreements_without_links_datasets_say_why():
+    response = _client().get(f"{PREFIX}/disagreements", params={"q": "x"})
+    assert response.status_code == 503
+    assert "claim links" in response.json()["detail"]

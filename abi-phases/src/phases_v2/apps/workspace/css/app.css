@@ -282,7 +282,7 @@ dialog p { color: var(--mute); }
 .dialog-actions { display: flex; gap: .6rem; justify-content: flex-end; margin-top: 1rem; }
 
 /* Search */
-.segmented { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .5rem; margin-bottom: 1rem; }
+.segmented { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .5rem; margin-bottom: 1rem; }
 .segmented button { flex-direction: column; gap: 0; background: var(--surface-2); color: var(--mute); white-space: normal; }
 .segmented button small { font-weight: 400; font-size: .72rem; }
 .segmented button[aria-pressed='true'] { background: var(--tint); color: var(--accent); border-color: var(--accent); }
@@ -326,6 +326,18 @@ mark { background: var(--mark); color: inherit; padding: 0 .1rem; border-radius:
 .participant-link::after { content: '\2193'; display: block; font-size: 1.2rem; line-height: 1; }
 .evidence { margin: .9rem 0 0; padding: .6rem .75rem; border-left: 3px solid var(--rule); font-size: .82rem; white-space: pre-wrap; overflow-wrap: anywhere; }
 .evidence-label { display: block; color: var(--mute); font-size: .7rem; font-weight: 700; margin-bottom: 4px; }
+/* Disagreements: a link, then its two claims side by side. */
+.link-head { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; }
+.link-sentence { font-weight: 600; }
+.link-type.contradicts, .link-type.undermines { background: var(--warn-tint); color: var(--warn); }
+.link-claims { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .75rem; margin-top: .75rem; }
+.claim { padding: .8rem; border: 1px solid var(--rule); border-radius: 10px; background: var(--surface-2); }
+.claim.cited { border-style: dashed; }
+.claim-title { margin: 0 0 .4rem; font-size: .8rem; }
+.claim-title .arguer { display: block; font-weight: 600; color: var(--mute); font-size: .75rem; }
+.claim.cited .arguer { color: var(--warn); }
+.claim-text { margin: 0; font-size: .9rem; }
+.claim-text .relation-edge { display: inline; font-weight: 600; margin: 0 .25rem; }
 #sr-load-more { margin: .5rem 0 2rem; }
 
 /* Prompts: Try it and Versions */
@@ -385,6 +397,7 @@ mark { background: var(--mark); color: inherit; padding: 0 .1rem; border-radius:
   .segmented { grid-template-columns: 1fr; }
   .search-row { flex-direction: column; }
   .relation-flow { grid-template-columns: minmax(0, 1fr); }
+  .link-claims { grid-template-columns: minmax(0, 1fr); }
   .compare { grid-template-columns: 1fr; }
   .compare > div + div { border-left: 0; padding-left: 0; border-top: 1px solid var(--rule); }
   .participant-branch { width: 100%; }

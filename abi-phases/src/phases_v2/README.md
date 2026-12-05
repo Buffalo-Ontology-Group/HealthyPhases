@@ -178,6 +178,67 @@ paper ID/name, source folder, and chunk ID/sequence/context. CSV uses UTF-8 with
 quoted multiline fields, and escaped quotes. Formula-like text is prefixed with an apostrophe
 to keep spreadsheet applications from evaluating it. Empty or failed searches disable export.
 
+### Disagreements tab
+
+The fourth tab of Search (#1260) shows where the claims of two papers support,
+contradict or undermine each other. It reads the datasets of pass 2 (see
+[Pair judgements and claim links](#pair-judgements-and-claim-links)):
+`claim_links`, `claims`, `claim_ends`, `pair_judgements` (the reason), `chunks`,
+`papers`, and the PubMed title and PMID by content hash when the PubMed tables
+exist. Ports: `search.interfaces.IClaimLinksPort` and `IEndMatchPort`; adapters:
+`DatasetClaimLinksAdapter` and `VectorStoreEndMatchAdapter`.
+
+- **Endpoints.** `GET /phases_v2/api/search/disagreements` with `q`, `link`
+  (`supports`, `contradicts`, `undermines`, repeatable), `arguer`
+  (`this_paper`, `cited`, `unattributed`, repeatable), `model`, `path`,
+  `collection`, `score_threshold`, `limit`, `offset` and `snapshot`; and
+  `GET /export?mode=disagreements` with the same filters. The responses, pages,
+  snapshot, errors and CSV rules are those of the other tabs. `SearchQuery` in
+  `app/contracts/search.proto` validates the request.
+- **Query.** `q` is matched to the normalized ends (`claim_ends`) in two ways.
+  By words: an end matches when it contains every term of `q`, with the keyword
+  rules (quoted words and phrases match whole words). By meaning: `q` is
+  embedded once (`text-embedding-3-large`, the model of the ends; another model
+  is refused) and every end of `phases_v2_claim_ends` at the threshold or above
+  matches. A link matches when the subject or the target of either claim
+  matches. An empty `q` lists every link and embeds nothing. Matches by words
+  come first, then by `query_score` (the cosine of the nearest matched end),
+  then by `match_score`, then by `link_id`. The embedding is cached with the
+  page results, so the pages and the export of one search embed `q` once.
+- **Threshold.** `search.domain.DEFAULT_END_THRESHOLD` = 0.6, unless the
+  request gives `score_threshold`. Provisional, as the candidate threshold of
+  the pairs: it was checked on production for "loneliness" and "spending time
+  alone" (see #1260's summary). The follow-up task of #1261 sets the pair
+  threshold from the team's labels; this one can follow the same labels.
+- **Filters.** The links of one pair prompt only: the current one
+  (`prompts.pair.pair_prompt().prompt_id`), so two versions of the prompt
+  never show the same pair twice. `link`: the ARGO name. `arguer`: each claim
+  of the link must have one of the chosen arguers (see "One arguer per
+  claim"); `this_paper` alone gives the links between the papers' own claims. `model`: the model of the link (the model of its claims).
+  `path` and `collection`: both papers of the link must be in scope, as for the
+  candidate pairs. An unknown collection is 404.
+- **Each result** (`search.models.LinkHit`): the link (`link`, the ARGO name,
+  and `link_direction`), `match_method` and `match_score`, `query_match`
+  (`words`, `meaning`, `words and meaning`) and `query_score`, `model_id`,
+  `prompt_id`, `judgement_id`, the model's `reason`, `subject_match` and
+  `target_match`; and for claim A and claim B (prefix `a_`, `b_`): claim id,
+  subject, direction, target, participant, the two normalized ends, quote,
+  arguer, paper id, title, PMID, file name, source folder, chunk id, sequence
+  and text. The app links each paper's page and PDF (`/paper?paper_id=`).
+  A `cited` claim is shown as cited, never as its paper's own claim.
+- **One arguer per claim.** Each pair judgement gives the arguer of both
+  claims again, from the same quote, and the model does not always give the
+  same answer: on production (2026-12-05), 82 of the 1,348 linked claims were
+  `cited` in some links and `this_paper` in others; "Being alone can of course
+  induce loneliness[27][,][28]" was `cited` in 17 links and `this_paper` in 2.
+  So the search reads one arguer per claim from all the links of the prompt:
+  `cited` when a link marks it cited, else `this_paper`, else `unattributed`
+  (no arguer recorded). The results and the `arguer` filter use it. The
+  per-link answers stay in `claim_links`. The `arguers` dataset (#1263) will
+  replace this rule.
+- **CSV.** One row per link: query, mode, the link's columns, then the
+  columns of claim A and of claim B (`LINK_CSV_COLUMNS`).
+
 ## Layout
 
 Organised by **domain**, not by ABI construct. This differs from what `abi new module` scaffolds
@@ -198,7 +259,7 @@ phases_v2/
 ├── extraction/             #  │ adapters/secondary/, factory.py, and a _test.py per file
 ├── projection/             #  │
 ├── requests/               #  │
-├── search/                 #  │ reverse search: semantic + keyword, over extracted_items
+├── search/                 #  │ reverse search: semantic, keyword, effects (extracted_items) and disagreements (claim_links)
 ├── disagreements/          # ─┘ claims, their normalized ends, candidate pairs, pair judgements, links, precision sheet
 ├── paper_collections/      # collections of papers and resolving one into exact documents
 ├── collection_schedules/   # daily or weekly PubMed ingestion and Phase v2 runs of a collection
@@ -844,7 +905,8 @@ of `claim_pairs`, and the judged links are stored with their ARGO name. Package
   `match_score`, the pair and rule, model, prompt, both claim ids, papers,
   chunks and quotes, the arguer of each claim, and the two end matches. Each
   link traces to both claims (and through `claims` to their extraction), their
-  chunks and papers, the model and the prompt version.
+  chunks and papers, the model and the prompt version. The
+  [Disagreements tab](#disagreements-tab) reads them.
 - **Cost.** Each declared model carries its price (`models/catalog.py`:
   input and output USD per million tokens, the date and the source). Before
   any call the stage prints its estimate (calls; input tokens of the
@@ -1145,8 +1207,9 @@ Search app; their HTTP APIs are unchanged. Its sections, in the left navigation:
   timestamps, sources, all selected prompts, execution IDs, counts, and errors. The list
   refreshes every 10 seconds while it is visible. Requests and saved configurations show
   the user's own, or everyone's, with who requested or saved each.
-- **Search**: semantic, keyword and effects search over extracted items (see
-  [Reverse search](#reverse-search)), optionally limited to one collection.
+- **Search**: semantic, keyword and effects search over extracted items, and the
+  Disagreements tab over the claim links (see [Reverse search](#reverse-search) and
+  [Disagreements tab](#disagreements-tab)), optionally limited to one collection.
 - **Help**: Getting started (signing in at Nexus with an emailed code, opening the app,
   the four steps), a page per section above, a glossary, a page on the Assistant and an
   FAQ (a missing sign-in code, papers not ingested, failed or pending runs, papers without

@@ -320,3 +320,146 @@ test('search can be limited to a collection, combined with the other filters, an
   assert.equal(linked.$('sr-filters').open, true);
   assert.equal(lastSearch(linked.calls).searchParams.get('collection'), 'c0');
 });
+
+// ---- Disagreements ----
+
+const linkHit = (extra = {}) => ({
+  link_id: 'link-1', link: 'undermines', link_direction: 'b_to_a', match_score: 0.912, query_score: 0.8, query_match: 'words and meaning',
+  model_id: 'model-a', prompt_id: 'pair_judgement_x', reason: 'Chosen time alone lowers loneliness.', subject_match: 'same', target_match: 'same',
+  a_subject: 'spending time alone', a_direction: 'increases', a_target: 'experiencing loneliness', a_participant: 'adult', a_quote: 'Being alone can of course induce loneliness[27]',
+  a_arguer: 'cited', a_paper_id: 'paper-a', a_paper_title: 'Solitude & health', a_pmid: '123', a_paper_name: 'a.pdf', a_source_path: 'pubmed/papers/PMC1', a_chunk_seq: 4, a_chunk_text: 'Chunk A',
+  b_subject: 'spending time alone volitionally', b_direction: 'decreases', b_target: 'experiencing loneliness', b_participant: 'adolescent', b_quote: 'Chosen solitude reduced loneliness.',
+  b_arguer: 'this_paper', b_paper_id: 'paper-b', b_paper_title: null, b_pmid: null, b_paper_name: 'b.pdf', b_source_path: 'phases_v2/solitude', b_chunk_seq: 2, b_chunk_text: 'Chunk B',
+  ...extra,
+});
+const lastDisagreements = (calls) => new URL(calls.filter((c) => c.url.includes('/disagreements?')).at(-1).url, 'http://local');
+
+test('the Disagreements tab shows its own filters and hides the prompt filter', async () => {
+  const { $, a } = await search();
+  a.setMode('disagreements');
+  assert.equal($('sr-mode-disagreements').attributes['aria-pressed'], 'true');
+  assert.equal($('sr-disagreements').hidden, false);
+  assert.equal($('sr-prompt-facets').hidden, true);
+  assert.equal($('sr-threshold-wrap').hidden, false);
+  assert.equal($('sr-q-label').textContent, 'Subject or target (optional)');
+  assert.equal($('sr-size').value, 25);
+  assert.deepEqual($('sr-link-facets').children.slice(1).map((b) => b.textContent), ['Any link', 'Supports', 'Contradicts', 'Undermines']);
+  assert.deepEqual($('sr-arguer-facets').children.slice(1).map((b) => b.textContent), ['Anyone', 'This paper', 'Cited', 'Unattributed']);
+  a.setMode('effects');
+  assert.equal($('sr-disagreements').hidden, true);
+  assert.equal($('sr-prompt-facets').hidden, false);
+  assert.equal($('sr-threshold-wrap').hidden, true);
+});
+
+test('an empty Disagreements query browses every link, with the chosen link types and arguers', async () => {
+  const { $, a, calls, ctx, section } = await search({ '/search/disagreements': page({ mode: 'disagreements', total: 1, hits: [linkHit()] }) });
+  a.setMode('disagreements');
+  // Press Contradicts and This paper, then Any link clears the link types again.
+  const press = (box, label) => box.children.find((b) => b.textContent === label).listeners.click[0]();
+  press($('sr-link-facets'), 'Contradicts');
+  press($('sr-link-facets'), 'Undermines');
+  press($('sr-arguer-facets'), 'This paper');
+  // A prompt chosen in another tab does not filter links.
+  section.state.selected.add('Effects');
+  await a.search();
+  const sent = lastDisagreements(calls).searchParams;
+  assert.equal(sent.get('q'), '');
+  assert.deepEqual(sent.getAll('link'), ['contradicts', 'undermines']);
+  assert.deepEqual(sent.getAll('arguer'), ['this_paper']);
+  assert.equal(sent.get('limit'), '25');
+  assert.equal(sent.has('prompt'), false);
+  assert.match($('sr-status').textContent, /Showing 1 of 1 matches for “all links” · disagreements search/);
+  assert.match(ctx.replaced.at(-1), /mode=disagreements/);
+  press($('sr-link-facets'), 'Any link');
+  await a.search();
+  assert.deepEqual(lastDisagreements(calls).searchParams.getAll('link'), []);
+});
+
+test('a Disagreements link fills the form and runs the search', async () => {
+  const { $, section, calls, parse } = await search({ '/search/disagreements': page({ mode: 'disagreements', query: 'loneliness' }) });
+  await section.show(parse('#/search?mode=disagreements&q=loneliness&link=contradicts&link=bogus&arguer=cited&score_threshold=0.7'));
+  assert.equal($('sr-mode-disagreements').attributes['aria-pressed'], 'true');
+  assert.equal($('sr-q').value, 'loneliness');
+  assert.deepEqual([...section.state.selectedLinks], ['contradicts']);
+  assert.deepEqual([...section.state.selectedArguers], ['cited']);
+  const sent = lastDisagreements(calls).searchParams;
+  assert.equal(sent.get('q'), 'loneliness');
+  assert.deepEqual(sent.getAll('link'), ['contradicts']);
+  assert.deepEqual(sent.getAll('arguer'), ['cited']);
+  assert.equal(sent.get('score_threshold'), '0.7');
+  assert.match($('sr-results').innerHTML, /No matches for “loneliness”/);
+});
+
+test('a link shows both claims, marks the cited one as cited, and links each paper', async () => {
+  const { $, a } = await search();
+  a.renderHits({ query: 'loneliness', mode: 'disagreements', total: 1, hits: [linkHit(), linkHit()] });
+  assert.equal($('sr-results').children.length, 1, 'a link shows once');
+  const card = $('sr-results').children[0].innerHTML;
+  assert.match(card, /class="badge link-type undermines">Undermines</);
+  assert.match(card, /Claim B undermines claim A/);
+  assert.match(card, /Cited: the paper reports this claim from another source/);
+  assert.match(card, /Quote \(cited by the paper\)/);
+  assert.match(card, /This paper’s own claim/);
+  assert.ok(card.indexOf('Cited:') < card.indexOf('This paper’s own claim'), 'claim A is the cited one');
+  assert.match(card, /experiencing <mark>loneliness<\/mark>/);
+  assert.match(card, /Solitude &amp; health/);
+  assert.match(card, /href="https:\/\/pubmed\.ncbi\.nlm\.nih\.gov\/123\/"[^>]*>PMID 123</);
+  assert.match(card, />b\.pdf</, 'no title: the file name');
+  assert.match(card, /href="#\/results\/paper-a">Open paper/);
+  assert.match(card, /href="#\/results\/paper-b">Open paper/);
+  assert.equal(card.match(/Download paper/g).length, 2);
+  assert.match(card, /match score 0\.912/);
+  assert.match(card, /query match: words and meaning 0\.800/);
+  assert.match(card, /Why this link/);
+  assert.match(card, /Chosen time alone lowers loneliness\./);
+  assert.match(card, /Model: Model A|Model: model-a/);
+  assert.match(card, /pair_judgement_x/);
+  assert.match(card, /Participant: adolescent/);
+});
+
+test('link text from papers stays escaped', async () => {
+  const { render } = await search();
+  const html = render.renderLink(linkHit({ a_subject: '<img src=x onerror=alert(1)>', a_quote: '<script>x</script>', reason: '<b>r</b>', b_paper_title: '<i>t</i>' }), 'img');
+  assert.doesNotMatch(html, /<img|<script|<b>r|<i>t/);
+});
+
+test('each direction of a link is said in words', async () => {
+  const { render } = await search();
+  assert.equal(render.linkSentence('supports', 'a_to_b'), 'Claim A supports claim B');
+  assert.equal(render.linkSentence('contradicts', 'both'), 'Claims A and B contradict each other');
+  assert.equal(render.linkSentence('undermines', 'b_to_a'), 'Claim B undermines claim A');
+  assert.match(render.arguerLabel(undefined), /Unattributed/);
+});
+
+test('a claim’s paper downloads by its paper id', async () => {
+  const { a } = await search();
+  let requested;
+  globalThis.fetch = async (url) => { requested = url; return { ok: false, status: 404 }; };
+  const button = {};
+  const status = {};
+  await a.downloadPaper({ paper_id: 'paper-b', paper_name: 'b.pdf' }, button, status);
+  const sent = new URL(requested, 'http://localhost').searchParams;
+  assert.equal(sent.get('paper_id'), 'paper-b');
+  assert.equal(sent.has('item_id'), false);
+  assert.match(status.textContent, /Source PDF is unavailable/);
+});
+
+test('the Disagreements export sends the same filters and snapshot, without paging', async () => {
+  const { $, a, calls } = await search({
+    '/search/disagreements': page({ mode: 'disagreements', total: 2, snapshot: 9, hits: [linkHit()] }),
+    '/search/export': () => response('query,mode\n', { type: 'text/csv; charset=utf-8' }),
+  });
+  globalThis.URL.createObjectURL = () => 'blob:x';
+  globalThis.URL.revokeObjectURL = () => {};
+  a.setMode('disagreements');
+  $('sr-q').value = 'spending time alone';
+  await a.search();
+  await a.exportCsv();
+  const exported = new URL(calls.at(-1).url, 'http://local').searchParams;
+  assert.equal(exported.get('mode'), 'disagreements');
+  assert.equal(exported.get('q'), 'spending time alone');
+  assert.equal(exported.get('snapshot'), '9');
+  assert.equal(exported.has('limit'), false);
+  assert.equal(exported.has('offset'), false);
+  assert.match($('sr-export-status').textContent, /CSV downloaded/);
+});

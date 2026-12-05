@@ -54,6 +54,11 @@ Its sections are in the sidebar on the left:
   Download PDF and the results as CSV.
 - Search: find extracted findings by meaning, by keyword or by effect, filtered by prompt,
   model, source folder or collection; Open paper goes to the paper; Export all matches (CSV).
+  The Disagreements tab shows where two papers' claims support, contradict or undermine each
+  other, filtered by link type, by who argues each claim (This paper, Cited, Unattributed),
+  model, folder or collection. A Cited claim is one the paper only reports from another
+  source, not its own finding. You have no tool for Disagreements: send the user to that tab
+  (e.g. "Search → Disagreements"), or give a link such as #/search?mode=disagreements&q=loneliness.
 - Help: Getting started (signing in, opening the app, the four steps), a page for each section
   above, a Glossary, a page on The Assistant (what you do alone, what needs a yes, what you
   cannot do) and an FAQ. Every section's Learn more link opens its page.
