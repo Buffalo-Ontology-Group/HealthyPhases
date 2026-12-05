@@ -9,12 +9,18 @@ Run from the ABI project directory:
     uv run abi run script src/phases_v2/disagreements/judge_claim_pairs.py -- \\
         --model openai/gpt-4.1-mini --max-usd 10
 
+The pairs judged are the candidate pairs of claims of ``--model``: the
+judging model is the model of the claims. A model with no claims in
+``claim_pairs`` has no pairs to judge, and the run says so.
+
 ``--estimate`` prints the estimate (calls, tokens, USD) and stops;
 ``--dry-run`` also writes nothing and makes no call. A run stops before any
-call when the estimate is above ``--max-usd``, and starts no call once the
-real cost and one more call would pass it. ``--limit N`` judges at most N
-pairs, for a first try. The model must be a declared model with a price.
-The report is one JSON line on stdout.
+call when the estimate is above ``--max-usd``. While it runs, it starts a
+pair only while the real cost and one call for each pair in flight stay
+within the cap; the answers a pair asks for again can pass it by at most a
+few calls per worker. ``--limit N`` judges at most N pairs, for a first try.
+The model must be a declared model with a price. The report is one JSON line
+on stdout.
 """
 
 from __future__ import annotations
@@ -33,7 +39,11 @@ def parse(argv: list[str]) -> argparse.Namespace:
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    parser.add_argument("--model", required=True, help="a declared model id")
+    parser.add_argument(
+        "--model",
+        required=True,
+        help="a declared model id: it judges the pairs of its own claims",
+    )
     parser.add_argument(
         "--rule", dest="rule_id", help="candidate rule id (default: the current rule)"
     )
