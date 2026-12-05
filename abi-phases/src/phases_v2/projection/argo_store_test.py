@@ -75,7 +75,7 @@ def _project(store, reader, ledger):
         reader=reader,
         store=store,
         ledger=ledger,
-        prompt_id=ARGO_FIXTURE_PROMPT,
+        prompt_ids=(ARGO_FIXTURE_PROMPT,),
         min_match_score=ARGO_FIXTURE_SCORE,
     )
 
