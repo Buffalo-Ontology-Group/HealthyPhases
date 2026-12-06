@@ -13,10 +13,9 @@ from pubmed.adapters.secondary.pubmed_ncbi import NcbiSource
 )
 def test_live_search_and_pmc_cloud_pdf():
     source = NcbiSource()
-    total, papers = source.search(
-        {"query": "solitude", "sort": "relevance", "max_results": 1}
-    )
-    assert total > 0 and len(papers) == 1
+    total, papers = source.search({"query": "solitude", "sort": "relevance"}, 0, 1)
+    assert total > 0 and len(papers) == 1 and papers[0]["pmcid"]
+    assert source.count({"query": "solitude"}) == total
     content, metadata = source.download("PMC10009416")
     assert content.startswith(b"%PDF-")
     assert metadata["source_url"].startswith(

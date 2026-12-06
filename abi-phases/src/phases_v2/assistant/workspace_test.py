@@ -7,6 +7,7 @@ a try calls and the search index. Each tool is shown working and refusing.
 
 import inspect
 import json
+import re
 from datetime import UTC, datetime
 from hashlib import sha256
 from types import SimpleNamespace
@@ -35,6 +36,9 @@ from phases_v2.assistant.confirmations import (
 from phases_v2.assistant.tools import COSTLY_PAIRS, build_tools
 from phases_v2.assistant.workspace import Unavailable, WorkspaceActions, _ask
 from phases_v2.chunking.chunkers import WINDOW_512_128
+from phases_v2.collection_schedules.adapters.secondary.PubmedScheduleSearches import (
+    PubmedScheduleSearches,
+)
 from phases_v2.datasets.row_store import DatasetRowStore
 from phases_v2.datasets.schemas import DATASETS
 from phases_v2.datasets.store import ensure_datasets
@@ -214,6 +218,7 @@ def build_env(
         collection_sources=StoredMemberSources(store.rows, store.storage, catalog),
         renderer=PdfOnly(),
         model_factory=lambda model_id, output_key: model,
+        schedule_searches=PubmedScheduleSearches(lambda: store.publisher),
     )
     enricher = OpenalexService(
         OpenalexDatasetStore(store.dataset), OpenalexCatalog(store.dataset), source=None
@@ -297,12 +302,17 @@ def test_there_is_no_tool_that_deletes_archives_removes_or_disables(env):
             "archive_collection",
             "remove_member",
             "schedules.toggle",
+            "schedules.update",
+            "schedules.delete",
+            "enabled=False",
+            '"enabled": False',
             ".toggle(",
             ".delete(",
-            "resume",
-            "retry",
         ):
             assert call_name not in source, (module.__name__, call_name)
+        # No call to resume or retry anything (resume_backfill too); a
+        # schedule's "waiting_for_retry" count is fine to read.
+        assert not re.search(r"\b(resume|retry)\w*\(", source), module.__name__
 
 
 def test_every_costly_action_is_a_prepare_and_execute_pair(env):
@@ -320,7 +330,7 @@ def test_every_costly_action_is_a_prepare_and_execute_pair(env):
 
 
 def test_a_collection_is_created_from_a_pubmed_search_and_papers_are_added(env):
-    found = call(env, "search_pubmed", query="solitude sleep", max_results=20)
+    found = call(env, "search_pubmed", query="solitude sleep")
     assert found["matches_in_pubmed"] == 2
     assert [p["pmid"] for p in found["papers"]] == ["1", "2"]
 
@@ -821,36 +831,231 @@ def test_downloading_everything_a_search_matches_is_a_full_ingestion(env):
         call(env, "prepare_pubmed_ingestion", search_id=search, which="some")
 
 
-def test_a_schedule_is_created_only_after_a_yes(env):
-    search = call(env, "search_pubmed", query="solitude")["search_id"]
+def test_the_overview_points_to_collection_schedules_and_old_tools_are_gone(env):
+    listed = call(env, "list_downloads_and_enrichments")
+    assert "list_collection_schedules" in listed["schedules"]
+    assert "Collections → (the collection) → Schedules" in listed["schedules"]
+    assert listed["where"] == "Library → Downloads and Library → Enrichment"
+    # The old tools scheduled a saved PubMed search; only collections have
+    # schedules now.
+    old = [n for n in env.tools if "schedule" in n and "pubmed" in n]
+    assert old == []
+    assert {n for n in COSTLY_PAIRS if "schedule" in n} == {
+        "prepare_collection_schedule"
+    }
 
-    prepared = call(
-        env,
-        "prepare_pubmed_schedule",
-        search_id=search,
-        name="Weekly solitude",
-        interval_hours=168,
+
+def schedule_choices(collection_id, **change):
+    return {
+        "collection_id": collection_id,
+        "query": "solitude",
+        "chunker_id": CHUNKER,
+        "prompt_ids": [CLAIMS.prompt_id],
+        "model_id": MODEL,
+        "interval_hours": 168,
+        **change,
+    }
+
+
+def pmc_matches(env, monkeypatch, total):
+    """PubMed Central finds ``total`` papers for any search from now on."""
+    searches = env.pipeline.schedules._schedules._searches
+    monkeypatch.setattr(searches, "count", lambda source: total)
+
+
+def test_a_collection_schedule_is_created_only_after_a_yes(env):
+    collection = collection_with_the_paper(env, "Scheduled sleep")
+    choices = schedule_choices(collection["collection_id"])
+    listed = call(
+        env, "list_collection_schedules", collection_id=collection["collection_id"]
+    )
+    assert listed["schedules"] == []
+
+    prepared = call(env, "prepare_collection_schedule", **choices)
+
+    summary = prepared["summary"]
+    assert "collection “Scheduled sleep”: every week" in summary
+    assert "search PubMed Central for “solitude”" in summary
+    assert "This search finds 2 PubMed Central papers now." in summary
+    assert "Warning" not in summary
+    assert f"Claims (version {CLAIMS.prompt_id[-8:]})" in summary
+    assert MODEL in summary and CHUNKER in summary
+    assert (prepared["pmc_papers"], prepared["above_warning_limit"]) == (2, False)
+
+    token = prepared["confirmation_token"]
+    with pytest.raises(ConfirmationRefused, match="has not answered yet"):
+        call(env, "create_collection_schedule", confirmation_token=token, **choices)
+    listed = call(
+        env, "list_collection_schedules", collection_id=collection["collection_id"]
+    )
+    assert listed["schedules"] == [], "preparing creates nothing"
+
+    user_says(env, "t2")
+    created = call(
+        env, "create_collection_schedule", confirmation_token=token, **choices
     )
 
-    assert "every week, and download the new papers" in prepared["summary"]
-    schedules = call(env, "list_downloads_and_enrichments")["schedules"]
+    assert created["created"] is True
+    assert created["where"] == "Collections → Scheduled sleep → Schedules"
+    [schedule] = call(
+        env, "list_collection_schedules", collection_id=collection["collection_id"]
+    )["schedules"]
+    assert schedule["schedule_id"] == created["schedule_id"]
+    assert (schedule["query"], schedule["how_often"]) == ("solitude", "every week")
+    # The pinned versions, as stored.
+    assert schedule["prompt_ids"] == [CLAIMS.prompt_id]
+    assert schedule["prompts"] == [f"Claims (version {CLAIMS.prompt_id[-8:]})"]
+    assert (schedule["enabled"], schedule["status"]) == (True, "idle")
+    assert (schedule["owner"], schedule["you_can_change"]) == ("you", True)
+    stored = env.pipeline.schedules.list(
+        collection["collection_id"], Actor.user(**ADA)
+    )[0]
+    assert stored["owner_id"] == ADA["user_id"]
+
+    with pytest.raises(ConfirmationRefused, match="already used"):
+        call(env, "create_collection_schedule", confirmation_token=token, **choices)
+
+
+@pytest.mark.parametrize(
+    "token, change, refusal",
+    [
+        ("", {}, "No confirmation token"),
+        ("made-up", {}, "not one this assistant issued"),
+        (None, {"query": "loneliness"}, "different action or different"),
+        (None, {"interval_hours": 24}, "different action or different"),
+        (None, {"model_id": DECLARED_MODELS[1].model_id}, "different action"),
+    ],
+)
+def test_a_collection_schedule_without_a_valid_matching_token_is_refused(
+    env, token, change, refusal
+):
+    collection = collection_with_the_paper(env)
+    choices = schedule_choices(collection["collection_id"])
+    prepared = call(env, "prepare_collection_schedule", **choices)
+    user_says(env, "t2")
+
+    with pytest.raises(ConfirmationRefused, match=refusal):
+        call(
+            env,
+            "create_collection_schedule",
+            confirmation_token=prepared["confirmation_token"]
+            if token is None
+            else token,
+            **dict(choices, **change),
+        )
+    listed = call(
+        env, "list_collection_schedules", collection_id=collection["collection_id"]
+    )
+    assert listed["schedules"] == []
+
+
+def test_above_1000_papers_the_summary_warns_and_the_yes_accepts_it(env, monkeypatch):
+    collection = collection_with_the_paper(env, "Big search")
+    choices = schedule_choices(collection["collection_id"], query="suicide")
+    pmc_matches(env, monkeypatch, 44_260)
+
+    prepared = call(env, "prepare_collection_schedule", **choices)
+
+    assert "This search finds 44,260 PubMed Central papers now." in prepared["summary"]
+    assert "Warning: this is more than 1,000 papers." in prepared["summary"]
+    assert prepared["above_warning_limit"] is True
     user_says(env, "t2")
     created = call(
         env,
-        "create_pubmed_schedule",
+        "create_collection_schedule",
         confirmation_token=prepared["confirmation_token"],
-        search_id=search,
-        name="Weekly solitude",
-        interval_hours=168,
+        **choices,
     )
-    after = call(env, "list_downloads_and_enrichments")["schedules"]
-    assert len(after) == len(schedules) + 1
-    schedule = {s["schedule_id"]: s for s in after}[created["schedule_id"]]
-    assert (schedule["how_often"], schedule["enabled"]) == ("every week", True)
-    with pytest.raises(ValueError, match="interval_hours"):
+    assert created["pmc_papers"] == 44_260
+    [schedule] = call(
+        env, "list_collection_schedules", collection_id=collection["collection_id"]
+    )["schedules"]
+    assert schedule["query"] == "suicide"
+
+
+def test_a_search_that_passes_1000_papers_before_the_yes_needs_a_new_one(
+    env, monkeypatch
+):
+    collection = collection_with_the_paper(env)
+    choices = schedule_choices(collection["collection_id"])
+    prepared = call(env, "prepare_collection_schedule", **choices)
+    pmc_matches(env, monkeypatch, 1_001)
+    user_says(env, "t2")
+
+    with pytest.raises(ConfirmationRefused, match="changed after it was prepared"):
         call(
-            env, "prepare_pubmed_schedule", search_id=search, name="x", interval_hours=2
+            env,
+            "create_collection_schedule",
+            confirmation_token=prepared["confirmation_token"],
+            **choices,
         )
+    listed = call(
+        env, "list_collection_schedules", collection_id=collection["collection_id"]
+    )
+    assert listed["schedules"] == []
+
+
+def test_others_read_a_collection_s_schedules_but_cannot_add_one(env):
+    collection = collection_with_the_paper(env, "Ada's schedules")
+    choices = schedule_choices(collection["collection_id"])
+    prepared = call(env, "prepare_collection_schedule", **choices)
+    user_says(env, "t2")
+    call(
+        env,
+        "create_collection_schedule",
+        confirmation_token=prepared["confirmation_token"],
+        **choices,
+    )
+
+    act_as(env, BEA)
+    [schedule] = call(
+        env, "list_collection_schedules", collection_id=collection["collection_id"]
+    )["schedules"]
+    assert (schedule["owner"], schedule["you_can_change"]) == ("Ada Example", False)
+    with pytest.raises(NotAllowed):
+        call(env, "prepare_collection_schedule", **choices)
+
+
+def test_a_full_collection_gets_no_schedule_offer(env, monkeypatch):
+    collection = collection_with_the_paper(env, "Full")
+    monkeypatch.setattr("phases_v2.app.app_resources.MAX_MEMBERS", 1)
+
+    with pytest.raises(ValueError, match="at most 1 members"):
+        call(
+            env,
+            "prepare_collection_schedule",
+            **schedule_choices(collection["collection_id"]),
+        )
+    assert env.actions._guard._pending == {}, "no token is issued"
+
+
+def test_one_paper_is_said_in_the_singular(env, monkeypatch):
+    collection = collection_with_the_paper(env)
+    pmc_matches(env, monkeypatch, 1)
+    prepared = call(
+        env,
+        "prepare_collection_schedule",
+        **schedule_choices(collection["collection_id"]),
+    )
+    assert "This search finds 1 PubMed Central paper now." in prepared["summary"]
+
+
+def test_collection_schedule_refusals_are_plain(env):
+    collection = collection_with_the_paper(env)
+    with pytest.raises(ValueError, match="interval_hours must be 24"):
+        call(
+            env,
+            "prepare_collection_schedule",
+            **schedule_choices(collection["collection_id"], interval_hours=1),
+        )
+    with pytest.raises(ValueError, match="PubMed query"):
+        call(
+            env,
+            "prepare_collection_schedule",
+            **schedule_choices(collection["collection_id"], query="  "),
+        )
+    with pytest.raises(LookupError):
+        call(env, "list_collection_schedules", collection_id="no-such-collection")
 
 
 def test_openalex_enrichment_is_queued_only_after_a_yes(env):

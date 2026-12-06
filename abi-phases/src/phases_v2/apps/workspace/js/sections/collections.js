@@ -11,6 +11,7 @@
 // results opened. The list shows your own collections unless Everyone's is chosen.
 
 import { phases, pubmed } from '../api.js';
+import { createSchedules, template as schedulesTemplate } from './collection_schedules.js';
 import {
   $, EVERYONE, MINE, action, emptyRow, emptyState, esc, fill, formatDate, helpHref, learnMore, message, ownerFilter, ownerLabel,
   plural, shownFor, statusPill, tableHtml,
@@ -103,6 +104,7 @@ const template = () => `
         <div class="card-head"><h2>Members</h2>${learnMore('collections', 'members', 'Members')}</div>
         ${tableHtml('col-members', ['Type', 'Member', 'Papers', 'Actions'], 'Collection members')}
       </section>
+      ${schedulesTemplate()}
       <section class="card">
         <div class="card-head"><h2>Papers</h2><div class="row">${learnMore('collections', 'papers', 'paper states')}<button id="col-refresh" type="button">Refresh</button></div></div>
         <p id="col-papers-summary" class="msg" role="status"></p>
@@ -129,7 +131,7 @@ export function create(root, ctx) {
   root.innerHTML = template();
   const state = {
     collections: [], locations: [], pubmedQueries: [], loaded: false, owner: MINE,
-    collectionId: '', current: '', detail: null, detailVersion: 0,
+    collectionId: '', current: '', detail: null, detailVersion: 0, active: false,
     // A new collection's additions, sent when it is created.
     draft: { members: [], files: [] },
   };
@@ -139,6 +141,8 @@ export function create(root, ctx) {
   const open = () => (state.detail?.collection_id === state.collectionId && state.detail) || saved();
   const readOnly = () => Boolean(state.collectionId) && !changeable(open());
   $('col-owner').value = MINE;
+  // The Schedules card of a saved collection.
+  const schedules = createSchedules(ctx, { collectionId: () => state.collectionId, readOnly, active: () => state.active });
 
   function refuseIfReadOnly() {
     if (readOnly()) throw new Error(open()?.read_only_reason || 'Only this collection’s owner can change it.');
@@ -156,6 +160,7 @@ export function create(root, ctx) {
     else if (locked) message('col-owner-line', `Read-only: ${collection.read_only_reason || 'only its owner changes it.'}`, 'warn');
     else if (collection.owned_by_you) message('col-owner-line', 'You own this collection: only you change it.');
     else message('col-owner-line', 'Shared collection: everyone can change it.');
+    schedules.render();
   }
   // ---- Lists ----
 
@@ -345,7 +350,7 @@ export function create(root, ctx) {
     message('col-add-message');
     message('col-upload-message');
     renderCollections();
-    return loadDetail();
+    return Promise.all([loadDetail(), schedules.open()]);
   }
 
   // `items` are [{ command, label }]; `labels` name them in messages.
@@ -654,13 +659,17 @@ export function create(root, ctx) {
   // so anything created elsewhere is there, and an open draft is kept. Within the
   // section, following a link to what is already open (New, or a list item) re-renders it.
   async function show(route, { entering = false } = {}) {
+    state.active = true;
     const id = route.parts[0] || '';
     if (!state.loaded || entering) {
       try { await reload(); } catch (error) { message('col-message', `Could not load collections: ${error.message}`, 'bad'); if (!state.loaded) return; }
     }
     // The sidebar link has no id: come back to what was open, draft included.
     if (!id && state.current) { ctx.replace(ctx.href('collections', [state.current])); return; }
-    if (entering && state.current && id === state.current) { if (state.collectionId) await loadDetail(); return; }
+    if (entering && state.current && id === state.current) {
+      if (state.collectionId) await Promise.all([loadDetail(), schedules.loadChoices(true), schedules.load()]);
+      return;
+    }
     state.current = id || '';
     await select(id);
     if (!id) state.current = state.collectionId || 'new';
@@ -670,14 +679,14 @@ export function create(root, ctx) {
   async function refresh() {
     try {
       await reload();
-      if (state.collectionId) await loadDetail();
+      if (state.collectionId) await Promise.all([loadDetail(), schedules.load()]);
     } catch (error) {
       message('col-message', `Could not refresh collections: ${error.message}`, 'bad');
     }
   }
 
   return {
-    show, hide() {}, refresh, state,
+    show, hide() { state.active = false; }, refresh, state, schedules,
     // Called from Library ("Add to collection").
     addToCollection,
     actions: {

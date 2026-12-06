@@ -14,6 +14,18 @@ PARTITIONS_PER_RUN = 20
 TERMINAL_REQUESTS = {"succeeded", "partial", "failed"}
 
 
+def halves(interval: dict) -> list[dict]:
+    """Split a PMID range that has too many matches for one ESearch call."""
+    lower, upper = interval["lower"], interval["upper"]
+    if lower >= upper:
+        raise AcquisitionError("PubMed returned an unsplittable result set")
+    midpoint = (lower + upper) // 2
+    return [
+        {"lower": lower, "upper": midpoint},
+        {"lower": midpoint + 1, "upper": upper},
+    ]
+
+
 class PubmedBackfills:
     def __init__(self, publisher: PubmedService):
         self.publisher = publisher
@@ -28,9 +40,9 @@ class PubmedBackfills:
                 "backfill_id": str(uuid4()),
                 "source_query_id": query["query_id"],
                 "query_id": str(uuid4()),
+                # The source lists PMC matches only, with no result limit.
                 "search": {
-                    k: query[k]
-                    for k in ("query", "start_date", "end_date", "sort", "max_results")
+                    k: query[k] for k in ("query", "start_date", "end_date", "sort")
                 },
                 "status": "pending",
                 "created_at": now(),
@@ -199,15 +211,7 @@ class PubmedBackfills:
                         row["search"], interval["lower"], interval["upper"], BATCH_SIZE
                     )
                     if count > BATCH_SIZE:
-                        if interval["lower"] >= interval["upper"]:
-                            raise AcquisitionError(
-                                "PubMed returned an unsplittable result set"
-                            )
-                        midpoint = (interval["lower"] + interval["upper"]) // 2
-                        row["ranges"][:1] = [
-                            {"lower": interval["lower"], "upper": midpoint},
-                            {"lower": midpoint + 1, "upper": interval["upper"]},
-                        ]
+                        row["ranges"][:1] = halves(interval)
                         row = self._checkpoint(row)
                         continue
                     if count != len(ids) or len(ids) != len(set(ids)):

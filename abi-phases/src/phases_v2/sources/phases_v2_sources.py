@@ -10,15 +10,24 @@ from phases_v2.sql import literal
 
 
 def submit_with_manifest(
-    rows, requests, *, contract, source_id, artifacts, location, **choices
+    rows,
+    requests,
+    *,
+    contract,
+    source_id,
+    artifacts,
+    location,
+    request_id=None,
+    **choices,
 ):
     """Record the exact artifacts a request reads, then the request itself.
 
     The manifest is written first, so the orchestrator never sees a pending
     request without it. ``contract`` names the manifest message that
     validates it; ``location`` is the request's ``dataset:`` source marker.
+    ``request_id`` is a new id when not given.
     """
-    request_id = str(uuid4())
+    request_id = request_id or str(uuid4())
     manifest = validate_command(
         contract,
         {

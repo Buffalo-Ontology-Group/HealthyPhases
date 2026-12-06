@@ -17,7 +17,7 @@ from phases_v2.assistant.workspace import WorkspaceActions
 COSTLY_PAIRS = {
     "prepare_run": "queue_run",
     "prepare_pubmed_ingestion": "queue_pubmed_ingestion",
-    "prepare_pubmed_schedule": "create_pubmed_schedule",
+    "prepare_collection_schedule": "create_collection_schedule",
     "prepare_openalex_enrichment": "queue_openalex_enrichment",
 }
 
@@ -43,7 +43,7 @@ def build_tools(actions: WorkspaceActions) -> list[BaseTool]:
     def list_pubmed_searches() -> dict[str, Any]:
         """Saved PubMed searches, newest first, with how many papers each
         matched and how many are downloaded. A search_id is what collections,
-        downloads, schedules and enrichment take."""
+        downloads and enrichment take."""
         return actions.list_pubmed_searches()
 
     @tool
@@ -94,9 +94,19 @@ def build_tools(actions: WorkspaceActions) -> list[BaseTool]:
 
     @tool
     def list_downloads_and_enrichments() -> dict[str, Any]:
-        """Recent PubMed downloads and full ingestions, scheduled searches, and
-        OpenAlex enrichments, with their status."""
+        """Recent PubMed downloads and full ingestions, and OpenAlex
+        enrichments, with their status. Schedules belong to collections: use
+        list_collection_schedules."""
         return actions.list_downloads_and_enrichments()
+
+    @tool
+    def list_collection_schedules(collection_id: str) -> dict[str, Any]:
+        """The schedules of one collection. Each searches PubMed Central for a
+        query every day or every week, adds the new papers to the collection,
+        and runs the pipeline with its chunker, pinned prompt versions and
+        model. Shows each one's state, next run, last run (matches, papers
+        added, downloads, papers waiting for retry, pipeline run) and error."""
+        return actions.list_collection_schedules(collection_id)
 
     @tool
     def list_run_configurations(owner: str = "all") -> dict[str, Any]:
@@ -159,15 +169,15 @@ def build_tools(actions: WorkspaceActions) -> list[BaseTool]:
     @tool
     def search_pubmed(
         query: str,
-        max_results: int = 100,
         start_date: str = "",
         end_date: str = "",
         sort: str = "relevance",
     ) -> dict[str, Any]:
-        """Search PubMed and save the search with up to max_results (1-1000)
-        papers previewed. Downloads nothing. Dates are YYYY-MM-DD; sort is
-        "relevance" or "pub_date". Returns the search_id."""
-        return actions.search_pubmed(query, max_results, start_date, end_date, sort)
+        """Search PubMed Central (PMC) papers only, with no result limit. Saves
+        the search with the first 100 matches previewed and the total match
+        count. Downloads nothing. Dates are YYYY-MM-DD; sort is "relevance" or
+        "pub_date". Returns the search_id."""
+        return actions.search_pubmed(query, start_date, end_date, sort)
 
     @tool
     def create_collection(
@@ -336,31 +346,59 @@ def build_tools(actions: WorkspaceActions) -> list[BaseTool]:
         )
 
     @tool
-    def prepare_pubmed_schedule(
-        search_id: str,
-        name: str,
+    def prepare_collection_schedule(
+        collection_id: str,
+        query: str,
+        chunker_id: str,
+        prompt_ids: list[str],
+        model_id: str,
         interval_hours: int = 24,
-        download_new_papers: bool = True,
+        start_date: str = "",
+        end_date: str = "",
     ) -> dict[str, Any]:
-        """Step 1 of scheduling a saved PubMed search to run again every 1, 24
-        or 168 hours, downloading the new papers it finds unless told not to.
-        Returns a summary and a confirmation token. Creates nothing."""
-        return actions.prepare_pubmed_schedule(
-            search_id, name, interval_hours, download_new_papers
+        """Step 1 of adding a schedule to a collection: every 24 hours (every
+        day) or 168 hours (every week), search PubMed Central for query (dates
+        YYYY-MM-DD, optional), add the new papers to the collection, download
+        their PDFs and run the pipeline with this chunker, these prompt
+        versions (pinned) and this model. Counts the PMC papers the search
+        finds now, with a warning above 1,000. Returns a summary and a
+        confirmation token. Creates nothing."""
+        return actions.prepare_collection_schedule(
+            collection_id,
+            query,
+            chunker_id,
+            prompt_ids,
+            model_id,
+            interval_hours,
+            start_date,
+            end_date,
         )
 
     @tool
-    def create_pubmed_schedule(
+    def create_collection_schedule(
         confirmation_token: str,
-        search_id: str,
-        name: str,
+        collection_id: str,
+        query: str,
+        chunker_id: str,
+        prompt_ids: list[str],
+        model_id: str,
         interval_hours: int = 24,
-        download_new_papers: bool = True,
+        start_date: str = "",
+        end_date: str = "",
     ) -> dict[str, Any]:
-        """Step 2: create the schedule prepared with prepare_pubmed_schedule,
-        with its token and the same parameters. Only after the user said yes."""
-        return actions.create_pubmed_schedule(
-            confirmation_token, search_id, name, interval_hours, download_new_papers
+        """Step 2: add the schedule prepared with prepare_collection_schedule,
+        with its token and the same parameters. Only after the user said yes;
+        that yes also accepts the warning above 1,000 papers."""
+        return actions.create_collection_schedule(
+            confirmation_token,
+            collection_id,
+            query,
+            chunker_id,
+            prompt_ids,
+            model_id,
+            interval_hours,
+            start_date,
+            end_date,
         )
 
     @tool
@@ -393,6 +431,7 @@ def build_tools(actions: WorkspaceActions) -> list[BaseTool]:
         list_runs,
         get_run,
         list_downloads_and_enrichments,
+        list_collection_schedules,
         list_run_configurations,
         list_papers,
         get_paper_results,
@@ -410,8 +449,8 @@ def build_tools(actions: WorkspaceActions) -> list[BaseTool]:
         queue_run,
         prepare_pubmed_ingestion,
         queue_pubmed_ingestion,
-        prepare_pubmed_schedule,
-        create_pubmed_schedule,
+        prepare_collection_schedule,
+        create_collection_schedule,
         prepare_openalex_enrichment,
         queue_openalex_enrichment,
     ]

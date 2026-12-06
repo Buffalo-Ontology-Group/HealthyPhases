@@ -67,6 +67,22 @@ def test_pending_lists_only_what_has_not_started(store):
     assert [r.request_id for r in store.pending()] == [second.request_id]
 
 
+def test_active_lists_pending_and_running_requests_only(store):
+    running = _submit(store)
+    pending = _submit(store)
+    done = _submit(store)
+    failed = _submit(store)
+    start(store, running.request_id, run_id="run-1")
+    start(store, done.request_id, run_id="run-2")
+    finish(store, done.request_id)
+    mark_failed(store, failed.request_id, "broken")
+
+    assert [r.request_id for r in store.active()] == [
+        running.request_id,
+        pending.request_id,
+    ]
+
+
 def test_the_lifecycle_is_persisted_not_just_returned(store):
     request = _submit(store)
 

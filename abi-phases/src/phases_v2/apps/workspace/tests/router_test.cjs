@@ -12,7 +12,7 @@ test('routes name a section, its parts and its parameters', async () => {
   assert.equal(search.section, 'search');
   assert.equal(search.params.get('q'), 'being alone');
   assert.deepEqual(search.params.getAll('prompt'), ['a', 'b']);
-  assert.deepEqual(parse('#/library/schedules?query=q1').parts, ['schedules']);
+  assert.deepEqual(parse('#/library/search?query=q1').parts, ['search']);
 });
 
 test('an empty or unknown route opens the overview', async () => {
@@ -59,12 +59,12 @@ test('the router reports every hash change and remembers the route for the sessi
 });
 
 test('opening the app without a hash restores the last route, so a Nexus reload keeps the user there', async () => {
-  const dom = install({ hash: '', session: { 'healthyphases.workspace.route': '#/library/schedules' } });
+  const dom = install({ hash: '', session: { 'healthyphases.workspace.route': '#/library/downloads' } });
   const { createRouter } = await load('router.js');
   const seen = [];
   createRouter((route) => seen.push([route.section, ...route.parts])).start();
-  assert.equal(dom.location.hash, '#/library/schedules');
-  assert.deepEqual(seen, [['library', 'schedules']]);
+  assert.equal(dom.location.hash, '#/library/downloads');
+  assert.deepEqual(seen, [['library', 'downloads']]);
 });
 
 test('a deep link wins over the remembered route', async () => {

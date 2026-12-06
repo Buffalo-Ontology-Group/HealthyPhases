@@ -30,7 +30,7 @@ def setup(count=450, store=None):
     publisher = PubmedService(
         store or MemoryStore(), RangeSource(count), MemoryStorage()
     )
-    query = publisher.search({"query": "solitude", "max_results": 1})["query"]
+    query = publisher.search({"query": "solitude"})["query"]
     backfills = PubmedBackfills(publisher)
     row = backfills.create({"query_id": query["query_id"]})
     return publisher, backfills, row
@@ -305,3 +305,28 @@ def test_whole_range_mismatch_is_visible_instead_of_truncating(monkeypatch):
         advance(publisher, backfills, row)
     assert not publisher.store.rows("run_requests")
     assert backfills.list()[0]["status"] == "failed"
+
+
+def test_full_ingestion_of_an_old_search_has_no_result_limit():
+    publisher = PubmedService(MemoryStore(), RangeSource(450), MemoryStorage())
+    old = {
+        "query_id": str(uuid4()),
+        "query": "solitude",
+        "start_date": "",
+        "end_date": "",
+        "sort": "relevance",
+        "max_results": 100,
+        "total": 890,
+        "created_at": "2026-09-17T10:00:00+00:00",
+        "contract_version": 1,
+    }
+    publisher.store.save("queries", [old])
+    backfills = PubmedBackfills(publisher)
+    row = backfills.create({"query_id": old["query_id"]})
+    assert row["search"]["max_results"] == 0
+    while row["status"] not in ("succeeded", "partial", "failed"):
+        row = advance(publisher, backfills, row)
+        if row["status"] == "waiting":
+            publisher.execute(row["current_request_id"], str(uuid4()))
+    assert row["discovered"] == 450
+    assert publisher.store.member_count(row["query_id"]) == 450

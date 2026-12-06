@@ -107,6 +107,8 @@ Namespace `phases_v2`. Every one is keyed and written only with `mode="upsert"`.
 | `paper_paths` | storage path a paper was read from | `path` |
 | `source_manifests` | exact artifacts a manifest-sourced request reads | `request_id` |
 | `app_users` | person who used the app, named as Nexus names them | `user_id` |
+| `collection_schedules` | schedule of a collection, as the user chose it | `schedule_id` |
+| `collection_schedule_states` | where a schedule is in its run cycle, and its last results | `schedule_id` |
 
 `prompts`, `paper_collections` and `pipelines` carry an `owner_id`, and `run_requests` a
 `requested_by`: see [Owners](#owners).
@@ -192,6 +194,7 @@ phases_v2/
 ├── requests/               #  │
 ├── search/                 # ─┘ reverse search: semantic + keyword, over extracted_items
 ├── paper_collections/      # collections of papers and resolving one into exact documents
+├── collection_schedules/   # daily or weekly PubMed ingestion and Phase v2 runs of a collection
 ├── prompts/                # templates declared in code + their text
 ├── playground/             # trying a prompt on a few chunks of one paper; writes nothing
 ├── models/                 # the models a run may use
@@ -242,6 +245,7 @@ phases_v2_run_extraction     phases_v2_full_pipeline
     config:
       papers_root: "phases_v2"   # object-storage prefix papers are read from
       openai_api_key: "{{ secret.OPENAI_API_KEY }}"
+      schedule_disk_path: "storage"  # schedules stop below 5 GB free on this disk
 ```
 
 `papers_root` matters: the object-storage root is shared with every other module, so scanning it
@@ -683,6 +687,67 @@ up to 20 item IDs/errors), left untouched, and retried by later runs. The backfi
 never rewrites source extractions or calls a model. API startup only creates the
 empty dataset; it does not run a potentially large backfill during startup.
 
+## Collection schedules
+
+A schedule belongs to a collection. It has a source (a PubMed query and optional
+publication dates; PubMed Central papers only, with no limit), a process (chunker, prompt
+versions and model) and a frequency (every 24 or every 168 hours). The rules are in
+`collection_schedules/domain.py` and `collection_schedules/cycle.py`, behind ports; the
+adapters wrap Dagster, the datasets, the PubMed module and the app's collections.
+
+Routes, under `/phases_v2/api/collections/{collection_id}/schedules`:
+
+- `GET` lists the schedules with their state, last results and `next_run_at`. Anyone signed
+  in reads them; `can_change` says whether the caller may change them.
+- `POST .../count` with `{query, start_date, end_date}` gives the PMC match count now.
+- `POST` with `{source, process, interval_hours, enabled?, accept_large?}` adds a schedule.
+  Above 1,000 PMC matches the answer is a 409 with `{message, matches, limit}` until the
+  request has `accept_large: true`. The source becomes a tracked saved search, which joins
+  the collection as a `pubmed_query` member. The first run is due at once.
+- `PATCH .../{schedule_id}` with `{process?, interval_hours?, enabled?}` changes them. The
+  source does not change: delete the schedule and add a new one. A new process records
+  `process_changed_at`; the same prompts in another order are the same process.
+- `DELETE .../{schedule_id}` removes the schedule. The member and its papers stay.
+
+Only who may change the collection adds, changes or deletes its schedules. A PubMed error
+is a 502 with its reason. An archived collection's schedules stop.
+
+In the app, a saved collection's page has a **Schedules** card: the list, with each
+schedule's search, frequency, process (chunker, each prompt with its pinned version, model),
+state, next run, last run and its Phase v2 run; **Turn off** / **Turn on**, **Edit**
+(frequency and process, with a warning when the process changes) and **Delete**; and
+**Add a schedule**, which counts the PMC matches and asks for **I accept** above 1,000.
+Someone else's collection shows the card read-only. The Assistant lists a collection's
+schedules and adds one after a yes (see [The Assistant](#the-assistant)).
+
+The sensor `phases_v2_collection_schedule_sensor` moves one schedule at a time through its
+run, and keeps the state in `collection_schedule_states`: no job waits in a loop.
+
+1. Due: below 5 GB free on `schedule_disk_path`, the run fails and downloads nothing.
+   Else the job `phases_v2_collection_schedule_refresh` refreshes the saved search: it adds
+   the new PMC matches and queues downloads, never again within 30 days for a paper with
+   no PDF.
+2. When those download requests end, there is new work if no scheduled run completed yet,
+   if the process changed since the last completed run was queued, or if the collection
+   holds papers that the last completed run did not read (its source manifest). A failed
+   run is not completed; a run with some failed chunks is.
+3. With new work, when no Phase v2 request is pending or running (from any source), it
+   queues `submit_collection_run` with the pinned process, requested by the schedule's
+   owner, and follows that request to its end.
+
+Every error (PubMed, model, a collection above 10,000 papers, the disk, a lost Dagster run,
+a saved search deleted in the Library) puts the schedule in `failed` with a plain message;
+the next run is one interval after the start of this one. An unexpected error while a step
+only reads (for example a slow DuckLake) is logged and keeps the state, so the next tick
+tries again and the schedule keeps following its work.
+
+A Dagster run is lost when it is STARTED (or CANCELING) but started before the `dagster`
+container did (a deploy recreates the container and stops its runs), or when it ended more
+than 5 minutes ago while its work is still pending or running (its own result and the
+failure sensors go first). Queued runs are never lost: the run queue keeps them across a
+deploy. The request of a lost run is marked failed, so that nothing waits for it; a request
+that ended meanwhile keeps its end.
+
 ## Owners
 
 Each researcher keeps their own prompts and collections, and everyone can still see and
@@ -774,7 +839,7 @@ Search app; their HTTP APIs are unchanged. Its sections, in the left navigation:
 - **Overview**: the workflow in four steps (collect papers, prepare prompts, run, explore
   results) with live counts and links into each section.
 - **Library**: PubMed search and ingestion, the paper library with its OpenAlex filters,
-  downloads (ingestion requests and full ingestions), scheduled searches and OpenAlex
+  downloads (ingestion requests and full ingestions) and OpenAlex
   enrichment. See [`../pubmed/README.md`](../pubmed/README.md) and
   [`../openalex/README.md`](../openalex/README.md).
 - **Collections**: sets of papers gathered four ways, on one screen: PDFs uploaded into
@@ -786,7 +851,9 @@ Search app; their HTTP APIs are unchanged. Its sections, in the left navigation:
   The list shows the user's own collections, or everyone's (**Show**), each with its owner;
   someone else's collection opens read-only, with running, results and search still open.
   Library rows with a downloaded PDF, and whole saved searches, have **Add to collection**.
-  Storage folders can still be created and uploaded into from this page.
+  Storage folders can still be created and uploaded into from this page. Its
+  **Schedules** card adds, edits, turns on or off and deletes the collection's
+  [schedules](#collection-schedules).
 - **Prompts**: browse full prompt text, create prompts, and save edits as
   new versions. Prompt text must contain `{chunk_text}` and use one of the supported
   extraction output schemas. Old versions remain selectable and resolvable by workers.
@@ -814,7 +881,7 @@ Search app; their HTTP APIs are unchanged. Its sections, in the left navigation:
   [`apps/workspace/README.md`](apps/workspace/README.md), "Help").
 
 Every section has a deep link (`#/runs/<request_id>`, `#/search?q=...&mode=keyword`,
-`#/library/schedules`, ...), and the last route comes back when Nexus reloads the app.
+`#/library/downloads`, ...), and the last route comes back when Nexus reloads the app.
 The open section re-reads its data whenever the app becomes visible or regains focus, so
 changes made elsewhere appear. There is no build step: `index.html` loads ES modules from
 `js/` through relative imports, which Nexus serves next to it under
@@ -968,8 +1035,8 @@ services when those modules are loaded. It never calls the HTTP API.
 
 - **Reads** collections with their members and papers, saved PubMed searches and the
   library, prompts and versions, models and chunkers, runs and their counts, PubMed
-  downloads, schedules and enrichments, saved configurations, papers and a paper's
-  results, and searches findings by meaning or keyword.
+  downloads, schedules and enrichments, a collection's schedules, saved configurations,
+  papers and a paper's results, and searches findings by meaning or keyword.
 - **Acts freely**: searches PubMed (saving the search), creates a collection, renames or
   describes it, adds members, saves a version of the user's own prompt, duplicates any
   prompt into one of the user's own, tries a prompt (at most 10 chunks, writing nothing)
@@ -979,10 +1046,12 @@ services when those modules are loaded. It never calls the HTTP API.
   `owner="mine"` for "my prompts", "my collections", "my runs" or "my configurations".
 - **Acts after a yes**: queuing a run on a collection, downloading a PubMed search's
   papers (previewed ones, or all it matches as a full ingestion), creating a PubMed
-  schedule and queuing OpenAlex enrichment. Each is a `prepare_*` tool, which checks what
+  schedule, adding a schedule to a collection and queuing OpenAlex enrichment. Each is a
+  `prepare_*` tool, which checks what
   queuing would check and returns a plain summary with a token, and a `queue_*` or
   `create_*` tool, which needs that token with the same parameters.
-- **Never** deletes, archives, removes a member or turns a schedule off: no tool does.
+- **Never** deletes, archives, removes a member, or turns off or edits a schedule: no
+  tool does.
   It has only these tools; the default agent tools (files, commands) are off.
 
 `assistant/confirmations.py` enforces the yes. A token is single-use, expires after ten
@@ -995,7 +1064,9 @@ turn that prepared it: the agent records the latest user message around its tool
 action covers can change after it was prepared, the token is also bound to it: a run to
 the exact papers the collection resolved to (`PipelineAppService.collection_run_scope`,
 also used to submit that same resolution), a previewed download to its PMIDs (passed to
-the publisher by name), an enrichment to its paper count. If that changed, the action is
+the publisher by name), an enrichment to its paper count, a collection schedule to whether
+its search finds more than 1,000 PMC papers (the yes accepts that warning, and only that
+one). If that changed, the action is
 prepared again. Tokens live in the API process, which is a single one; a restart only
 means preparing again. A queued run records the user's Nexus id as `requested_by`, as the
 app does; PubMed downloads,

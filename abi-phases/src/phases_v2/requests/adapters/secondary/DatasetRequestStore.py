@@ -7,6 +7,7 @@ from collections.abc import Collection
 from phases_v2.ports import RowStore
 from phases_v2.requests.interfaces import (
     PENDING,
+    RUNNING,
     RequestNotFound,
     RunRequest,
 )
@@ -56,6 +57,14 @@ class DatasetRequestStore:
         rows = self._rows.query(
             f"SELECT {_COLUMNS} FROM run_requests "  # nosec B608
             f"WHERE status = {literal(PENDING)} ORDER BY requested_at"
+        )
+        return [_to_request(row) for row in rows]
+
+    def active(self) -> list[RunRequest]:
+        rows = self._rows.query(
+            f"SELECT {_COLUMNS} FROM run_requests "  # nosec B608
+            f"WHERE status IN ({literal(PENDING)}, {literal(RUNNING)}) "
+            "ORDER BY requested_at"
         )
         return [_to_request(row) for row in rows]
 

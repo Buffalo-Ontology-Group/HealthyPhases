@@ -35,6 +35,11 @@ from phases_v2.app.adapters.primary.SearchAPI import csv_document
 from phases_v2.app.contracts.pipeline_validation import validate_message
 from phases_v2.app.pipeline_management import MAX_UPLOAD_BYTES, ManagementUnavailable
 from phases_v2.app.service import PipelineAppService
+from phases_v2.collection_schedules.interfaces import (
+    LARGE_SOURCE,
+    LargeSource,
+    SourceUnavailable,
+)
 from phases_v2.ownership import SYSTEM, Actor, IdentityUnavailable, NotAllowed
 from phases_v2.requests.interfaces import RequestNotFound
 
@@ -298,6 +303,78 @@ def build_router(
     def archive_collection(collection_id: str, actor: Actor = Depends(caller)):
         management_call(service.resources.archive_collection, collection_id, actor)
         return {"archived": True}
+
+    # -- schedules of a collection ------------------------------------------
+    # Who may change the collection adds, changes and deletes its schedules;
+    # everyone else reads them.
+
+    def schedule_call(operation, *args, **kwargs):
+        try:
+            return management_call(operation, *args, **kwargs)
+        except HTTPException as failed:
+            cause = failed.__cause__
+            if isinstance(cause, LargeSource):
+                # The page asks the user to accept the warning, then sends
+                # the same schedule again with ``accept_large``.
+                raise HTTPException(
+                    status_code=409,
+                    detail={
+                        "message": str(cause),
+                        "matches": cause.matches,
+                        "limit": LARGE_SOURCE,
+                    },
+                ) from cause
+            if isinstance(cause, SourceUnavailable):
+                raise HTTPException(
+                    status_code=502,
+                    detail=f"PubMed is not available: {cause}",
+                ) from cause
+            raise
+
+    @router.get("/collections/{collection_id}/schedules")
+    def collection_schedules(collection_id: str, actor: Actor = Depends(caller)):
+        return {
+            "schedules": schedule_call(service.schedules.list, collection_id, actor)
+        }
+
+    @router.post(
+        "/collections/{collection_id}/schedules/count",
+        dependencies=[Depends(require_abi_api_token)],
+    )
+    def count_schedule_source(
+        collection_id: str, body: dict, actor: Actor = Depends(caller)
+    ):
+        """The PubMed Central matches of a source now, before a schedule is added."""
+        return schedule_call(service.schedules.count, collection_id, body, actor)
+
+    @router.post(
+        "/collections/{collection_id}/schedules",
+        status_code=201,
+        dependencies=[Depends(require_abi_api_token)],
+    )
+    def create_schedule(collection_id: str, body: dict, actor: Actor = Depends(caller)):
+        return schedule_call(service.schedules.create, collection_id, body, actor)
+
+    @router.patch(
+        "/collections/{collection_id}/schedules/{schedule_id}",
+        dependencies=[Depends(require_abi_api_token)],
+    )
+    def update_schedule(
+        collection_id: str, schedule_id: str, body: dict, actor: Actor = Depends(caller)
+    ):
+        return schedule_call(
+            service.schedules.update, collection_id, schedule_id, body, actor
+        )
+
+    @router.delete(
+        "/collections/{collection_id}/schedules/{schedule_id}",
+        dependencies=[Depends(require_abi_api_token)],
+    )
+    def delete_schedule(
+        collection_id: str, schedule_id: str, actor: Actor = Depends(caller)
+    ):
+        schedule_call(service.schedules.delete, collection_id, schedule_id, actor)
+        return {"deleted": True}
 
     @router.post(
         "/prompts", status_code=201, dependencies=[Depends(require_abi_api_token)]

@@ -10,9 +10,14 @@ provenance and [LICENSE](LICENSE) for the retained upstream license.
 1. Enable `pubmed` in the ABI module configuration; it replaces
    `naas_abi_marketplace.applications.pubmed` in this repository.
 2. Open **HealthyPhases** in Nexus, then **Library → Search PubMed**. Search with a PubMed expression, optional
-   publication dates, sort order and a result limit (default 100, maximum 1000).
+   publication dates and a sort order. There is no result limit.
    Either publication date can be used alone; an empty bound leaves that end
    of the date range unrestricted.
+   Every search uses PubMed Central (PMC) papers only: each ESearch request sends
+   `(<query>) AND "pubmed pmc"[sb]`, because only PMC papers can give a PDF from
+   PMC Cloud. The saved search keeps the query as typed. A search saves the first
+   100 PMC matches in the selected sort and shows the PMC match count.
+   **Show more** adds the next 100 matches to the same saved search, up to 1,000.
 3. Review the results and click **Ingest previewed papers**, or choose
    **Ingest all matching papers** for a full-query backfill. The search itself
    saves metadata only. Ingestion creates durable pending work.
@@ -75,42 +80,17 @@ Its Protobuf-validated response includes the page, matching-paper count, page
 count, citation metadata and published artifact references. Count and page rows
 are selected together in one dataset query. No dataset schema migration is needed.
 
-## Scheduled queries
+## Old scheduled queries (removed)
 
-Open **Library → Schedules** to view recurring searches and enable
-or disable them. **Delete** removes a schedule after confirmation and prevents
-queued occurrences that have not started from executing. Saved searches, downloaded papers and already-started
-work are retained. Create a schedule from any saved search, give it a name and choose
-an hourly, daily or weekly interval (1, 24 or 168 elapsed hours). The first run is
-one interval after creation. The query, publication-date bounds, sort and result
-limit are copied from that saved search.
+Collection schedules replace the old PubMed-only schedules. A collection
+schedule searches PubMed Central with no result limit, adds the new papers to
+its collection and starts a Phase v2 run. See "Collection schedules" in
+[the Phase v2 README](../phases_v2/README.md).
 
-**Download newly found papers** is on by default. Turn it off for search-only
-schedules. Each occurrence saves a fresh search; downloads go through the existing
-publication request queue. Papers without a PMCID, already published papers, and
-papers in pending/running download requests are excluded from new requests. Failed
-or unavailable downloads may be retried when a later scheduled search finds them.
-
-Enable/disable changes are durable. Disabling prevents future runs, including
-queued occurrences that have not claimed the schedule yet. A started run and its
-publication requests may finish. Re-enabling starts a new interval. Stopping
-Dagster pauses execution; restarting coalesces missed intervals into one search,
-then resumes the interval from that run's start. Dates are stored in UTC and shown
-in the browser's local timezone; these are elapsed intervals, not calendar/cron
-schedules. The UI shows last-run status, errors and result-limit warnings.
-
-The `pubmed_schedule_sensor` polls every 30 seconds and dispatches at most one due
-occurrence per tick. Stable run keys and catalog compare-and-swap protect each
-occurrence from duplicate execution. Deletion removes the current schedule row using a catalog-checked replacement;
-historical dataset snapshots remain available until their normal expiry.
-Completion preserves concurrent toggle edits and never recreates deleted schedules;
-failure/cancellation reconciliation allows the next interval to proceed. No
-existing search becomes scheduled automatically. Phase v2 automation remains
-separate and deferred.
-
-Searches still respect their saved result limit (at most 1000). They do not promise
-an exhaustive PubMed backfill or discovery beyond that bounded selection; use
-focused queries and review the warning when the limit is reached.
+The old schedules page, the `/pubmed/api/schedules` routes, the
+`pubmed_scheduled_query` job and its sensor are gone. Nothing runs an old
+schedule now. The `schedules` table stays in namespace `pubmed` with its rows:
+no code reads or writes it, and no data was deleted.
 
 ## Published dataset contract, version 1
 
@@ -120,9 +100,9 @@ Datasets live in namespace `pubmed`:
 
 | Table | Key | Meaning |
 |---|---|---|
-| `schedules` | `schedule_id` | Opt-in recurring search settings, enabled state, next occurrence and last-run outcome |
+| `schedules` | `schedule_id` | Not used. The rows of the old PubMed-only schedules, kept as they were |
 | `backfills` | `backfill_id` | Full-query discovery checkpoints, current publication batch and progress |
-| `queries` | `query_id` | Saved search inputs, initial result count and creation time; membership is fixed for previews and grows for backfills |
+| `queries` | `query_id` | Saved search inputs, PMC match count and creation time; membership grows with **Show more**, backfills and refreshes of a tracked saved search |
 | `papers` | `pmid` | Citation metadata, PMCID, DOI and authors |
 | `query_papers` | `query_id`, `pmid` | Query membership independent of artifact identity |
 | `artifacts` | `artifact_id` | Ready, immutable stored PDFs with SHA-256, source URL, selected PMC version and license |
@@ -135,10 +115,18 @@ locations use the ObjectStorageService prefix/key convention, not local OS paths
 Artifacts do not contain credentials. A PMID/PMCID is a literature identifier;
 SHA-256 is the actual file identity used for Phase v2 deduplication.
 
-Each interactive search is a fresh query ID with fixed membership. The displayed limit
-is a limit on matching PubMed records, including records without downloadable
-full text. Missing summaries fail the search rather than publishing a misleading
-partial selection. Queries are unmodified PubMed expressions; filters are optional.
+Each interactive search is a fresh query ID. Its membership holds the previewed
+PMC matches and grows by 100 with each **Show more**; membership rows are keyed by
+query and PMID, so a repeated paper adds no row. Searches saved before the PMC
+filter have a nonzero `max_results`; they still load, but cannot show more. New
+searches save `max_results` as 0. Missing summaries fail the search rather than
+publishing a misleading partial selection. Queries are saved as typed; the PMC
+filter is added only to the request sent to PubMed.
+
+`POST /pubmed/api/count` with `query` and optional `start_date` and `end_date`
+returns the number of PMC matches (`total`) and saves nothing. A PubMed error
+returns HTTP 502 with the reason. `POST /pubmed/api/queries/{query_id}/more`
+adds the next 100 matches to a saved search.
 
 Phase v2 reads this public dataset through its own secondary adapter, snapshots
 exact artifact references before queuing a request and verifies hashes before
@@ -197,17 +185,18 @@ Agent tests require a live engine/model and are opt-in with
 catalogs. Protobuf descriptor sets are checked in; `make proto` regenerates them
 with protoc and the repository's existing validation descriptors.
 
-Scheduling Phase v2 pipelines and marketplace publication remain later phases.
-Recurring PubMed queries and full-query backfills are supported independently.
+Marketplace publication remains a later phase. Full-query backfills are supported
+independently. Collection schedules, in the Phase v2 module, repeat a PubMed
+search and start Phase v2 runs.
 
 ## Full-query ingestion
 
 Search as usual, then choose **Ingest all matching papers**. The confirmation
-shows the saved query and publication date filters. The preview limit is ignored;
+shows the saved query and publication date filters. Full ingestion lists all PMC
+matches, with no limit, and ignores any stored `max_results`;
 leave both dates empty to cover the query's full publication history. The
 **Full ingestions** list under **Library → Downloads** shows discovery and download counts and refreshes every
-10 seconds. This is an asynchronous, one-time operation; existing recurring
-schedules keep their configured search limits.
+10 seconds. This is an asynchronous, one-time operation.
 
 The `pubmed_backfill_sensor` advances one ready backfill per tick (minimum 30
 seconds) through `pubmed_backfill`. Discovery splits non-overlapping numeric PMID
@@ -252,6 +241,65 @@ API: `POST /pubmed/api/backfills` with a saved `query_id`,
 `POST /pubmed/api/backfills/{backfill_id}/resume`. Mutations use the same Nexus
 credentials as searches and other ingestion requests. Creating a backfill does
 not contact NCBI or download files in the HTTP request.
+
+## Tracked saved searches
+
+`PubmedSavedSearches` (`application/pubmed_saved_searches.py`) keeps one saved
+search up to date. Collection schedules will call it at each run. It does not
+know collections or Phase v2.
+
+- `track({query, start_date, end_date})` saves one `queries` row with no
+  members and `total` 0. It does not call PubMed.
+- `refresh(query_id)` works on any saved search, also one saved before the PMC
+  filter. It never makes a new saved search:
+  1. It lists all PMC PMIDs of the query and dates, with no limit. Above 10,000
+     matches (the ESearch limit), it splits PMID ranges in halves, as full
+     ingestion does. If the ranges give more than 1% (at least 10) fewer or
+     more PMIDs than the first count, the listing fails.
+  2. It adds the PMIDs that are not members yet to `papers` and `query_papers`,
+     200 at a time, and sets `total` to the number of matches. It gets ESummary
+     records only for papers that it does not know with a PMCID. A member with
+     no PMCID that is now a PMC match (for example, an embargo ended) also gets
+     a new summary, so that its PDF can be downloaded.
+  3. It queues downloads with `PubmedService.submit`, in requests of 1,000
+     PMIDs or fewer, for the members that have a PMCID, no ready PDF (from any
+     saved search), no pending or running request, and no attempt in the last
+     30 days. The 30 days apply to each outcome that is not `ready`:
+     `unavailable` (no PDF in PMC Cloud) and `failed` (for example, a network
+     error).
+  4. It returns `matches`, `members_added`, `members_skipped` (PMIDs with no
+     usable PubMed summary), `downloads_queued`, `waiting_for_retry`,
+     `in_progress` (members in a pending or running request) and `request_ids`.
+
+The last attempt of a paper comes from `run_requests`: the latest
+`finished_at` (else `started_at`, else `requested_at`) of a finished request
+that has an outcome for the PMID. These rows already hold the full download
+history, so no second table must stay in step with them, and the attempts made
+before this feature count too. A PMID with no outcome in an interrupted request
+has no attempt, so the next refresh queues it again. A pending or running
+request has no age limit, because a long download queue can keep a request
+pending for days. If a request stays pending or running after its Dagster run
+stopped, its papers show in `in_progress`; mark the request failed to release
+them.
+
+Errors:
+
+- If PubMed fails while the refresh lists the matches, the refresh raises an
+  `AcquisitionError` and changes nothing.
+- If PubMed has no usable summary for one PMID, the refresh skips that PMID,
+  lists it in `members_skipped` and continues. The next refresh tries it again.
+- If PubMed fails in a different way while it gives the summaries, the refresh
+  stops adding members, queues the downloads of the current members, and then
+  raises `RefreshIncomplete` (an `AcquisitionError`). Its `result` holds the
+  same fields as a normal result. The batches saved before the error stay. All
+  writes are keyed upserts, so the next refresh adds the rest with no duplicate
+  rows.
+
+Do not run two refreshes of the same saved search at the same time: both can
+queue the same papers. Each refresh reads all `run_requests` rows. This is
+small now (22 rows on 2026-12-05; a full ingestion adds one row per 200
+papers). If the table becomes large, move the last-attempt query into the
+store.
 
 ## Optional OpenAlex enrichment
 

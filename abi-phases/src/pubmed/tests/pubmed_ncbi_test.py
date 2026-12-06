@@ -4,7 +4,11 @@ import pytest
 import requests
 
 from pubmed.adapters.secondary.pubmed_ncbi import CLOUD, NcbiSource
-from pubmed.domain.pubmed_errors import AcquisitionError, FullTextUnavailable
+from pubmed.domain.pubmed_errors import (
+    AcquisitionError,
+    FullTextUnavailable,
+    MissingSummary,
+)
 
 
 class Response:
@@ -88,10 +92,11 @@ def test_search_does_not_misassign_missing_summary_to_another_pmid():
             Response({"result": {"2": {"title": "Second"}}}),
         ]
     )
-    with pytest.raises(AcquisitionError, match="PMID 1"):
+    with pytest.raises(MissingSummary, match="PMID 1") as raised:
         NcbiSource(session=session, sleep=lambda _: None).search(
-            {"query": "q", "sort": "relevance", "max_results": 2}
+            {"query": "q", "sort": "relevance"}
         )
+    assert raised.value.pmid == "1"
 
 
 @pytest.mark.parametrize(
@@ -116,7 +121,7 @@ def test_search_does_not_misassign_missing_summary_to_another_pmid():
 def test_search_sends_both_date_bounds_or_neither(dates, expected):
     session = Session([Response({"esearchresult": {"count": "0", "idlist": []}})])
     NcbiSource(session=session, sleep=lambda _: None).search(
-        {"query": "q", "sort": "relevance", "max_results": 1, **dates}
+        {"query": "q", "sort": "relevance", **dates}
     )
     params = session.calls[0][1]["params"]
     assert {k: params[k] for k in ("mindate", "maxdate") if k in params} == expected
@@ -165,6 +170,7 @@ def test_backfill_range_keeps_expression_and_dates_without_preview_limit():
         {
             "query": "solitude OR loneliness",
             "start_date": "1900-01-01",
+            # Old full ingestions still hold a limit; it must have no effect.
             "max_results": 1,
         },
         100,
@@ -172,7 +178,10 @@ def test_backfill_range_keeps_expression_and_dates_without_preview_limit():
     )
     assert count == 12000 and ids == ["101"]
     params = session.calls[0][1]["params"]
-    assert params["term"] == "(solitude OR loneliness) AND (100:50000[UID])"
+    assert (
+        params["term"]
+        == '(solitude OR loneliness) AND "pubmed pmc"[sb] AND (100:50000[UID])'
+    )
     assert params["retmax"] == 200 and params["retstart"] == 0
     assert params["mindate"] == "1900/01/01" and params["maxdate"] == "9999/12/31"
 
@@ -193,3 +202,71 @@ def test_backfill_cannot_treat_incomplete_or_invalid_ranges_as_success(result):
     )
     with pytest.raises(AcquisitionError):
         source.search_ids({"query": "solitude"}, 100, 200)
+
+
+def esearch(count, ids=()):
+    return Response({"esearchresult": {"count": str(count), "idlist": list(ids)}})
+
+
+def summary(*pmids):
+    return Response(
+        {"result": {p: {"title": "Paper " + p, "articleids": []} for p in pmids}}
+    )
+
+
+def test_every_esearch_request_is_limited_to_pubmed_central():
+    query = "solitude AND (mental health OR sleep)"
+    session = Session(
+        [esearch(0), esearch(0), esearch(0), esearch(321, ["9"]), summary("9")]
+    )
+    source = NcbiSource(session=session, sleep=lambda _: None)
+    assert source.count({"query": query}) == 0
+    source.search_ids({"query": query})
+    source.search_ids({"query": query}, 1, 50)
+    assert source.search({"query": query, "sort": "relevance"})[0] == 321
+    terms = [
+        kwargs["params"]["term"]
+        for url, kwargs in session.calls
+        if url.endswith("/esearch.fcgi")
+    ]
+    pmc = '(solitude AND (mental health OR sleep)) AND "pubmed pmc"[sb]'
+    assert terms == [pmc, pmc, pmc + " AND (1:50[UID])", pmc]
+
+
+def test_search_reads_one_page_at_the_requested_offset():
+    session = Session([esearch(321, ["5", "6"]), summary("5", "6")])
+    total, papers = NcbiSource(session=session, sleep=lambda _: None).search(
+        {"query": "solitude", "sort": "pub_date", "max_results": 1}, 100, 100
+    )
+    assert total == 321 and [p["pmid"] for p in papers] == ["5", "6"]
+    params = session.calls[0][1]["params"]
+    assert (params["retstart"], params["retmax"], params["sort"]) == (
+        100,
+        100,
+        "pub_date",
+    )
+
+
+def test_count_asks_for_no_identifiers_and_keeps_the_dates():
+    session = Session([esearch(321)])
+    count = NcbiSource(session=session, sleep=lambda _: None).count(
+        {"query": "solitude", "start_date": "2020-01-01", "end_date": ""}
+    )
+    assert count == 321
+    params = session.calls[0][1]["params"]
+    assert params["retmax"] == 0 and "sort" not in params
+    assert (params["mindate"], params["maxdate"]) == ("2020/01/01", "9999/12/31")
+
+
+@pytest.mark.parametrize(
+    "responses, message",
+    [
+        ([Response({"esearchresult": {"ERROR": "bad"}})], "rejected the search"),
+        ([Response({"esearchresult": {}})], "no match count"),
+        ([Response(status=503)] * 3, "NCBI request failed"),
+    ],
+)
+def test_count_failures_are_clear(responses, message):
+    source = NcbiSource(session=Session(responses), sleep=lambda _: None)
+    with pytest.raises(AcquisitionError, match=message):
+        source.count({"query": "solitude"})
