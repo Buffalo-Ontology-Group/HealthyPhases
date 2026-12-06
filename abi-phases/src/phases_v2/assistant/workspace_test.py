@@ -7,6 +7,7 @@ a try calls and the search index. Each tool is shown working and refusing.
 
 import inspect
 import json
+import re
 from datetime import UTC, datetime
 from hashlib import sha256
 from types import SimpleNamespace
@@ -307,11 +308,11 @@ def test_there_is_no_tool_that_deletes_archives_removes_or_disables(env):
             '"enabled": False',
             ".toggle(",
             ".delete(",
-            # Calls only: a schedule's "waiting_for_retry" count is fine to read.
-            "resume(",
-            "retry(",
         ):
             assert call_name not in source, (module.__name__, call_name)
+        # No call to resume or retry anything (resume_backfill too); a
+        # schedule's "waiting_for_retry" count is fine to read.
+        assert not re.search(r"\b(resume|retry)\w*\(", source), module.__name__
 
 
 def test_every_costly_action_is_a_prepare_and_execute_pair(env):
@@ -1031,6 +1032,30 @@ def test_others_read_a_collection_s_schedules_but_cannot_add_one(env):
     assert (schedule["owner"], schedule["you_can_change"]) == ("Ada Example", False)
     with pytest.raises(NotAllowed):
         call(env, "prepare_collection_schedule", **choices)
+
+
+def test_a_full_collection_gets_no_schedule_offer(env, monkeypatch):
+    collection = collection_with_the_paper(env, "Full")
+    monkeypatch.setattr("phases_v2.app.app_resources.MAX_MEMBERS", 1)
+
+    with pytest.raises(ValueError, match="at most 1 members"):
+        call(
+            env,
+            "prepare_collection_schedule",
+            **schedule_choices(collection["collection_id"]),
+        )
+    assert env.actions._guard._pending == {}, "no token is issued"
+
+
+def test_one_paper_is_said_in_the_singular(env, monkeypatch):
+    collection = collection_with_the_paper(env)
+    pmc_matches(env, monkeypatch, 1)
+    prepared = call(
+        env,
+        "prepare_collection_schedule",
+        **schedule_choices(collection["collection_id"]),
+    )
+    assert "This search finds 1 PubMed Central paper now." in prepared["summary"]
 
 
 def test_collection_schedule_refusals_are_plain(env):

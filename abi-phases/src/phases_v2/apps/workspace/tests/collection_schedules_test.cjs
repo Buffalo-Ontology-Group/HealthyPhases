@@ -75,7 +75,7 @@ test('each schedule shows its search, frequency, process with prompt versions, s
   assert.match(html, /4 new papers in the collection\./);
   assert.match(html, /<a href="#\/runs\/r-9">Pipeline run<\/a> \(succeeded\)/);
   assert.deepEqual(row.lastElementChild.children.map((b) => b.textContent), ['Turn off', 'Edit', 'Delete']);
-  assert.equal($('col-sch-message').textContent, '1 of 1 schedule turned on.');
+  assert.equal($('col-sch-summary').textContent, '1 of 1 schedule turned on.');
 });
 
 test('an error shows as it is, and a turned-off schedule has no next run', async () => {
@@ -235,11 +235,33 @@ test('an edit with nothing changed sends nothing', async () => {
   assert.equal($('col-sch-form-message').textContent, 'Nothing changed.');
 });
 
-test('a stored model that is no longer available is named, and choosing another warns', async () => {
-  const { $, a } = await mount();
-  await a.startEdit({ ...SCHEDULE, process: { ...PROCESS, model_id: 'example/old' } });
-  assert.match($('col-sch-process-warning').textContent, /The model of this schedule, Old model, is not available here/);
+test('a stored model that is no longer available stays selected, so a frequency change alone sends no process', async () => {
+  const stored = { ...SCHEDULE, process: { ...PROCESS, model_id: 'example/old' } };
+  const { $, a, calls } = await mount({ [`PATCH ${URL}/s1`]: stored });
+  await a.startEdit(stored);
+  assert.equal($('col-sch-model').value, 'example/old');
+  const option = $('col-sch-model').options.find((o) => o.value === 'example/old');
+  assert.equal(option.textContent, 'Old model (not available here)');
+  assert.equal(option.disabled, false);
+  assert.match($('col-sch-process-warning').textContent, /The model of this schedule, Old model, is not available here, so its pipeline runs fail/);
+  assert.doesNotMatch($('col-sch-process-warning').textContent, /next run processes all papers/);
+  $('col-sch-frequency').value = '168';
+  await a.save();
+  assert.deepEqual(writes(calls).map((c) => c.body), [{ interval_hours: 168 }]);
+  // The add form never offers a model that is not available.
+  assert.deepEqual($('col-sch-model').options.map((o) => o.value), ['openai/gpt-4.1-mini']);
+});
+
+test('choosing another model for a stored model that is not available warns about the change of process', async () => {
+  const stored = { ...SCHEDULE, process: { ...PROCESS, model_id: 'example/old' } };
+  const { $, a, calls } = await mount({ [`PATCH ${URL}/s1`]: stored });
+  await a.startEdit(stored);
+  $('col-sch-model').value = 'openai/gpt-4.1-mini';
+  $('col-sch-model').listeners.change[0]();
   assert.match($('col-sch-process-warning').textContent, /next run processes all papers/);
+  assert.doesNotMatch($('col-sch-process-warning').textContent, /not available here/);
+  await a.save();
+  assert.equal(writes(calls)[0].body.process.model_id, 'openai/gpt-4.1-mini');
 });
 
 test('turning off and on sends only enabled', async () => {
@@ -294,4 +316,34 @@ test('a schedule in progress is read again every 10 seconds while the page is op
   poll.work();
   await settle();
   assert.equal(reads(), before + 1);
+});
+
+test('a turned-on schedule whose next run is due is followed until its run shows', async () => {
+  const { followed } = await load('sections/collection_schedules.js');
+  const now = Date.parse('2026-12-06T08:00:00Z');
+  const due = { status: 'idle', enabled: true, next_run_at: '2026-12-06T07:59:00Z' };
+  assert.equal(followed(due, now), true);
+  assert.equal(followed({ ...due, next_run_at: '2026-12-06T09:00:00Z' }, now), false);
+  assert.equal(followed({ ...due, enabled: false, next_run_at: null }, now), false);
+  assert.equal(followed({ ...due, status: 'waiting', next_run_at: null }, now), true);
+
+  const fresh = { ...SCHEDULE, status: 'idle', started_at: null, next_run_at: new Date(Date.now() - 1000).toISOString() };
+  const { ctx, calls } = await mount({ [`GET ${URL}`]: { schedules: [fresh] } });
+  const reads = () => calls.filter((c) => c.method === 'GET' && c.url === URL).length;
+  const before = reads();
+  ctx.intervals.find((i) => i.ms === 10000).work();
+  await settle();
+  assert.equal(reads(), before + 1);
+});
+
+test('a poll does not replace the message of the last action', async () => {
+  const { $, a, ctx } = await mount({
+    [`GET ${URL}`]: { schedules: [{ ...SCHEDULE, status: 'running' }] },
+    [`PATCH ${URL}/s1`]: { ...SCHEDULE, enabled: false },
+  });
+  await a.toggle(SCHEDULE);
+  ctx.intervals.find((i) => i.ms === 10000).work();
+  await settle();
+  assert.match($('col-sch-message').textContent, /A run in progress goes on to its end/);
+  assert.equal($('col-sch-summary').textContent, '1 of 1 schedule turned on.');
 });

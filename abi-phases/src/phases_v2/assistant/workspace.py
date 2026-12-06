@@ -941,6 +941,8 @@ class WorkspaceActions:
         counted = _ask(
             self._pipeline.schedules.count, collection_id, _source_payload(params), me
         )
+        # Create adds the search as a member: a full collection refuses it.
+        _ask(self._pipeline.resources.check_room, collection_id)
         total, large = counted["total"], bool(counted["large"])
         names = self._process_names()
         dates = _dates(params["start_date"], params["end_date"])
@@ -948,7 +950,8 @@ class WorkspaceActions:
             f"Add a schedule to the collection “{collection['name']}”: "
             f"{SCHEDULE_INTERVALS[params['interval_hours']]}, search PubMed Central "
             f"for “{params['query']}”{dates}.",
-            f"This search finds {total:,} PubMed Central papers now.",
+            f"This search finds {total:,} PubMed Central "
+            f"{'paper' if total == 1 else 'papers'} now.",
         ]
         if large:
             lines.append(
@@ -1012,6 +1015,9 @@ class WorkspaceActions:
             self._pipeline.schedules.count, collection_id, _source_payload(params), me
         )
         large = bool(counted["large"])
+        # Counted before the token is redeemed, because the token is bound to
+        # whether the search is above the warning limit. When PubMed is down,
+        # the user gets that error and the token stays valid for a retry.
         self._guard.redeem(
             confirmation_token,
             COLLECTION_SCHEDULE,

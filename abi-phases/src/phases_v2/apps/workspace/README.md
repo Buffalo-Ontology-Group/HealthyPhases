@@ -145,7 +145,7 @@ its owner rules are known and `load()` on refresh.
   is the stored version, and the model), **On** or **Off**, the state of its run, its next
   run, its last run (PMC matches, papers added, downloads queued, papers waiting for retry,
   why a Phase v2 run was queued and a link to it) and its error as the server wrote it.
-  While a run is in progress, the list is read again every 10 seconds.
+  The list is read again every 10 seconds while a run is in progress or is due.
 - **Add a schedule**: the PubMed query and optional dates, **Count papers** (`POST
   .../schedules/count`), the frequency, the chunker, the prompts and the model (available
   models only). Above 1,000 PMC papers the count shows a warning and **I accept**, and the
@@ -155,7 +155,13 @@ its owner rules are known and `load()` on refresh.
 - **Edit** fills the same form with the stored values; the search stays fixed. A change of
   chunker, prompts or model shows a warning that the next run processes all papers of the
   collection. The edit sends `process` only when the process changed (the order of the
-  prompts does not count), and `interval_hours` only when the frequency changed.
+  prompts does not count), and `interval_hours` only when the frequency changed. A stored
+  model that is not available here stays in the list, selected and marked "(not available
+  here)", with a note that its pipeline runs fail: a frequency change alone keeps it, and
+  only the edit form offers it.
+- The line "N of M schedules turned on." has its own element (`col-sch-summary`), so a
+  poll never replaces the message of the last action. The list is followed every 10
+  seconds while a run is in progress, or while a turned-on schedule is due (`followed`).
 - **Turn off** / **Turn on** sends only `enabled`; **Delete** asks first.
 - Someone else's collection (or a schedule whose `can_change` is false) shows the list
   only, with no actions and no form.

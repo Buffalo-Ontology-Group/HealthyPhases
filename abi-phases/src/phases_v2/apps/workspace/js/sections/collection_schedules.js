@@ -31,6 +31,14 @@ export const RUN_STATUSES = {
 };
 const ACTIVE = ['refreshing', 'downloading', 'waiting', 'running'];
 
+// Whether the list follows `schedule` on its own: its run is in progress, or
+// it is turned on and its next run is due (a new schedule runs at once).
+export function followed(schedule, now = Date.now()) {
+  if (ACTIVE.includes(schedule.status)) return true;
+  const next = Date.parse(schedule.next_run_at || '');
+  return Boolean(schedule.enabled) && !Number.isNaN(next) && next <= now;
+}
+
 export const PROCESS_WARNING = 'You changed the process. The next run processes all papers of this collection with the new chunker, prompts and model. This can cost model time and money.';
 
 export const versionCode = (promptId) => String(promptId).slice(-8);
@@ -63,6 +71,7 @@ export const template = () => `
   <section class="card" id="col-sch-card" hidden aria-labelledby="col-sch-title">
     <div class="card-head"><h2 id="col-sch-title">Schedules</h2><div class="row">${learnMore('collections', 'schedules', 'Schedules')}<button id="col-sch-refresh" type="button">Refresh schedules</button></div></div>
     <p class="hint">A schedule searches PubMed Central every day or every week, adds the new papers to this collection, downloads their PDFs, then runs the pipeline on the collection when there is new work.</p>
+    <p id="col-sch-summary" class="hint"></p>
     <p id="col-sch-message" class="msg" role="status"></p>
     ${tableHtml('col-sch-rows', ['Schedule', 'Status and last run', 'Actions'], 'Schedules of this collection')}
     <p id="col-sch-read-only" class="hint" hidden>Only who can change this collection adds or changes its schedules.</p>
@@ -123,18 +132,25 @@ export function createSchedules(ctx, { collectionId, readOnly, active = () => tr
 
   // ---- Choices ----
 
+  // The model of the schedule being edited, when it is not available here:
+  // it stays in the list and selected, so an edit of the frequency alone keeps
+  // it. Only a schedule that has it can keep it; the add form never offers it.
+  function storedUnavailableModel() {
+    const id = state.editing?.process?.model_id;
+    if (!id || available().some((m) => m.model_id === id)) return null;
+    const known = state.models.find((m) => m.model_id === id);
+    return { model_id: id, display_name: `${known?.display_name || id} (not available here)` };
+  }
+
   // Fills the process controls for `process`, or keeps what is chosen. A
-  // stored choice the lists no longer offer stays visible, so the shown
-  // process is always the stored one.
+  // stored choice the lists no longer offer stays visible and selected, so the
+  // shown process is always the stored one until the user changes it.
   function fillProcess(process) {
     const chosen = process || formProcess();
     fill($('col-sch-chunker'), state.chunkers, 'chunker_id', (c) => `${c.name} v${c.version}`, chosen.chunker_id ? [chosen.chunker_id] : undefined);
     if (chosen.chunker_id) selectValues($('col-sch-chunker'), [chosen.chunker_id]);
-    // Only available models; a stored model that is not available any more shows, but cannot be chosen.
-    const stored = process && !available().some((m) => m.model_id === process.model_id)
-      ? [state.models.find((m) => m.model_id === process.model_id) || { model_id: process.model_id, display_name: process.model_id }].map((m) => ({ ...m, available: false }))
-      : [];
-    fill($('col-sch-model'), [...available(), ...stored], 'model_id', (m) => m.display_name, chosen.model_id ? [chosen.model_id] : undefined);
+    const stored = storedUnavailableModel();
+    fill($('col-sch-model'), [...available(), ...(stored ? [stored] : [])], 'model_id', (m) => m.display_name, chosen.model_id ? [chosen.model_id] : undefined);
     fill($('col-sch-prompts'), state.prompts, 'prompt_id', (p) => promptVersionLabel(p.prompt_id, state.prompts), chosen.prompt_ids);
     selectValues($('col-sch-prompts'), chosen.prompt_ids, (id) => promptVersionLabel(id, state.prompts));
   }
@@ -234,7 +250,7 @@ export function createSchedules(ctx, { collectionId, readOnly, active = () => tr
       if (state.editing && !state.schedules.some((s) => s.schedule_id === state.editing.schedule_id)) resetForm();
       render();
       const on = state.schedules.filter((s) => s.enabled).length;
-      message('col-sch-message', state.schedules.length ? `${on} of ${plural(state.schedules.length, 'schedule')} turned on.` : '');
+      $('col-sch-summary').textContent = state.schedules.length ? `${on} of ${plural(state.schedules.length, 'schedule')} turned on.` : '';
     } catch (error) {
       if (state.guard.is(token)) message('col-sch-message', `Could not read the schedules: ${error.message}`, 'bad');
     }
@@ -272,8 +288,8 @@ export function createSchedules(ctx, { collectionId, readOnly, active = () => tr
   function processWarning() {
     const editing = state.editing;
     const lines = [];
-    if (editing && !available().some((m) => m.model_id === editing.process.model_id)) {
-      lines.push(`The model of this schedule, ${modelName(editing.process.model_id)}, is not available here. Choose another one.`);
+    if (editing && storedUnavailableModel() && $('col-sch-model').value === editing.process.model_id) {
+      lines.push(`The model of this schedule, ${modelName(editing.process.model_id)}, is not available here, so its pipeline runs fail. Choose another model to change the process, or save only a new frequency to keep it.`);
     }
     if (editing && !sameProcess(formProcess(), editing.process)) lines.push(PROCESS_WARNING);
     message('col-sch-process-warning', lines.join(' '), 'warn');
@@ -417,7 +433,7 @@ export function createSchedules(ctx, { collectionId, readOnly, active = () => tr
 
   // A run in progress moves on its own: follow it while the page is open.
   ctx.every(10000, () => {
-    if (active() && collectionId() && !document.hidden && state.schedules.some((s) => ACTIVE.includes(s.status))) load();
+    if (active() && collectionId() && !document.hidden && state.schedules.some((s) => followed(s))) load();
   });
 
   // Opens the card for the collection now open, or hides it for a new one.
@@ -427,6 +443,7 @@ export function createSchedules(ctx, { collectionId, readOnly, active = () => tr
       state.collectionId = collectionId();
       state.schedules = [];
       message('col-sch-message');
+      $('col-sch-summary').textContent = '';
       render();
     }
     sourceChanged();
