@@ -37,7 +37,20 @@ def test_orchestration_mapping_is_stable():
         ]
         == "one"
     )
-    assert PubmedOrchestration.New().definitions is not None
+    import dagster as dg
+
+    definitions = PubmedOrchestration.New().definitions
+    dg.Definitions.validate_loadable(definitions)
+    assert {job.name for job in definitions.jobs} == {
+        "pubmed_publish",
+        "pubmed_backfill",
+    }
+    assert {sensor.name for sensor in definitions.sensors} == {
+        "pubmed_backfill_sensor",
+        "pubmed_run_request_sensor",
+        "pubmed_failure_sensor",
+        "pubmed_cancellation_sensor",
+    }
 
 
 def test_local_module_is_discoverable_and_mounts_its_api(monkeypatch, service):
@@ -97,15 +110,30 @@ def test_pubmed_mutations_require_authentication(service, monkeypatch):
     for method, path in [
         ("post", "/search"),
         ("post", "/requests"),
-        ("post", "/schedules"),
-        ("patch", "/schedules/id"),
-        ("delete", "/schedules/id"),
         ("post", "/requests/id/retry"),
     ]:
         assert client.request(method, "/pubmed/api" + path, json={}).status_code in (
             401,
             403,
         )
+
+
+def test_the_old_schedule_routes_are_gone(service, monkeypatch):
+    monkeypatch.setenv("ABI_API_KEY", "pubmed-test-key")
+    app = FastAPI()
+    app.include_router(router(service))
+    client = TestClient(app)
+    headers = {"Authorization": "Bearer pubmed-test-key"}
+    for method, path in [
+        ("get", "/schedules"),
+        ("post", "/schedules"),
+        ("patch", "/schedules/id"),
+        ("delete", "/schedules/id"),
+    ]:
+        response = client.request(
+            method, "/pubmed/api" + path, json={}, headers=headers
+        )
+        assert response.status_code == 404
 
 
 def test_count_and_show_more_routes(service, monkeypatch):

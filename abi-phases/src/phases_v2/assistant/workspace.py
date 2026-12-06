@@ -52,7 +52,6 @@ PREVIEWED_LIMIT = 1000
 LISTED = 25
 #: Results shown per prompt version and model when reading one paper.
 ITEMS_PER_GROUP = 15
-INTERVALS = {1: "every hour", 24: "every day", 168: "every week"}
 #: How often a collection schedule runs.
 SCHEDULE_INTERVALS = {24: "every day", 168: "every week"}
 #: How findings can be searched, and the search service's name for each.
@@ -73,7 +72,6 @@ ENRICHMENT_FIELDS = (
 
 RUN = "run"
 PUBMED_INGESTION = "pubmed_ingestion"
-PUBMED_SCHEDULE = "pubmed_schedule"
 COLLECTION_SCHEDULE = "collection_schedule"
 OPENALEX_ENRICHMENT = "openalex_enrichment"
 
@@ -715,7 +713,10 @@ class WorkspaceActions:
         return _plain(dict(_run(found), counts=found.get("counts")))
 
     def list_downloads_and_enrichments(self) -> dict[str, Any]:
-        """PubMed downloads, full ingestions, schedules and OpenAlex enrichments."""
+        """PubMed downloads, full ingestions and OpenAlex enrichments.
+
+        Schedules belong to collections: ``schedules`` says where to find them.
+        """
         out: dict[str, Any] = {"unavailable": []}
         try:
             pubmed = self._pubmed_service.get()
@@ -723,7 +724,6 @@ class WorkspaceActions:
             out["unavailable"].append(str(missing))
         else:
             from pubmed.application.pubmed_backfills import PubmedBackfills
-            from pubmed.application.pubmed_schedules import PubmedSchedules
 
             out["downloads"] = [
                 dict(_pick(r, DOWNLOAD_FIELDS), papers=len(r.get("pmids") or []))
@@ -733,19 +733,6 @@ class WorkspaceActions:
                 _pick(b, FULL_INGESTION_FIELDS)
                 for b in PubmedBackfills(pubmed).list()[:10]
             ]
-            out["schedules"] = [
-                {
-                    "schedule_id": s["schedule_id"],
-                    "name": s["name"],
-                    "query": s["search"]["query"],
-                    "how_often": INTERVALS.get(s["interval_hours"]),
-                    "enabled": s["enabled"],
-                    "downloads_new_papers": s["ingest_new"],
-                    "next_run_at": s.get("next_run_at"),
-                    "status": s.get("status"),
-                }
-                for s in PubmedSchedules(pubmed).list()
-            ]
         try:
             openalex = self._openalex_service.get()
         except Unavailable as missing:
@@ -754,9 +741,12 @@ class WorkspaceActions:
             out["enrichments"] = [
                 _pick(r, ENRICHMENT_FIELDS) for r in openalex.requests()[:10]
             ]
-        out["where"] = (
-            "Library → Downloads, Library → Schedules and Library → Enrichment"
+        out["schedules"] = (
+            "Schedules belong to collections. See them with "
+            "list_collection_schedules, or in Collections → (the collection) "
+            "→ Schedules."
         )
+        out["where"] = "Library → Downloads and Library → Enrichment"
         return _plain(out)
 
     def list_run_configurations(self, owner: str = "all") -> dict[str, Any]:
@@ -1160,59 +1150,6 @@ class WorkspaceActions:
         downloaded = sum(1 for p in chosen if previewed[p].get("artifacts"))
         return chosen, downloaded
 
-    def prepare_pubmed_schedule(
-        self,
-        search_id: str,
-        name: str,
-        interval_hours: int = 24,
-        download_new_papers: bool = True,
-    ) -> dict[str, Any]:
-        pubmed = self._pubmed_service.get()
-        params = _schedule_params(search_id, name, interval_hours, download_new_papers)
-        query = _ask(pubmed.one, "queries", query_id=search_id)
-        summary = (
-            f"Create the schedule “{params['name']}”: search PubMed for "
-            f"“{query['query']}” {INTERVALS[interval_hours]}"
-            + (
-                ", and download the new papers it finds each time."
-                if download_new_papers
-                else ", saving what it finds without downloading."
-            )
-            + " See it in Library → Schedules."
-        )
-        # A saved search never changes, so the parameters are the whole scope.
-        return self._prepared(PUBMED_SCHEDULE, params, summary)
-
-    def create_pubmed_schedule(
-        self,
-        token: str,
-        search_id: str,
-        name: str,
-        interval_hours: int = 24,
-        download_new_papers: bool = True,
-    ) -> dict[str, Any]:
-        pubmed = self._pubmed_service.get()
-        params = _schedule_params(search_id, name, interval_hours, download_new_papers)
-        self._guard.redeem(token, PUBMED_SCHEDULE, params, self._context())
-        from pubmed.application.pubmed_schedules import PubmedSchedules
-
-        row = _ask(
-            PubmedSchedules(pubmed).create,
-            {
-                "query_id": search_id,
-                "name": params["name"],
-                "interval_hours": interval_hours,
-                "enabled": True,
-                "ingest_new": download_new_papers,
-            },
-        )
-        return {
-            "created": True,
-            "schedule_id": row["schedule_id"],
-            "next_run_at": row["next_run_at"],
-            "where": "Library → Schedules",
-        }
-
     def prepare_openalex_enrichment(
         self, search_id: str, refresh: bool = False
     ) -> dict[str, Any]:
@@ -1333,23 +1270,6 @@ def _ingestion_params(
     if which == "all" and chosen:
         raise ValueError("Give PMIDs only when downloading previewed papers.")
     return {"search_id": search_id, "which": which, "pmids": chosen}
-
-
-def _schedule_params(
-    search_id: str, name: str, interval_hours: int, download_new_papers: bool
-) -> dict[str, Any]:
-    if interval_hours not in INTERVALS:
-        raise ValueError(
-            "interval_hours must be 1 (hourly), 24 (daily) or 168 (weekly)."
-        )
-    if not (name or "").strip():
-        raise ValueError("Give the schedule a name.")
-    return {
-        "search_id": search_id,
-        "name": name.strip(),
-        "interval_hours": interval_hours,
-        "download_new_papers": bool(download_new_papers),
-    }
 
 
 def _collection_schedule_params(

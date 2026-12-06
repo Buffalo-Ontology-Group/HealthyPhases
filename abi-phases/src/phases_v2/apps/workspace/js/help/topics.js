@@ -96,7 +96,7 @@ const library = {
   id: 'library',
   title: 'Library',
   section: 'library',
-  lede: 'PubMed papers: search, download, keep searches up to date and add citation data. Each tab has its part below.',
+  lede: 'PubMed papers: search, download and add citation data. Each tab has its part below.',
   entries: [
     {
       id: 'papers',
@@ -119,7 +119,7 @@ const library = {
           `${ui('Ingest previewed papers')} downloads the PDFs of the papers shown, as one request in ${page('library', 'downloads', 'Downloads')}.`,
           `${ui('Ingest all matching papers')} downloads every paper the search matches, beyond the preview, in batches. It asks first.`,
           `${ui('Add search to a collection')} adds the whole search to a ${term('collection')}. Papers it downloads later join the collection too.`,
-          `${ui('Schedule this search')} opens ${page('library', 'schedules', 'Schedules')} with this search chosen.`,
+          `To repeat a search every day or every week, give a collection a ${page('collections', 'schedules', 'schedule')}.`,
           `${ui('Browse downloaded papers')} opens ${ui('Papers')} on this search only.`,
         ])
         + p(`${ui('Previous searches')} opens any saved search again. Only papers with a PubMed Central record can be downloaded; the others say ${ui('No PMC record')}. Downloading stores a paper’s PDF. A run then reads it: see ${term('ingested')}.`),
@@ -131,16 +131,6 @@ const library = {
         `${ui('Ingestion requests')} are downloads of previewed papers, with how many PDFs are published out of those requested, and each paper’s outcome. A failed or partial request has ${ui('Retry remaining')}.`,
         `${ui('Full ingestions')} download every match of a search in batches, with their progress. An interrupted one has ${ui('Resume')}, and ${ui('View papers')} opens what it found in ${ui('Papers')}.`,
       ]) + p(`Downloads start when the ${term('orchestrator')} is free, and this tab refreshes every 10 seconds while it is open.`),
-    },
-    {
-      id: 'schedules',
-      title: 'Schedules',
-      body: p(`A schedule runs a saved search again ${ui('Every hour')}, ${ui('Every day')} or ${ui('Every week')}, and with ${ui('Download newly found papers')} downloads the new papers it finds. Create one under ${ui('Schedule a saved search')}: choose the search, give the schedule a name, then ${ui('Create schedule')}. Its first run is one interval later.`)
-        + list([
-          `${ui('Disable')} stops future runs; work already started can finish. ${ui('Enable')} starts a fresh interval.`,
-          `${ui('Delete')} removes the schedule after asking. Saved searches and downloaded papers stay.`,
-          `A search keeps its result limit. When a schedule says ${ui('Result limit reached. Some matching papers were not checked.')} narrow its query so no paper is missed.`,
-        ]) + p('Schedules only search and download. They never start a pipeline run.'),
     },
     {
       id: 'enrichment',
@@ -474,7 +464,7 @@ const glossary = {
     { id: 'findings', title: 'Findings (items)', body: p(`What a prompt returned for a chunk: short claims, or relations such as “solitude decreases stress”. Each is kept with its chunk, paper, prompt version and model. Read them in ${go('#/results', 'Results')} and search them in ${go('#/search', 'Search')}.`) },
     { id: 'collection', title: 'Collection', body: p(`A named set of papers that runs and searches work on, built from uploads, saved PubMed searches, storage folders and library papers. Made in ${page('collections', 'create', 'Collections')}.`) },
     { id: 'collection-member', title: 'Collection member', body: p(`One thing added to a collection: uploaded PDFs, a saved search, a folder or a single paper. Each brings its papers. Listed in ${page('collections', 'members', 'Members')}.`) },
-    { id: 'saved-search', title: 'Saved search', body: p(`A PubMed search with its query, dates and result limit, saved when you run it. It can be opened again, scheduled, enriched and added to a collection. Made in ${page('library', 'search', 'Search PubMed')}.`) },
+    { id: 'saved-search', title: 'Saved search', body: p(`A PubMed search with its query and dates, saved when you run it. It can be opened again, enriched and added to a collection. Made in ${page('library', 'search', 'Search PubMed')}.`) },
     { id: 'owner', title: 'Owner', body: p(`The person who created a prompt, a collection or a saved configuration. Only the owner saves new versions of their prompt and changes their collection; everyone can see, try, run and duplicate it. Lists show your own (${ui('Mine')}) at first. See ${page('prompts', 'owners', 'Prompts')} and ${page('collections', 'owners', 'Collections')}.`) },
     { id: 'shared', title: 'Shared', body: p(`An item with no owner: the built-in prompts, and everything made before items had owners. Shared prompts are read-only, so you change one by duplicating it; shared collections can be changed by everyone. Lists label them ${ui('Shared')} and show them under ${ui('Everyone’s')}.`) },
     { id: 'you', title: 'You', body: p(`What lists show in place of your name, for your own prompts, collections and configurations and for the runs you requested (${ui('Requested by')}).`) },
@@ -521,7 +511,7 @@ const assistant = {
       body: list([
         `queuing a ${page('runs', 'new-run', 'run')};`,
         `downloading PubMed papers, previewed or all matching (${page('library', 'search', 'Search PubMed')});`,
-        `creating a ${page('library', 'schedules', 'schedule')}, or a ${page('collections', 'schedules', 'schedule on a collection')};`,
+        `creating a ${page('collections', 'schedules', 'schedule on a collection')};`,
         `queuing ${page('library', 'enrichment', 'OpenAlex enrichment')}.`,
       ]) + p('For each, it first tells you what would happen and waits. It goes ahead only when your next message is a clear yes. If you change anything, it prepares the new version and asks again. An offer lapses after 10 minutes.'),
     },
@@ -532,8 +522,7 @@ const assistant = {
         + list([
           `archive a collection: ${page('collections', 'archive', 'Archive collection')};`,
           `remove a member: ${ui('Remove')} in ${page('collections', 'members', 'Members')};`,
-          `turn a schedule off or delete it: ${ui('Disable')} or ${ui('Delete')} in ${page('library', 'schedules', 'Schedules')};`,
-          `turn a collection’s schedule off, edit it or delete it: ${ui('Turn off')}, ${ui('Edit')} or ${ui('Delete')} in ${page('collections', 'schedules', 'a collection’s Schedules')};`,
+          `turn a schedule off, edit it or delete it: ${ui('Turn off')}, ${ui('Edit')} or ${ui('Delete')} in ${page('collections', 'schedules', 'a collection’s Schedules')};`,
           `upload your PDFs: ${ui('Upload PDFs')} in ${page('collections', 'add-papers', 'Add papers')}.`,
         ]),
     },

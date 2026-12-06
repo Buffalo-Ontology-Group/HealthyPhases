@@ -17,7 +17,6 @@ from phases_v2.assistant.workspace import WorkspaceActions
 COSTLY_PAIRS = {
     "prepare_run": "queue_run",
     "prepare_pubmed_ingestion": "queue_pubmed_ingestion",
-    "prepare_pubmed_schedule": "create_pubmed_schedule",
     "prepare_collection_schedule": "create_collection_schedule",
     "prepare_openalex_enrichment": "queue_openalex_enrichment",
 }
@@ -44,7 +43,7 @@ def build_tools(actions: WorkspaceActions) -> list[BaseTool]:
     def list_pubmed_searches() -> dict[str, Any]:
         """Saved PubMed searches, newest first, with how many papers each
         matched and how many are downloaded. A search_id is what collections,
-        downloads, schedules and enrichment take."""
+        downloads and enrichment take."""
         return actions.list_pubmed_searches()
 
     @tool
@@ -95,8 +94,9 @@ def build_tools(actions: WorkspaceActions) -> list[BaseTool]:
 
     @tool
     def list_downloads_and_enrichments() -> dict[str, Any]:
-        """Recent PubMed downloads and full ingestions, scheduled searches, and
-        OpenAlex enrichments, with their status."""
+        """Recent PubMed downloads and full ingestions, and OpenAlex
+        enrichments, with their status. Schedules belong to collections: use
+        list_collection_schedules."""
         return actions.list_downloads_and_enrichments()
 
     @tool
@@ -346,34 +346,6 @@ def build_tools(actions: WorkspaceActions) -> list[BaseTool]:
         )
 
     @tool
-    def prepare_pubmed_schedule(
-        search_id: str,
-        name: str,
-        interval_hours: int = 24,
-        download_new_papers: bool = True,
-    ) -> dict[str, Any]:
-        """Step 1 of scheduling a saved PubMed search to run again every 1, 24
-        or 168 hours, downloading the new papers it finds unless told not to.
-        Returns a summary and a confirmation token. Creates nothing."""
-        return actions.prepare_pubmed_schedule(
-            search_id, name, interval_hours, download_new_papers
-        )
-
-    @tool
-    def create_pubmed_schedule(
-        confirmation_token: str,
-        search_id: str,
-        name: str,
-        interval_hours: int = 24,
-        download_new_papers: bool = True,
-    ) -> dict[str, Any]:
-        """Step 2: create the schedule prepared with prepare_pubmed_schedule,
-        with its token and the same parameters. Only after the user said yes."""
-        return actions.create_pubmed_schedule(
-            confirmation_token, search_id, name, interval_hours, download_new_papers
-        )
-
-    @tool
     def prepare_collection_schedule(
         collection_id: str,
         query: str,
@@ -477,8 +449,6 @@ def build_tools(actions: WorkspaceActions) -> list[BaseTool]:
         queue_run,
         prepare_pubmed_ingestion,
         queue_pubmed_ingestion,
-        prepare_pubmed_schedule,
-        create_pubmed_schedule,
         prepare_collection_schedule,
         create_collection_schedule,
         prepare_openalex_enrichment,

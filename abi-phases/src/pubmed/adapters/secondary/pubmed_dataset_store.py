@@ -22,7 +22,6 @@ TABLES = {
     "query_papers": ("MembershipRecord", ("query_id", "pmid")),
     "artifacts": ("ArtifactRecord", ("artifact_id",)),
     "run_requests": ("RequestRecord", ("request_id",)),
-    "schedules": ("ScheduleRecord", ("schedule_id",)),
     "backfills": ("BackfillRecord", ("backfill_id",)),
 }
 
@@ -260,34 +259,6 @@ class PubmedDatasetStore:
                     raise
                 sleep(0.05 * (attempt + 1))
 
-    def update_schedule(self, schedule_id, change):
-        for attempt in range(5):
-            snapshot = self.dataset.describe(
-                "schedules", namespace=NAMESPACE
-            ).snapshot_id
-            rows = self.dataset.query(
-                f"SELECT * FROM schedules WHERE schedule_id = {literal(schedule_id)}",
-                namespace=NAMESPACE,
-            ).rows
-            # The write checks the token captured before this read. Any intervening
-            # commit forces a retry without attaching a second historical catalog.
-            if not rows:
-                raise PublicationNotFound(schedule_id)
-            row = validate("ScheduleRecord", change(rows[0]))
-            try:
-                self.dataset.write(
-                    "schedules",
-                    [row],
-                    namespace=NAMESPACE,
-                    mode="upsert",
-                    snapshot_id=snapshot,
-                )
-                return row
-            except DatasetSnapshotConflictError:
-                if attempt == 4:
-                    raise
-                sleep(0.05 * (attempt + 1))
-
     def update_backfill(self, backfill_id, change):
         return self._conditional_update("backfills", "backfill_id", backfill_id, change)
 
@@ -316,30 +287,6 @@ class PubmedDatasetStore:
                     snapshot_id=snapshot,
                 )
                 return record
-            except DatasetSnapshotConflictError:
-                if attempt == 4:
-                    raise
-                sleep(0.05 * (attempt + 1))
-
-    def delete_schedule(self, schedule_id):
-        for attempt in range(5):
-            snapshot = self.dataset.describe(
-                "schedules", namespace=NAMESPACE
-            ).snapshot_id
-            rows = self.rows("schedules")
-            remaining = [row for row in rows if row["schedule_id"] != schedule_id]
-            if len(remaining) == len(rows):
-                raise PublicationNotFound(schedule_id)
-            try:
-                # The catalog token preserves any concurrent creation or toggle.
-                self.dataset.write(
-                    "schedules",
-                    remaining,
-                    namespace=NAMESPACE,
-                    mode="replace",
-                    snapshot_id=snapshot,
-                )
-                return
             except DatasetSnapshotConflictError:
                 if attempt == 4:
                     raise

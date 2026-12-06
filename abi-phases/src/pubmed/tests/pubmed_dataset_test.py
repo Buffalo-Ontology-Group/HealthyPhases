@@ -7,7 +7,6 @@ from naas_abi_core.services.dataset.adapters.secondary.DatasetSecondaryAdapterDu
 from naas_abi_core.services.dataset.DatasetService import DatasetService
 
 from pubmed.adapters.secondary.pubmed_dataset_store import PubmedDatasetStore
-from pubmed.application.pubmed_schedules import PubmedSchedules
 from pubmed.application.pubmed_service import PubmedService
 from pubmed.domain.pubmed_errors import RequestAlreadyClaimed
 from pubmed.tests.pubmed_service_test import FakeSource, MemoryStorage, queue
@@ -53,70 +52,27 @@ def test_concurrent_claims_have_one_owner(dataset):
     assert sum(result is not None for result in results) == 1
 
 
-def test_schedule_roundtrip_and_concurrent_execution_have_one_owner(dataset):
-    from datetime import datetime
+def test_startup_keeps_the_old_schedules_table_and_its_rows(dataset):
+    from naas_abi_core.services.dataset.DatasetPort import ColumnSpec, DatasetSpec
 
-    store = PubmedDatasetStore(dataset)
-    store.ensure()
-    publisher = PubmedService(store, FakeSource(), MemoryStorage())
-    scheduler = PubmedSchedules(publisher)
-    query = publisher.search({"query": "solitude"})["query"]
-    row = scheduler.create(
-        {"query_id": query["query_id"], "name": "Daily", "interval_hours": 24}
-    )
-    restored = scheduler.list()[0]
-    assert restored["enabled"] is True
-    assert restored["search"]["query"] == "solitude"
-    scheduler.clock = lambda: datetime.fromisoformat(row["next_run_at"])
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        results = list(
-            pool.map(
-                lambda run: scheduler.execute(
-                    row["schedule_id"], row["next_run_at"], run
-                ),
-                ["one", "two"],
-            )
+    dataset.create(
+        DatasetSpec(
+            name="schedules",
+            namespace="pubmed",
+            columns=(
+                ColumnSpec(name="schedule_id", type="string"),
+                ColumnSpec(name="name", type="string"),
+            ),
+            primary_key=("schedule_id",),
         )
-    assert sum(result is not None for result in results) == 1
-    assert len(publisher.requests()) == 1
-    assert scheduler.list()[0]["status"] == "succeeded"
-    assert scheduler.toggle(row["schedule_id"], {"enabled": False})["enabled"] is False
-    store.ensure()
-    assert scheduler.list()[0]["enabled"] is False
-
-
-def test_delete_retries_conflicts_preserves_other_schedules_and_removes_last_row(
-    dataset, monkeypatch
-):
+    )
+    old = {"schedule_id": "5df970c1", "name": "Daily solitude from PubMed"}
+    dataset.write("schedules", [old], namespace="pubmed", mode="upsert")
     store = PubmedDatasetStore(dataset)
     store.ensure()
-    publisher = PubmedService(store, FakeSource(), MemoryStorage())
-    scheduler = PubmedSchedules(publisher)
-    query = publisher.search({"query": "solitude"})["query"]
-    payload = {"query_id": query["query_id"], "name": "Daily", "interval_hours": 24}
-    first, second = scheduler.create(payload), scheduler.create(payload)
-    real_write = dataset.write
-    changed = False
-
-    def concurrent_edit(name, rows, **options):
-        nonlocal changed
-        if name == "schedules" and options.get("mode") == "replace" and not changed:
-            changed = True
-            real_write(
-                "schedules",
-                [{**second, "enabled": False}],
-                namespace="pubmed",
-                mode="upsert",
-            )
-        return real_write(name, rows, **options)
-
-    monkeypatch.setattr(dataset, "write", concurrent_edit)
-    scheduler.delete(first["schedule_id"])
-    remaining = scheduler.list()
-    assert len(remaining) == 1 and remaining[0]["schedule_id"] == second["schedule_id"]
-    assert remaining[0]["enabled"] is False
-    scheduler.delete(second["schedule_id"])
-    assert store.rows("schedules") == []
+    store.ensure()
+    rows = dataset.query("SELECT * FROM schedules", namespace="pubmed").rows
+    assert rows == [old]
 
 
 def test_backfill_checkpoint_roundtrip_and_concurrent_claims(dataset):

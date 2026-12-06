@@ -831,36 +831,18 @@ def test_downloading_everything_a_search_matches_is_a_full_ingestion(env):
         call(env, "prepare_pubmed_ingestion", search_id=search, which="some")
 
 
-def test_a_schedule_is_created_only_after_a_yes(env):
-    search = call(env, "search_pubmed", query="solitude")["search_id"]
-
-    prepared = call(
-        env,
-        "prepare_pubmed_schedule",
-        search_id=search,
-        name="Weekly solitude",
-        interval_hours=168,
-    )
-
-    assert "every week, and download the new papers" in prepared["summary"]
-    schedules = call(env, "list_downloads_and_enrichments")["schedules"]
-    user_says(env, "t2")
-    created = call(
-        env,
-        "create_pubmed_schedule",
-        confirmation_token=prepared["confirmation_token"],
-        search_id=search,
-        name="Weekly solitude",
-        interval_hours=168,
-    )
-    after = call(env, "list_downloads_and_enrichments")["schedules"]
-    assert len(after) == len(schedules) + 1
-    schedule = {s["schedule_id"]: s for s in after}[created["schedule_id"]]
-    assert (schedule["how_often"], schedule["enabled"]) == ("every week", True)
-    with pytest.raises(ValueError, match="interval_hours"):
-        call(
-            env, "prepare_pubmed_schedule", search_id=search, name="x", interval_hours=2
-        )
+def test_the_overview_points_to_collection_schedules_and_old_tools_are_gone(env):
+    listed = call(env, "list_downloads_and_enrichments")
+    assert "list_collection_schedules" in listed["schedules"]
+    assert "Collections → (the collection) → Schedules" in listed["schedules"]
+    assert listed["where"] == "Library → Downloads and Library → Enrichment"
+    # The old tools scheduled a saved PubMed search; only collections have
+    # schedules now.
+    old = [n for n in env.tools if "schedule" in n and "pubmed" in n]
+    assert old == []
+    assert {n for n in COSTLY_PAIRS if "schedule" in n} == {
+        "prepare_collection_schedule"
+    }
 
 
 def schedule_choices(collection_id, **change):

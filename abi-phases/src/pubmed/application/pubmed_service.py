@@ -61,7 +61,7 @@ class PubmedService:
     def search(self, payload: dict[str, Any]) -> dict[str, Any]:
         """Save a PMC-only search with the first PREVIEW_SIZE matches.
 
-        A stored max_results (old schedules) is accepted and ignored.
+        A stored max_results (old saved searches) is accepted and ignored.
         """
         command = validate("Search", {"sort": "relevance", **payload})
         self._check_dates(command)

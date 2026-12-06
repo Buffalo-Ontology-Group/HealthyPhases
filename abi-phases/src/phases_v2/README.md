@@ -839,7 +839,7 @@ Search app; their HTTP APIs are unchanged. Its sections, in the left navigation:
 - **Overview**: the workflow in four steps (collect papers, prepare prompts, run, explore
   results) with live counts and links into each section.
 - **Library**: PubMed search and ingestion, the paper library with its OpenAlex filters,
-  downloads (ingestion requests and full ingestions), scheduled searches and OpenAlex
+  downloads (ingestion requests and full ingestions) and OpenAlex
   enrichment. See [`../pubmed/README.md`](../pubmed/README.md) and
   [`../openalex/README.md`](../openalex/README.md).
 - **Collections**: sets of papers gathered four ways, on one screen: PDFs uploaded into
@@ -881,7 +881,7 @@ Search app; their HTTP APIs are unchanged. Its sections, in the left navigation:
   [`apps/workspace/README.md`](apps/workspace/README.md), "Help").
 
 Every section has a deep link (`#/runs/<request_id>`, `#/search?q=...&mode=keyword`,
-`#/library/schedules`, ...), and the last route comes back when Nexus reloads the app.
+`#/library/downloads`, ...), and the last route comes back when Nexus reloads the app.
 The open section re-reads its data whenever the app becomes visible or regains focus, so
 changes made elsewhere appear. There is no build step: `index.html` loads ES modules from
 `js/` through relative imports, which Nexus serves next to it under

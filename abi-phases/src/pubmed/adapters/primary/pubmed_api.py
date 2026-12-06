@@ -2,24 +2,22 @@
 
 from typing import Annotated
 
-from fastapi import APIRouter, Body, Depends, HTTPException, Response
+from fastapi import APIRouter, Body, Depends, HTTPException
 from naas_abi_core.apps.api.abi_api_key_auth import require_abi_api_token
 
 from pubmed.application.pubmed_backfills import PubmedBackfills
-from pubmed.application.pubmed_schedules import PubmedSchedules
 from pubmed.domain.pubmed_errors import AcquisitionError, PublicationNotFound
 
 
 def router(service):
     api = APIRouter(prefix="/pubmed/api", tags=["pubmed"])
-    schedules = PubmedSchedules(service)
     backfills = PubmedBackfills(service)
 
     def call(action, *args):
         try:
             return action(*args)
         except PublicationNotFound as exc:
-            raise HTTPException(404, "Query, request or schedule not found") from exc
+            raise HTTPException(404, "Query or request not found") from exc
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
         except AcquisitionError as exc:
@@ -52,31 +50,6 @@ def router(service):
     )
     def resume_backfill(backfill_id: str):
         return call(backfills.resume, backfill_id)
-
-    @api.get("/schedules")
-    def list_schedules():
-        return {"schedules": schedules.list()}
-
-    @api.post(
-        "/schedules", status_code=201, dependencies=[Depends(require_abi_api_token)]
-    )
-    def create_schedule(body: Annotated[dict, Body()]):
-        return call(schedules.create, body)
-
-    @api.patch(
-        "/schedules/{schedule_id}", dependencies=[Depends(require_abi_api_token)]
-    )
-    def toggle_schedule(schedule_id: str, body: Annotated[dict, Body()]):
-        return call(schedules.toggle, schedule_id, body)
-
-    @api.delete(
-        "/schedules/{schedule_id}",
-        status_code=204,
-        dependencies=[Depends(require_abi_api_token)],
-    )
-    def delete_schedule(schedule_id: str):
-        call(schedules.delete, schedule_id)
-        return Response(status_code=204)
 
     @api.get("/queries")
     def queries():

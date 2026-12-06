@@ -80,94 +80,30 @@ test('saved searches are named by query and date in every picker', async () => {
   const { $, a } = await library();
   globalThis.fetch = async () => response({ queries: [{ query_id: '0f3a-uuid', query: 'solitude', created_at: '2026-09-17T10:00:00Z', start_date: '2020-01-01' }] });
   await a.history();
-  for (const id of ['lib-history', 'lib-filter-query', 'lib-enrich-search', 'lib-schedule-search']) {
+  for (const id of ['lib-history', 'lib-filter-query', 'lib-enrich-search']) {
     assert.match($(id).children[1].textContent, /^solitude/);
     assert.doesNotMatch($(id).children[1].textContent, /0f3a/);
   }
 });
 
-// ---- Schedules ----
-
-test('scheduled searches have their own view and show enabled and disabled states', async () => {
+test('the Library has no Schedules view, form or link; schedules belong to collections', async () => {
   const { $, lib, parse } = await library();
-  globalThis.fetch = routeFetch({
-    '/pubmed/api/queries': { queries: [] },
-    '/openalex/api/status': { available: false },
-    '/pubmed/api/schedules': { schedules: [{ schedule_id: 's', name: 'Daily <query>', search: { query: 'solitude', max_results: 100 }, interval_hours: 24, enabled: false, status: 'idle' }] },
-  });
-  await lib.show(parse('#/library/schedules'));
-  await settle();
-  assert.equal($('lib-view-schedules').hidden, false);
-  assert.equal($('lib-view-search').hidden, true);
-  assert.equal($('lib-tab-schedules').attributes['aria-current'], 'page');
-  const row = $('lib-schedules').children[0];
-  assert.match(row.innerHTML, /Disabled/);
-  assert.match(row.innerHTML, /Daily &lt;query&gt;/);
-  assert.equal(row.lastElementChild.children[0].textContent, 'Enable');
-  assert.equal(row.lastElementChild.children[1].textContent, 'Delete');
-});
-
-test('schedule creation preserves explicit search-only and disabled choices', async () => {
-  const { $, a } = await library();
-  const calls = [];
-  $('lib-schedule-search').value = 'q'; $('lib-schedule-name').value = 'Weekly'; $('lib-schedule-frequency').value = '168';
-  $('lib-schedule-ingest').checked = false; $('lib-schedule-enabled').checked = false;
-  globalThis.fetch = routeFetch({ 'POST /pubmed/api/schedules': { enabled: false }, 'GET /pubmed/api/schedules': { schedules: [] } }, calls);
-  await a.createSchedule();
-  assert.deepEqual(calls[0].body, { query_id: 'q', name: 'Weekly', interval_hours: 168, ingest_new: false, enabled: false });
-  assert.match($('lib-schedule-message').textContent, /created and disabled/);
-});
-
-test('enabling a schedule persists through the API and refreshes the list', async () => {
-  const { $, a } = await library();
-  const calls = [];
-  globalThis.fetch = routeFetch({ '/pubmed/api/schedules': { schedules: [] } }, calls);
-  await a.toggleSchedule('s', true);
-  assert.deepEqual(calls.map((c) => [c.url, c.method, c.body]), [['/pubmed/api/schedules/s', 'PATCH', { enabled: true }], ['/pubmed/api/schedules', 'GET', undefined]]);
-  assert.match($('lib-schedules').innerHTML, /No scheduled searches yet/);
-});
-
-test('cancelling deletion leaves the schedule untouched', async () => {
-  const { $, a } = await library();
-  let called = false;
-  globalThis.fetch = async () => { called = true; return response({}); };
-  const pending = a.deleteSchedule({ schedule_id: 's', name: 'Daily' });
-  assert.equal($('confirm-dialog').open, true);
-  assert.match($('confirm-body').children[0].textContent, /Daily/);
-  $('confirm-cancel').onclick();
-  await pending;
-  assert.equal(called, false);
-  assert.equal($('confirm-dialog').open, false);
-});
-
-test('confirmed deletion accepts an empty response and refreshes schedules', async () => {
-  const { $, a } = await library();
-  const calls = [];
-  globalThis.fetch = routeFetch({ 'DELETE /pubmed/api/schedules/s': { ok: true, status: 204 }, 'GET /pubmed/api/schedules': { schedules: [] } }, calls);
-  const pending = a.deleteSchedule({ schedule_id: 's', name: 'Daily' });
-  await $('confirm-ok').onclick();
-  await pending;
-  assert.deepEqual(calls.map((c) => [c.url, c.method]), [['/pubmed/api/schedules/s', 'DELETE'], ['/pubmed/api/schedules', 'GET']]);
-  assert.equal($('confirm-dialog').open, false);
-  assert.match($('lib-schedule-status').textContent, /Schedule deleted/);
-});
-
-test('failed deletion keeps the confirmation open for retry', async () => {
-  const { $, a } = await library();
-  globalThis.fetch = async () => response({ detail: 'Storage unavailable' }, { ok: false });
-  a.deleteSchedule({ schedule_id: 's', name: 'Daily' });
-  await $('confirm-ok').onclick();
-  assert.equal($('confirm-dialog').open, true);
-  assert.match($('confirm-error').textContent, /Storage unavailable/);
+  const html = $('section-library').innerHTML;
+  assert.doesNotMatch(html, /lib-(view|tab)-schedules|lib-sch|Schedule this search|#\/library\/schedules/);
+  assert.match(html, /give the collection a schedule/);
+  for (const name of ['schedules', 'toggleSchedule', 'deleteSchedule', 'createSchedule']) assert.equal(lib.actions[name], undefined, name);
+  lib.show(parse('#/library/schedules'));
+  assert.equal($('lib-view-papers').hidden, false);
 });
 
 test('PubMed mutations send the session bearer token', async () => {
   const { $, a } = await library();
   globalThis.localStorage = { getItem: () => JSON.stringify({ state: { token: 'test-token' } }) };
   const calls = [];
-  globalThis.fetch = routeFetch({ '/pubmed/api/schedules': { schedules: [] } }, calls);
-  $('lib-schedule-search').value = 'q';
-  await a.createSchedule();
+  globalThis.fetch = routeFetch({ '/pubmed/api/search': { query: { query_id: 'q', total: 0 }, papers: [] }, '/pubmed/api/queries': { queries: [] } }, calls);
+  $('lib-query').value = 'solitude';
+  await a.search();
+  assert.equal(calls[0].url, '/pubmed/api/search');
   assert.equal(calls[0].headers.Authorization, 'Bearer test-token');
 });
 
@@ -602,9 +538,9 @@ test('a saved search that no longer exists falls back to the placeholder in ever
 test('coming back to the Library re-reads saved searches', async () => {
   const { lib, parse } = await library();
   const calls = [];
-  globalThis.fetch = routeFetch({ '/pubmed/api/queries': { queries: [] }, '/openalex/api/status': { available: false }, '/pubmed/api/schedules': { schedules: [] } }, calls);
-  await lib.show(parse('#/library/schedules'));
-  await lib.show(parse('#/library/schedules'), { entering: true });
+  globalThis.fetch = routeFetch({ '/pubmed/api/queries': { queries: [] }, '/openalex/api/status': { available: false }, '/pubmed/api/requests': { requests: [] }, '/pubmed/api/backfills': { backfills: [] } }, calls);
+  await lib.show(parse('#/library/downloads'));
+  await lib.show(parse('#/library/downloads'), { entering: true });
   assert.equal(calls.filter((c) => c.url === '/pubmed/api/queries').length, 2);
 });
 

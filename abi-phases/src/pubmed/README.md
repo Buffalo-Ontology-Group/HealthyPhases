@@ -80,42 +80,17 @@ Its Protobuf-validated response includes the page, matching-paper count, page
 count, citation metadata and published artifact references. Count and page rows
 are selected together in one dataset query. No dataset schema migration is needed.
 
-## Scheduled queries
+## Old scheduled queries (removed)
 
-Open **Library → Schedules** to view recurring searches and enable
-or disable them. **Delete** removes a schedule after confirmation and prevents
-queued occurrences that have not started from executing. Saved searches, downloaded papers and already-started
-work are retained. Create a schedule from any saved search, give it a name and choose
-an hourly, daily or weekly interval (1, 24 or 168 elapsed hours). The first run is
-one interval after creation. The query, publication-date bounds, sort and result
-limit are copied from that saved search.
+Collection schedules replace the old PubMed-only schedules. A collection
+schedule searches PubMed Central with no result limit, adds the new papers to
+its collection and starts a Phase v2 run. See "Collection schedules" in
+[the Phase v2 README](../phases_v2/README.md).
 
-**Download newly found papers** is on by default. Turn it off for search-only
-schedules. Each occurrence saves a fresh search; downloads go through the existing
-publication request queue. Papers without a PMCID, already published papers, and
-papers in pending/running download requests are excluded from new requests. Failed
-or unavailable downloads may be retried when a later scheduled search finds them.
-
-Enable/disable changes are durable. Disabling prevents future runs, including
-queued occurrences that have not claimed the schedule yet. A started run and its
-publication requests may finish. Re-enabling starts a new interval. Stopping
-Dagster pauses execution; restarting coalesces missed intervals into one search,
-then resumes the interval from that run's start. Dates are stored in UTC and shown
-in the browser's local timezone; these are elapsed intervals, not calendar/cron
-schedules. The UI shows last-run status, errors and result-limit warnings.
-
-The `pubmed_schedule_sensor` polls every 30 seconds and dispatches at most one due
-occurrence per tick. Stable run keys and catalog compare-and-swap protect each
-occurrence from duplicate execution. Deletion removes the current schedule row using a catalog-checked replacement;
-historical dataset snapshots remain available until their normal expiry.
-Completion preserves concurrent toggle edits and never recreates deleted schedules;
-failure/cancellation reconciliation allows the next interval to proceed. No
-existing search becomes scheduled automatically. Phase v2 automation remains
-separate and deferred.
-
-Schedules created before searches used PMC only keep their stored `max_results`,
-but a search now ignores it: each run reads the first 100 PMC matches. Collection
-schedules replace these schedules.
+The old schedules page, the `/pubmed/api/schedules` routes, the
+`pubmed_scheduled_query` job and its sensor are gone. Nothing runs an old
+schedule now. The `schedules` table stays in namespace `pubmed` with its rows:
+no code reads or writes it, and no data was deleted.
 
 ## Published dataset contract, version 1
 
@@ -125,7 +100,7 @@ Datasets live in namespace `pubmed`:
 
 | Table | Key | Meaning |
 |---|---|---|
-| `schedules` | `schedule_id` | Opt-in recurring search settings, enabled state, next occurrence and last-run outcome |
+| `schedules` | `schedule_id` | Not used. The rows of the old PubMed-only schedules, kept as they were |
 | `backfills` | `backfill_id` | Full-query discovery checkpoints, current publication batch and progress |
 | `queries` | `query_id` | Saved search inputs, PMC match count and creation time; membership grows with **Show more**, backfills and refreshes of a tracked saved search |
 | `papers` | `pmid` | Citation metadata, PMCID, DOI and authors |
@@ -210,8 +185,9 @@ Agent tests require a live engine/model and are opt-in with
 catalogs. Protobuf descriptor sets are checked in; `make proto` regenerates them
 with protoc and the repository's existing validation descriptors.
 
-Scheduling Phase v2 pipelines and marketplace publication remain later phases.
-Recurring PubMed queries and full-query backfills are supported independently.
+Marketplace publication remains a later phase. Full-query backfills are supported
+independently. Collection schedules, in the Phase v2 module, repeat a PubMed
+search and start Phase v2 runs.
 
 ## Full-query ingestion
 

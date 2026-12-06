@@ -8,7 +8,7 @@ message Search {
   string start_date = 2 [(buf.validate.field).string = {pattern: "^$|^[0-9]{4}-[0-9]{2}-[0-9]{2}$"}];
   string end_date = 3 [(buf.validate.field).string = {pattern: "^$|^[0-9]{4}-[0-9]{2}-[0-9]{2}$"}];
   string sort = 4 [(buf.validate.field).string = {in: ["relevance", "pub_date"]}];
-  // Not used. Old saved searches, schedules and full ingestions still hold it.
+  // Not used. Old saved searches and full ingestions still hold it.
   int32 max_results = 5 [(buf.validate.field).int32 = {gte: 0, lte: 1000}];
 }
 // The number of PubMed Central matches of a query. Saves nothing.
@@ -56,34 +56,6 @@ message LibraryPage {
   int32 page = 3 [(buf.validate.field).int32.gte = 1];
   int32 page_size = 4 [(buf.validate.field).int32 = {gte: 1, lte: 100}];
   int32 total_pages = 5 [(buf.validate.field).int32.gte = 0];
-}
-message ScheduleCreate {
-  string query_id = 1 [(buf.validate.field).string.uuid = true];
-  string name = 2 [(buf.validate.field).string = {min_len: 1, max_len: 120, pattern: "\\S"}];
-  int32 interval_hours = 3 [(buf.validate.field).int32 = {in: [1, 24, 168]}];
-  bool enabled = 4;
-  bool ingest_new = 5;
-}
-message ScheduleToggle {
-  optional bool enabled = 1 [(buf.validate.field).required = true];
-}
-message ScheduleRecord {
-  string schedule_id = 1 [(buf.validate.field).string.uuid = true];
-  string name = 2;
-  Search search = 3;
-  int32 interval_hours = 4;
-  bool enabled = 5;
-  bool ingest_new = 6;
-  string created_at = 7;
-  string next_run_at = 8;
-  string last_started_at = 9;
-  string last_finished_at = 10;
-  string status = 11;
-  string run_id = 12;
-  string last_query_id = 13;
-  string last_request_id = 14;
-  string error = 15;
-  bool last_truncated = 16;
 }
 message QueryRecord {
   string query_id = 1;

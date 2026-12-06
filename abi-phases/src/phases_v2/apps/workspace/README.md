@@ -52,7 +52,6 @@ response sets.
 | `#/library`, `#/library?query_id=...&page=2` | The paper library, with its filters and page |
 | `#/library/search?query=<query_id>` | PubMed search, with a saved search previewed |
 | `#/library/downloads` | Ingestion requests and full ingestions |
-| `#/library/schedules` | Scheduled searches |
 | `#/library/enrichment` | OpenAlex enrichment (only when the module is enabled) |
 | `#/collections`, `#/collections/<collection_id>`, `#/collections/new` | Collections; a saved collection's page has its Schedules |
 | `#/prompts`, `#/prompts/<prompt_id>`, `#/prompts/new` | The prompt library: editor, Try it on a few chunks of a paper, and the version history with a line diff |
@@ -63,7 +62,7 @@ response sets.
 | `#/search?q=...&mode=semantic\|keyword\|effects&prompt=...&model=...&path=...&collection=...` | Search results |
 | `#/help` | Help: Getting started (signing in, opening the app, the four steps), then every help page |
 | `#/help/<topic>` | A help page: `overview`, `library`, `collections`, `prompts`, `runs`, `results`, `search`, `glossary`, `assistant`, `faq` (`getting-started` is the index) |
-| `#/help/<topic>/<entry>` | A help page opened at one entry, scrolled to it with focus on its heading, for example `#/help/library/schedules` or `#/help/faq/run-failed` |
+| `#/help/<topic>/<entry>` | A help page opened at one entry, scrolled to it with focus on its heading, for example `#/help/collections/schedules` or `#/help/faq/run-failed` |
 
 A paper's page is reached from Results and from the other sections: a search hit's
 **Open paper**, a paper in a collection's Papers table, a run's **Papers in this run**
