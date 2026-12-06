@@ -39,6 +39,9 @@ class FakeScheduleStore:
     def __init__(self) -> None:
         self.rows: dict[str, Schedule] = {}
         self.state_rows: dict[str, ScheduleState] = {}
+        #: The next state saves that fail, as a DuckLake write conflict would.
+        self.failing_state_saves = 0
+        self.state_saves = 0
 
     def schedules(self, collection_id=None):
         return [
@@ -64,6 +67,10 @@ class FakeScheduleStore:
         return self.state_rows.get(schedule_id)
 
     def save_state(self, state):
+        if self.failing_state_saves:
+            self.failing_state_saves -= 1
+            raise RuntimeError("DuckLake commit conflict")
+        self.state_saves += 1
         self.state_rows[state.schedule_id] = state
 
 
@@ -202,6 +209,9 @@ class FakePipeline:
     requests: dict[str, dict[str, Any]] = field(default_factory=dict)
     submitted: list[dict[str, Any]] = field(default_factory=list)
     submit_error: str = ""
+    #: Raised by a submit after it recorded the request (a timeout, say).
+    error_after_submit: Exception | None = None
+    clock: Any = None
 
     def papers(self, collection_id):
         if collection_id in self.refusals:
@@ -219,15 +229,17 @@ class FakePipeline:
             if r["status"] in (REQUEST_PENDING, REQUEST_RUNNING)
         ]
 
-    def submit(self, collection_id, process, requested_by):
+    def submit(self, collection_id, process, requested_by, request_id):
         if self.submit_error:
             raise ValueError(self.submit_error)
+        assert request_id not in self.requests, "a request id is used two times"
         artifacts = self.papers(collection_id)
-        request_id = str(uuid.uuid4())
         self.requests[request_id] = {
             "status": REQUEST_PENDING,
             "error": "",
             "artifacts": artifacts,
+            "process": process,
+            "queued_at": self.clock() if self.clock else None,
         }
         self.submitted.append(
             {
@@ -237,11 +249,17 @@ class FakePipeline:
                 "requested_by": requested_by,
             }
         )
+        if self.error_after_submit is not None:
+            raise self.error_after_submit
         return request_id
 
     def request(self, request_id):
-        r = self.requests[request_id]
-        return RequestState(r["status"], r["error"])
+        r = self.requests.get(request_id)
+        if r is None:
+            return None
+        return RequestState(
+            r["status"], r["error"], r.get("queued_at"), r.get("process")
+        )
 
     def fail(self, request_id, message):
         request = self.requests[request_id]

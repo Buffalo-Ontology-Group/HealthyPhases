@@ -82,6 +82,7 @@ def new_work(
     state: ScheduleState,
     current: list[dict[str, Any]],
     completed: list[dict[str, Any]] | None,
+    completed_process: Process | None = None,
 ) -> str:
     """Why a Phase v2 run is needed now, in plain words; empty when it is not.
 
@@ -89,13 +90,17 @@ def new_work(
     process changed after the last completed run was queued, or when the
     collection holds papers that the last completed run did not read. A run
     that failed or was canceled is not completed; a run that ended with a few
-    failed chunks is.
+    failed chunks is. A process that was changed and then set back to that of
+    the last completed run (``completed_process``, when known) is no change.
     """
     if not state.completed_request_id or state.completed_at is None:
         return "No scheduled run has completed yet."
     if completed is None:
         return "The papers of the last completed run are not known."
-    if schedule.process_changed_at > state.completed_at:
+    if schedule.process_changed_at > state.completed_at and not (
+        completed_process is not None
+        and same_process(schedule.process, completed_process)
+    ):
         return "The chunker, prompts or model changed."
     added = new_papers(current, completed)
     if added:
@@ -206,6 +211,10 @@ class CollectionSchedules:
 
         The source becomes a tracked saved search, which joins the collection
         as a ``pubmed_query`` member. Every check comes before the first write.
+        If a later write fails (the member or the schedule), the saved search
+        that was made stays, with no members, and maybe as a member of the
+        collection. It holds no papers, so a run reads nothing from it; a new
+        try makes a new saved search.
         """
         self._collections.changeable(collection_id, actor)
         check_interval(interval_hours)

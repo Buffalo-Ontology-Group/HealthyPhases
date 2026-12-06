@@ -11,8 +11,10 @@ from phases_v2.collection_schedules.cycle import (
     LOST_PIPELINE,
     LOST_REFRESH,
     LOST_REQUEST,
+    REFRESH_OVERDUE,
     SEARCH_GONE,
     ScheduleCycle,
+    planned_request_id,
 )
 from phases_v2.collection_schedules.domain import CollectionSchedules
 from phases_v2.collection_schedules.fakes import (
@@ -52,7 +54,8 @@ def env():
     searches = FakeSearches(matches={"solitude": 321, "loneliness": 50})
     collections = FakeCollections(owners={"solitude": "user-ada", "other": None})
     pipeline = FakePipeline(
-        collections={"solitude": [artifact("1"), artifact("2")], "other": []}
+        collections={"solitude": [artifact("1"), artifact("2")], "other": []},
+        clock=clock,
     )
     monitor = FakeMonitor()
     disk = FakeDisk()
@@ -339,6 +342,23 @@ def test_a_process_change_so_a_run(env):
     assert env.pipeline.submitted[-1]["process"] == newer
 
 
+def test_a_process_set_back_before_the_next_run_is_no_new_work(env):
+    complete_run(env)
+    env.clock.advance(hours=1)
+    newer = Process("window_1", ("solitude_what@v2",), "openai/gpt-4.1-mini")
+    env.schedules.update("solitude", env.schedule_id, ADA, process=newer)
+    env.clock.advance(hours=1)
+    back = Process("window_1", ("solitude_what@v1",), "openai/gpt-4.1-mini")
+    env.schedules.update("solitude", env.schedule_id, ADA, process=back)
+    next_day(env)
+
+    refreshed(env)
+    env.cycle.tick()
+
+    assert state(env).status == "no_new_work"
+    assert len(env.pipeline.submitted) == 1
+
+
 def test_a_change_of_frequency_alone_is_no_new_work(env):
     complete_run(env)
     env.schedules.update("solitude", env.schedule_id, ADA, interval_hours=168)
@@ -584,7 +604,7 @@ def test_the_run_keeps_following_its_request_through_a_read_error(env):
 def test_an_error_while_queueing_fails_the_run(env):
     refreshed(env)
 
-    def broken(collection_id, process, requested_by):
+    def broken(collection_id, process, requested_by, request_id):
         raise RuntimeError("commit conflict")
 
     env.pipeline.submit = broken
@@ -669,3 +689,274 @@ def test_a_download_that_ends_during_the_check_is_not_lost(env):
 
     assert env.searches.failed == {}
     assert state(env).status == "running"
+
+
+# -- the state save fails after the submission (review finding 1) -------------
+
+
+def test_a_lost_state_save_after_the_submit_follows_that_request(env):
+    refreshed(env)
+    # DOWNLOADING -> WAITING is saved; the save of RUNNING fails once.
+    saves = env.store.save_state
+
+    def fail_running(new_state):
+        if new_state.status == "running":
+            env.store.save_state = saves
+            raise RuntimeError("DuckLake commit conflict")
+        saves(new_state)
+
+    env.store.save_state = fail_running
+    env.cycle.tick()
+    assert state(env).status == "waiting"
+    assert len(env.pipeline.submitted) == 1
+    request_id = env.pipeline.submitted[0]["request_id"]
+    assert request_id == planned_request_id(state(env).cycle_id)
+
+    # The next tick finds the request of this run: it is not "another source".
+    env.cycle.tick()
+    s = state(env)
+    assert (s.status, s.request_id) == ("running", request_id)
+    assert s.submitted_at is not None
+    assert len(env.pipeline.submitted) == 1
+
+    env.pipeline.finish(request_id)
+    env.cycle.tick()
+    s = state(env)
+    assert (s.status, s.completed_request_id) == ("succeeded", request_id)
+    assert len(env.pipeline.submitted) == 1
+
+
+def test_a_request_that_ended_before_the_state_was_saved_is_followed(env):
+    refreshed(env)
+    saves = env.store.save_state
+
+    def fail_running(new_state):
+        if new_state.status == "running":
+            env.store.save_state = saves
+            raise RuntimeError("DuckLake commit conflict")
+        saves(new_state)
+
+    env.store.save_state = fail_running
+    env.cycle.tick()
+    request_id = env.pipeline.submitted[0]["request_id"]
+    env.pipeline.finish(request_id)
+
+    env.cycle.tick()
+    s = state(env)
+    assert (s.status, s.completed_request_id) == ("succeeded", request_id)
+    assert len(env.pipeline.submitted) == 1
+
+
+def test_a_submit_error_after_the_request_was_recorded_follows_it(env):
+    refreshed(env)
+    env.pipeline.error_after_submit = TimeoutError("read timed out")
+    env.cycle.tick()
+    assert state(env).status == "waiting"
+    assert "read timed out" in state(env).error
+
+    env.pipeline.error_after_submit = None
+    env.cycle.tick()
+    s = state(env)
+    assert s.status == "running"
+    assert s.request_id == env.pipeline.submitted[0]["request_id"]
+    assert s.error == ""
+    assert len(env.pipeline.submitted) == 1
+
+
+def test_each_run_queues_its_own_request_id(env):
+    first = complete_run(env)
+    next_day(env)
+    env.pipeline.collections["solitude"].append(artifact("3"))
+    refreshed(env)
+    env.cycle.tick()
+    second = state(env).request_id
+    assert second != first
+    assert second == planned_request_id(state(env).cycle_id)
+
+
+def test_a_request_that_is_gone_fails_the_run_in_plain_words(env):
+    refreshed(env)
+    env.cycle.tick()
+    request_id = state(env).request_id
+    del env.pipeline.requests[request_id]
+
+    env.cycle.tick()
+    assert state(env).status == "failed"
+    assert f"request {request_id} of this run is not found" in state(env).error
+    next_day(env)
+    assert len(env.cycle.tick()) == 1
+
+
+# -- time limits and shown errors (review finding 2) -------------------------
+
+
+def test_a_download_that_never_ends_fails_the_run_after_24_hours(env):
+    refreshed(env, RefreshResult(matches=321, request_ids=["dl-1", "dl-2"]))
+    env.searches.downloads["dl-1"] = "succeeded"
+    env.clock.advance(hours=23, minutes=59)
+    env.cycle.tick()
+    assert state(env).status == "downloading"
+
+    env.clock.advance(minutes=1)
+    assert env.cycle.tick() == []
+    s = state(env)
+    assert s.status == "failed"
+    assert "1 PDF download request did not end within 24 hours" in s.error
+    assert "dl-2" in s.error and "dl-1" not in s.error
+    assert env.pipeline.submitted == []
+    # The request itself is not changed, and the next run starts at once.
+    assert env.searches.downloads["dl-2"] == "pending"
+    assert len(env.cycle.tick()) == 1
+
+
+def test_a_stuck_run_does_not_stop_the_other_schedules(env):
+    refreshed(env, RefreshResult(matches=321, request_ids=["dl-1"]))
+    other = env.schedules.create(
+        "other", Source("loneliness"), PROCESS, 24, Actor.user("user-bob", "Bob")
+    )
+    env.clock.advance(hours=12)
+    assert env.cycle.tick() == []  # still waiting for dl-1
+
+    env.clock.advance(hours=12)
+    env.cycle.tick()
+    assert state(env).status == "failed"
+    assert [launch.schedule_id for launch in env.cycle.tick()] == [other["schedule_id"]]
+
+
+def test_a_refresh_job_that_never_ends_fails_the_run_after_24_hours(env):
+    launch = env.cycle.tick()[0]
+    env.clock.advance(hours=24)
+
+    assert env.cycle.tick() == []
+    assert state(env).status == "failed"
+    assert state(env).error == REFRESH_OVERDUE
+    # A refresh job that still runs later changes nothing.
+    assert env.cycle.refresh(launch.schedule_id, launch.cycle_id) is None
+
+
+def test_a_repeated_check_error_past_24_hours_fails_the_download_step(env):
+    refreshed(env, RefreshResult(matches=321, request_ids=["dl-1"]))
+    env.searches.active_downloads = lambda: (_ for _ in ()).throw(
+        RuntimeError("PubMed store unreadable")
+    )
+    env.clock.advance(hours=24)
+    env.cycle.tick()
+    s = state(env)
+    assert s.status == "failed"
+    assert "did not get past the PDF downloads within 24 hours" in s.error
+    assert "PubMed store unreadable" in s.error
+
+
+def test_an_error_that_repeats_shows_on_the_schedule_once(env):
+    refreshed(env)
+    env.cycle.tick()
+    request_id = state(env).request_id
+
+    def broken(request_id):
+        raise RuntimeError("run_requests table is locked")
+
+    request = env.pipeline.request
+    env.pipeline.request = broken
+    env.cycle.tick()
+    s = state(env)
+    assert s.status == "running"
+    assert "run_requests table is locked" in s.error
+    assert "next check tries again" in s.error
+    shown = env.store.state_saves
+    env.cycle.tick()
+    assert env.store.state_saves == shown  # the same error is not written again
+    listed = env.schedules.list("solitude", ADA)[0]
+    assert "run_requests table is locked" in listed["error"]
+
+    # The next check that goes on removes the error.
+    env.pipeline.request = request
+    env.pipeline.requests[request_id]["status"] = "running"
+    env.cycle.tick()
+    s = state(env)
+    assert (s.status, s.request_status, s.error) == ("running", "running", "")
+
+
+def test_an_error_while_waiting_shows_and_goes_with_the_next_step(env):
+    other = env.pipeline.other_request()
+    refreshed(env)
+    env.cycle.tick()
+    assert state(env).status == "waiting"
+    env.monitor.error = RuntimeError("Dagster run storage timed out")
+
+    env.cycle.tick()
+    assert state(env).status == "waiting"
+    assert "Dagster run storage timed out" in state(env).error
+
+    env.monitor.error = None
+    env.pipeline.finish(other)
+    env.cycle.tick()
+    assert (state(env).status, state(env).error) == ("running", "")
+
+
+def test_a_check_error_that_cannot_be_saved_is_logged_only(env, caplog):
+    refreshed(env)
+    env.cycle.tick()
+    env.pipeline.request = lambda request_id: (_ for _ in ()).throw(
+        RuntimeError("run_requests table is locked")
+    )
+    env.store.failing_state_saves = 1
+    env.cycle.tick()
+    assert state(env).status == "running"
+    assert state(env).error == ""
+    assert "could not be read or saved" in caplog.text
+
+
+# -- the disk before the Phase v2 run (review finding 3) ---------------------
+
+
+def test_enough_disk_for_the_phase_v2_run_queues_it(env):
+    refreshed(env, RefreshResult(matches=321, downloads_queued=100))
+    env.disk.free = 9 * GB  # 100 papers take about 3.7 GB: 5.3 GB stay free.
+    env.cycle.tick()
+    assert state(env).status == "running"
+    assert len(env.pipeline.submitted) == 1
+
+
+def test_less_than_5_gb_before_the_phase_v2_run_fails_and_queues_nothing(env):
+    refreshed(env)
+    env.disk.free = 4 * GB
+    env.cycle.tick()
+
+    s = state(env)
+    assert s.status == "failed"
+    assert "4.0 GB" in s.error and "5 GB" in s.error
+    assert "queued no Phase v2 run" in s.error
+    assert s.work_reason == "No scheduled run has completed yet."
+    assert env.pipeline.submitted == []
+    # The next run still happens, and queues the run when there is room.
+    env.disk.free = 30 * GB
+    next_day(env)
+    refreshed(env)
+    env.cycle.tick()
+    assert state(env).status == "running"
+
+
+def test_new_papers_that_would_leave_less_than_5_gb_are_not_processed(env):
+    refreshed(env, RefreshResult(matches=321, downloads_queued=200))
+    env.disk.free = 10 * GB  # 200 papers take about 7.4 GB.
+    env.cycle.tick()
+
+    s = state(env)
+    assert s.status == "failed"
+    assert "200 new papers" in s.error and "7.4 GB" in s.error
+    assert "less than 5 GB" in s.error
+    assert env.pipeline.submitted == []
+
+
+def test_the_disk_is_checked_only_when_the_run_can_be_queued(env):
+    other = env.pipeline.other_request()
+    refreshed(env)
+    env.disk.error = OSError("disk gone")
+    env.cycle.tick()
+    assert state(env).status == "waiting"  # busy: no disk check yet
+
+    env.pipeline.finish(other)
+    env.cycle.tick()
+    assert state(env).status == "failed"
+    assert "could not be read (disk gone)" in state(env).error
+    assert "queued no Phase v2 run" in state(env).error

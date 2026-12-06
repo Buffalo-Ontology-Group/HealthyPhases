@@ -26,8 +26,17 @@ INTERVALS = (DAILY, WEEKLY)
 #: Above this number of PMC matches, the user must accept a warning.
 LARGE_SOURCE = 1000
 
-#: A run stops before it downloads anything when less disk space is free.
+#: A run stops before it downloads anything, and before it queues its Phase v2
+#: run, when less disk space is free.
 MIN_FREE_BYTES = 5 * 1024**3
+
+#: About how much disk one paper takes once the Phase v2 run processed it (PDF,
+#: chunks, vectors and results). Most of it comes from the Phase v2 run.
+PROCESSED_PAPER_BYTES = 38 * 1024**2
+
+#: How long a run may stay in REFRESHING or DOWNLOADING, from its start. After
+#: it, the run fails, so that one stuck request does not stop every schedule.
+STEP_HOURS = 24
 
 # Where a schedule is in its run cycle. A schedule rests in IDLE (it never
 # ran), SUCCEEDED, NO_NEW_WORK or FAILED until its next run is due.
@@ -181,6 +190,10 @@ class Launch:
 class RequestState:
     status: str
     error: str = ""
+    #: When the request was queued.
+    queued_at: datetime | None = None
+    #: What the request runs.
+    process: Process | None = None
 
 
 @dataclass
@@ -312,16 +325,23 @@ class Pipeline(Protocol):
         ...
 
     def submit(
-        self, collection_id: str, process: Process, requested_by: str | None
+        self,
+        collection_id: str,
+        process: Process,
+        requested_by: str | None,
+        request_id: str,
     ) -> str:
-        """Queue a run on the collection now. The request id.
+        """Queue a run on the collection now, with this request id. The id.
 
-        Raises ``ValueError`` in plain words when the run cannot be queued,
-        for example when the model is not available.
+        The caller chooses the id, so that it can find the request again when
+        it could not record it. Raises ``ValueError`` in plain words when the
+        run cannot be queued, for example when the model is not available.
         """
         ...
 
-    def request(self, request_id: str) -> RequestState: ...
+    def request(self, request_id: str) -> RequestState | None:
+        """The request, or ``None`` when there is no request with this id."""
+        ...
 
     def fail(self, request_id: str, message: str) -> bool:
         """Record the request as failed, when its run was lost.

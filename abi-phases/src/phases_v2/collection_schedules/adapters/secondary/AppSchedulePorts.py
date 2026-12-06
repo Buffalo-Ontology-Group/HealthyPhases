@@ -13,7 +13,11 @@ from phases_v2.collection_schedules.interfaces import Process, RequestState
 from phases_v2.ownership import Actor
 from phases_v2.ports import RowStore
 from phases_v2.requests.domain import mark_failed
-from phases_v2.requests.interfaces import InvalidTransition, RequestStore
+from phases_v2.requests.interfaces import (
+    InvalidTransition,
+    RequestNotFound,
+    RequestStore,
+)
 
 
 class AppCollections:
@@ -78,17 +82,31 @@ class AppPipeline:
         return [request.request_id for request in self._requests.active()]
 
     def submit(
-        self, collection_id: str, process: Process, requested_by: str | None
+        self,
+        collection_id: str,
+        process: Process,
+        requested_by: str | None,
+        request_id: str,
     ) -> str:
         inputs = _inputs(collection_id, process)
         inputs.pop("locations")
         return self._service.submit_collection_run(
-            **inputs, requested_by=requested_by
+            **inputs, requested_by=requested_by, request_id=request_id
         ).request_id
 
-    def request(self, request_id: str) -> RequestState:
-        request = self._requests.get(request_id)
-        return RequestState(request.status, request.error or "")
+    def request(self, request_id: str) -> RequestState | None:
+        try:
+            request = self._requests.get(request_id)
+        except RequestNotFound:
+            return None
+        return RequestState(
+            request.status,
+            request.error or "",
+            queued_at=request.requested_at,
+            process=Process(
+                request.chunker_id, tuple(request.prompt_ids), request.model_id
+            ),
+        )
 
     def fail(self, request_id: str, message: str) -> bool:
         try:

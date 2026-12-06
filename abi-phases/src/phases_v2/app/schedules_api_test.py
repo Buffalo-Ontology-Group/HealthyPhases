@@ -32,8 +32,9 @@ from phases_v2.collection_schedules.adapters.secondary.DatasetScheduleStore impo
 from phases_v2.collection_schedules.adapters.secondary.PubmedScheduleSearches import (
     PubmedScheduleSearches,
 )
-from phases_v2.collection_schedules.cycle import ScheduleCycle
+from phases_v2.collection_schedules.cycle import ScheduleCycle, planned_request_id
 from phases_v2.collection_schedules.fakes import Clock, FakeDisk, FakeMonitor
+from phases_v2.collection_schedules.interfaces import Process
 from phases_v2.datasets.row_store import DatasetRowStore
 from phases_v2.datasets.store import ensure_datasets
 from phases_v2.models.catalog import DECLARED_MODELS
@@ -387,6 +388,23 @@ def test_runs_add_new_papers_and_run_phase_v2_only_for_new_work(env):
 
     # The runs refreshed one saved search, and made no other.
     assert len(env.publisher.store.rows("queries")) == 1
+
+
+def test_the_scheduled_request_has_the_id_of_its_run_and_can_be_found(env):
+    schedule_id = add(env)["schedule_id"]
+    first = one_run(env, schedule_id)
+    pipeline = AppPipeline(env.service, env.requests, env.rows)
+
+    assert first.request_id == planned_request_id(first.cycle_id)
+    found = pipeline.request(first.request_id)
+    assert found.status == "pending"
+    assert found.queued_at is not None
+    assert found.process == Process(
+        WINDOW_512_128.chunker_id,
+        tuple(process()["prompt_ids"]),
+        DECLARED_MODELS[0].model_id,
+    )
+    assert pipeline.request("no-such-request") is None
 
 
 def test_a_paper_with_no_pdf_is_not_sent_again_before_30_days(env):

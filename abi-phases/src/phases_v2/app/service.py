@@ -243,6 +243,7 @@ class PipelineAppService:
         model_id: str,
         requested_by: str | None = None,
         resolution: Resolution | None = None,
+        request_id: str | None = None,
     ) -> RunRequest:
         """Queue a run over exactly the papers the collection holds right now.
 
@@ -251,6 +252,7 @@ class PipelineAppService:
         them; ingestion then reads only those artifacts. A caller that already
         resolved the collection (from :meth:`collection_run_scope`) passes that
         ``resolution``, so the run reads what was resolved and nothing newer.
+        A caller that must find the request again chooses its ``request_id``.
         """
         from phases_v2.sources.phases_v2_sources import submit_with_manifest
 
@@ -275,6 +277,7 @@ class PipelineAppService:
             prompt_ids=prompt_ids,
             model_id=model_id,
             requested_by=requested_by,
+            request_id=request_id,
         )
 
     def submit_pubmed(self, payload, actor: Actor = NOBODY):

@@ -1006,8 +1006,10 @@ class WorkspaceActions:
         )
         large = bool(counted["large"])
         # Counted before the token is redeemed, because the token is bound to
-        # whether the search is above the warning limit. When PubMed is down,
-        # the user gets that error and the token stays valid for a retry.
+        # whether the search is above the warning limit. When PubMed is down
+        # at this count, the user gets that error and the token stays valid
+        # for a retry. ``create`` counts again after the token is used: a
+        # PubMed error there needs a new confirmation.
         self._guard.redeem(
             confirmation_token,
             COLLECTION_SCHEDULE,
