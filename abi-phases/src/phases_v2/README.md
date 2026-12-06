@@ -706,11 +706,19 @@ Routes, under `/phases_v2/api/collections/{collection_id}/schedules`:
   the collection as a `pubmed_query` member. The first run is due at once.
 - `PATCH .../{schedule_id}` with `{process?, interval_hours?, enabled?}` changes them. The
   source does not change: delete the schedule and add a new one. A new process records
-  `process_changed_at`.
+  `process_changed_at`; the same prompts in another order are the same process.
 - `DELETE .../{schedule_id}` removes the schedule. The member and its papers stay.
 
 Only who may change the collection adds, changes or deletes its schedules. A PubMed error
 is a 502 with its reason. An archived collection's schedules stop.
+
+In the app, a saved collection's page has a **Schedules** card: the list, with each
+schedule's search, frequency, process (chunker, each prompt with its pinned version, model),
+state, next run, last run and its Phase v2 run; **Turn off** / **Turn on**, **Edit**
+(frequency and process, with a warning when the process changes) and **Delete**; and
+**Add a schedule**, which counts the PMC matches and asks for **I accept** above 1,000.
+Someone else's collection shows the card read-only. The Assistant lists a collection's
+schedules and adds one after a yes (see [The Assistant](#the-assistant)).
 
 The sensor `phases_v2_collection_schedule_sensor` moves one schedule at a time through its
 run, and keeps the state in `collection_schedule_states`: no job waits in a loop.
@@ -843,7 +851,9 @@ Search app; their HTTP APIs are unchanged. Its sections, in the left navigation:
   The list shows the user's own collections, or everyone's (**Show**), each with its owner;
   someone else's collection opens read-only, with running, results and search still open.
   Library rows with a downloaded PDF, and whole saved searches, have **Add to collection**.
-  Storage folders can still be created and uploaded into from this page.
+  Storage folders can still be created and uploaded into from this page. Its
+  **Schedules** card adds, edits, turns on or off and deletes the collection's
+  [schedules](#collection-schedules).
 - **Prompts**: browse full prompt text, create prompts, and save edits as
   new versions. Prompt text must contain `{chunk_text}` and use one of the supported
   extraction output schemas. Old versions remain selectable and resolvable by workers.
@@ -1025,8 +1035,8 @@ services when those modules are loaded. It never calls the HTTP API.
 
 - **Reads** collections with their members and papers, saved PubMed searches and the
   library, prompts and versions, models and chunkers, runs and their counts, PubMed
-  downloads, schedules and enrichments, saved configurations, papers and a paper's
-  results, and searches findings by meaning or keyword.
+  downloads, schedules and enrichments, a collection's schedules, saved configurations,
+  papers and a paper's results, and searches findings by meaning or keyword.
 - **Acts freely**: searches PubMed (saving the search), creates a collection, renames or
   describes it, adds members, saves a version of the user's own prompt, duplicates any
   prompt into one of the user's own, tries a prompt (at most 10 chunks, writing nothing)
@@ -1036,10 +1046,12 @@ services when those modules are loaded. It never calls the HTTP API.
   `owner="mine"` for "my prompts", "my collections", "my runs" or "my configurations".
 - **Acts after a yes**: queuing a run on a collection, downloading a PubMed search's
   papers (previewed ones, or all it matches as a full ingestion), creating a PubMed
-  schedule and queuing OpenAlex enrichment. Each is a `prepare_*` tool, which checks what
+  schedule, adding a schedule to a collection and queuing OpenAlex enrichment. Each is a
+  `prepare_*` tool, which checks what
   queuing would check and returns a plain summary with a token, and a `queue_*` or
   `create_*` tool, which needs that token with the same parameters.
-- **Never** deletes, archives, removes a member or turns a schedule off: no tool does.
+- **Never** deletes, archives, removes a member, or turns off or edits a schedule: no
+  tool does.
   It has only these tools; the default agent tools (files, commands) are off.
 
 `assistant/confirmations.py` enforces the yes. A token is single-use, expires after ten
@@ -1052,7 +1064,9 @@ turn that prepared it: the agent records the latest user message around its tool
 action covers can change after it was prepared, the token is also bound to it: a run to
 the exact papers the collection resolved to (`PipelineAppService.collection_run_scope`,
 also used to submit that same resolution), a previewed download to its PMIDs (passed to
-the publisher by name), an enrichment to its paper count. If that changed, the action is
+the publisher by name), an enrichment to its paper count, a collection schedule to whether
+its search finds more than 1,000 PMC papers (the yes accepts that warning, and only that
+one). If that changed, the action is
 prepared again. Tokens live in the API process, which is a single one; a restart only
 means preparing again. A queued run records the user's Nexus id as `requested_by`, as the
 app does; PubMed downloads,

@@ -235,6 +235,21 @@ def test_the_same_process_again_is_no_change_of_process(env):
     assert changed["process_changed_at"] == created["process_changed_at"]
 
 
+def test_the_same_prompts_in_another_order_are_no_change_of_process(env):
+    created = add(env)
+    env.clock.advance(hours=3)
+    reordered = Process(
+        PROCESS.chunker_id, tuple(reversed(PROCESS.prompt_ids)), PROCESS.model_id
+    )
+
+    changed = env.schedules.update(
+        "ada-col", created["schedule_id"], ADA, process=reordered
+    )
+
+    assert changed["process_changed_at"] == created["process_changed_at"]
+    assert changed["process"]["prompt_ids"] == list(PROCESS.prompt_ids)
+
+
 def test_frequency_and_enabled_change_and_the_source_stays(env):
     created = add(env)
     env.clock.advance(hours=1)

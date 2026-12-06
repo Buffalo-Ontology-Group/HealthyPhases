@@ -23,7 +23,7 @@ workspace/
 │   ├── help/topics.js    # the help pages: one per section, Getting started, Glossary, The Assistant, FAQ
 │   └── sections/         # overview, library, collections, prompts, runs, results, search, help
 │                         # (+ search_render; prompt_try and prompt_versions for Prompts;
-│                         # paper_view for Results)
+│                         # paper_view for Results; collection_schedules for Collections)
 ├── tests/                # node --test suites (*.cjs) and their small DOM stand-in
 ├── manifest_test.py      # catalog, serving and packaging checks
 └── package.json          # marks js/ as ES modules for Node; not used by the browser
@@ -54,7 +54,7 @@ response sets.
 | `#/library/downloads` | Ingestion requests and full ingestions |
 | `#/library/schedules` | Scheduled searches |
 | `#/library/enrichment` | OpenAlex enrichment (only when the module is enabled) |
-| `#/collections`, `#/collections/<collection_id>`, `#/collections/new` | Collections |
+| `#/collections`, `#/collections/<collection_id>`, `#/collections/new` | Collections; a saved collection's page has its Schedules |
 | `#/prompts`, `#/prompts/<prompt_id>`, `#/prompts/new` | The prompt library: editor, Try it on a few chunks of a paper, and the version history with a line diff |
 | `#/runs`, `#/runs/<request_id>` | Run requests, with one opened |
 | `#/runs/new` | The new-run form and saved configurations |
@@ -133,9 +133,36 @@ loads its choices, which entering it does), `toast`, `confirm` and `every`.
 from any section: it adds members to a chosen collection or a new one, and resolves with
 that collection, or `null` when cancelled.
 
+## Collection schedules
+
+`js/sections/collection_schedules.js` renders the **Schedules** card of a saved collection
+(module README, "Collection schedules"). `createSchedules(ctx, { collectionId, readOnly,
+active })` mounts it; Collections calls `open()` when a collection opens, `render()` when
+its owner rules are known and `load()` on refresh.
+
+- **The list** shows, for each schedule, its search and dates, its frequency, its process
+  (the chunker, each prompt as `name · version <last 8 characters of its prompt_id>`, which
+  is the stored version, and the model), **On** or **Off**, the state of its run, its next
+  run, its last run (PMC matches, papers added, downloads queued, papers waiting for retry,
+  why a Phase v2 run was queued and a link to it) and its error as the server wrote it.
+  While a run is in progress, the list is read again every 10 seconds.
+- **Add a schedule**: the PubMed query and optional dates, **Count papers** (`POST
+  .../schedules/count`), the frequency, the chunker, the prompts and the model (available
+  models only). Above 1,000 PMC papers the count shows a warning and **I accept**, and the
+  schedule is sent with `accept_large` only when it is checked. A changed search drops the
+  count and the check. If the search grows past 1,000 after the count, the server's 409
+  (`ApiError.detail`: `{message, matches, limit}`) shows the warning instead.
+- **Edit** fills the same form with the stored values; the search stays fixed. A change of
+  chunker, prompts or model shows a warning that the next run processes all papers of the
+  collection. The edit sends `process` only when the process changed (the order of the
+  prompts does not count), and `interval_hours` only when the frequency changed.
+- **Turn off** / **Turn on** sends only `enabled`; **Delete** asks first.
+- Someone else's collection (or a schedule whose `can_change` is false) shows the list
+  only, with no actions and no form.
+
 Every destructive or costly action asks first: archiving a collection, removing a
 collection member, deleting a
-schedule, starting a full ingestion, queueing OpenAlex enrichment and running a saved
+schedule (in Library or on a collection), starting a full ingestion, queueing OpenAlex enrichment and running a saved
 configuration. While the confirmed action is being sent, Cancel and Escape are held
 back, so the dialog only ever reports what actually happened.
 
@@ -160,8 +187,8 @@ message the app shows.
   **Save as new version** buttons, says why under the editor and makes
   **Duplicate prompt** the main action, which proposes a free "<name> copy" name. Someone
   else's collection disables every control that changes it (`CHANGE_CONTROLS`), hides
-  **Archive collection** and the members' **Remove**, and says why; running, results and
-  search stay. **Add to collection** offers only collections the user can change, and
+  **Archive collection**, the members' **Remove** and the schedules' actions and form,
+  and says why; running, results and search stay. **Add to collection** offers only collections the user can change, and
   **Upload PDFs to a folder** leaves out the upload folders of the collections they cannot
   change (`uploadableFolder`).
 - **Empty Mine.** Each list says how to make one's own, or to show everyone's.

@@ -133,6 +133,15 @@ def view(
     }
 
 
+def same_process(one: Process, other: Process) -> bool:
+    """Whether two processes do the same work. The order of prompts does not count."""
+    return (
+        one.chunker_id == other.chunker_id
+        and one.model_id == other.model_id
+        and sorted(one.prompt_ids) == sorted(other.prompt_ids)
+    )
+
+
 def check_interval(interval_hours: int) -> int:
     if interval_hours not in INTERVALS:
         raise ValueError(
@@ -247,7 +256,7 @@ class CollectionSchedules:
         if enabled is not None:
             changes["enabled"] = enabled
         now = self._clock()
-        if process is not None and process != current.process:
+        if process is not None and not same_process(process, current.process):
             self._process.check(collection_id, process)
             changes.update(process=process, process_changed_at=now)
         updated = replace(current, updated_at=now, **changes)

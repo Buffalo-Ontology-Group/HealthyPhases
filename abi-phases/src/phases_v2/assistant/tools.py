@@ -18,6 +18,7 @@ COSTLY_PAIRS = {
     "prepare_run": "queue_run",
     "prepare_pubmed_ingestion": "queue_pubmed_ingestion",
     "prepare_pubmed_schedule": "create_pubmed_schedule",
+    "prepare_collection_schedule": "create_collection_schedule",
     "prepare_openalex_enrichment": "queue_openalex_enrichment",
 }
 
@@ -97,6 +98,15 @@ def build_tools(actions: WorkspaceActions) -> list[BaseTool]:
         """Recent PubMed downloads and full ingestions, scheduled searches, and
         OpenAlex enrichments, with their status."""
         return actions.list_downloads_and_enrichments()
+
+    @tool
+    def list_collection_schedules(collection_id: str) -> dict[str, Any]:
+        """The schedules of one collection. Each searches PubMed Central for a
+        query every day or every week, adds the new papers to the collection,
+        and runs the pipeline with its chunker, pinned prompt versions and
+        model. Shows each one's state, next run, last run (matches, papers
+        added, downloads, papers waiting for retry, pipeline run) and error."""
+        return actions.list_collection_schedules(collection_id)
 
     @tool
     def list_run_configurations(owner: str = "all") -> dict[str, Any]:
@@ -364,6 +374,62 @@ def build_tools(actions: WorkspaceActions) -> list[BaseTool]:
         )
 
     @tool
+    def prepare_collection_schedule(
+        collection_id: str,
+        query: str,
+        chunker_id: str,
+        prompt_ids: list[str],
+        model_id: str,
+        interval_hours: int = 24,
+        start_date: str = "",
+        end_date: str = "",
+    ) -> dict[str, Any]:
+        """Step 1 of adding a schedule to a collection: every 24 hours (every
+        day) or 168 hours (every week), search PubMed Central for query (dates
+        YYYY-MM-DD, optional), add the new papers to the collection, download
+        their PDFs and run the pipeline with this chunker, these prompt
+        versions (pinned) and this model. Counts the PMC papers the search
+        finds now, with a warning above 1,000. Returns a summary and a
+        confirmation token. Creates nothing."""
+        return actions.prepare_collection_schedule(
+            collection_id,
+            query,
+            chunker_id,
+            prompt_ids,
+            model_id,
+            interval_hours,
+            start_date,
+            end_date,
+        )
+
+    @tool
+    def create_collection_schedule(
+        confirmation_token: str,
+        collection_id: str,
+        query: str,
+        chunker_id: str,
+        prompt_ids: list[str],
+        model_id: str,
+        interval_hours: int = 24,
+        start_date: str = "",
+        end_date: str = "",
+    ) -> dict[str, Any]:
+        """Step 2: add the schedule prepared with prepare_collection_schedule,
+        with its token and the same parameters. Only after the user said yes;
+        that yes also accepts the warning above 1,000 papers."""
+        return actions.create_collection_schedule(
+            confirmation_token,
+            collection_id,
+            query,
+            chunker_id,
+            prompt_ids,
+            model_id,
+            interval_hours,
+            start_date,
+            end_date,
+        )
+
+    @tool
     def prepare_openalex_enrichment(
         search_id: str, refresh: bool = False
     ) -> dict[str, Any]:
@@ -393,6 +459,7 @@ def build_tools(actions: WorkspaceActions) -> list[BaseTool]:
         list_runs,
         get_run,
         list_downloads_and_enrichments,
+        list_collection_schedules,
         list_run_configurations,
         list_papers,
         get_paper_results,
@@ -412,6 +479,8 @@ def build_tools(actions: WorkspaceActions) -> list[BaseTool]:
         queue_pubmed_ingestion,
         prepare_pubmed_schedule,
         create_pubmed_schedule,
+        prepare_collection_schedule,
+        create_collection_schedule,
         prepare_openalex_enrichment,
         queue_openalex_enrichment,
     ]

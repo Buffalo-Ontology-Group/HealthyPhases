@@ -205,6 +205,20 @@ const collections = {
         + p(`An ingested paper’s name opens its page in ${page('results', 'paper', 'Results')}. ${ui('Refresh')} reads the list again. Why a paper stays not ingested: ${page('faq', 'not-ingested', 'see the FAQ')}.`),
     },
     {
+      id: 'schedules',
+      title: 'Schedules',
+      body: p(`A schedule grows the collection from a PubMed search. Each run, ${ui('Every day')} or ${ui('Every week')}, searches PubMed Central for the query with no limit on results, adds the papers the collection does not have yet, downloads their PDFs, then runs the pipeline on the collection when there is new work: new papers, a changed process, or no completed scheduled run yet. A paper with no PDF is tried again 30 days after its last attempt, not at each run.`)
+        + p(`${ui('Schedules')} lists each schedule with its search and dates, its frequency, its process (the chunker, each prompt with its version, and the model), whether it is on, its next run, and its last run: the PubMed Central matches, the papers added, the downloads queued, the papers waiting for retry and a link to its ${ui('Pipeline run')}. An error shows in plain words under its status; the next run still happens.`)
+        + p(`To add one, fill in ${ui('Add a schedule')}:`)
+        + list([
+          `${ui('PubMed query')} and, if you like, ${ui('Published from')} and ${ui('Published until')}. ${ui('Count papers')} says how many PubMed Central papers the search finds now. Above 1,000 papers, a warning shows and you must check ${ui('I accept')} to add the schedule.`,
+          `${ui('Frequency')}, the ${ui('Chunker')}, one or more ${ui('Prompts')} and the ${ui('Model')} (only the models available here).`,
+        ])
+        + p(`Then choose ${ui('Add schedule')}. Its first run starts at once. The schedule keeps the prompt versions you chose (it pins them): a new version of a prompt does not change it until you edit the schedule.`)
+        + p(`On each row, ${ui('Turn off')} stops its runs and ${ui('Turn on')} starts them again. ${ui('Edit')} changes the frequency and the process; the search stays as it is, so to search for something else, delete the schedule and add a new one. When you change the chunker, the prompts or the model, a warning says that the next run processes all papers of the collection with the new settings, which can cost model time and money. ${ui('Save schedule')} keeps the change and ${ui('Cancel edit')} drops it. ${ui('Delete')} asks first, then removes the schedule; the collection keeps the saved search, its papers and their results.`)
+        + p('Only who can change the collection adds, edits, turns on or off and deletes its schedules. Everyone else sees them read-only.'),
+    },
+    {
       id: 'run',
       title: 'Run on this collection',
       body: p(`${ui('Run on this collection')} opens ${page('runs', 'new-run', 'Runs → New run')} with the collection chosen. The run covers the collection’s papers as they are when you submit it.`),
@@ -507,18 +521,19 @@ const assistant = {
       body: list([
         `queuing a ${page('runs', 'new-run', 'run')};`,
         `downloading PubMed papers, previewed or all matching (${page('library', 'search', 'Search PubMed')});`,
-        `creating a ${page('library', 'schedules', 'schedule')};`,
+        `creating a ${page('library', 'schedules', 'schedule')}, or a ${page('collections', 'schedules', 'schedule on a collection')};`,
         `queuing ${page('library', 'enrichment', 'OpenAlex enrichment')}.`,
       ]) + p('For each, it first tells you what would happen and waits. It goes ahead only when your next message is a clear yes. If you change anything, it prepares the new version and asks again. An offer lapses after 10 minutes.'),
     },
     {
       id: 'cannot',
       title: 'What it can’t do',
-      body: p('It cannot delete, archive or remove anything, turn a schedule off, or upload files. Do these yourself:')
+      body: p('It cannot delete, archive or remove anything, turn a schedule off or edit it, or upload files. Do these yourself:')
         + list([
           `archive a collection: ${page('collections', 'archive', 'Archive collection')};`,
           `remove a member: ${ui('Remove')} in ${page('collections', 'members', 'Members')};`,
           `turn a schedule off or delete it: ${ui('Disable')} or ${ui('Delete')} in ${page('library', 'schedules', 'Schedules')};`,
+          `turn a collection’s schedule off, edit it or delete it: ${ui('Turn off')}, ${ui('Edit')} or ${ui('Delete')} in ${page('collections', 'schedules', 'a collection’s Schedules')};`,
           `upload your PDFs: ${ui('Upload PDFs')} in ${page('collections', 'add-papers', 'Add papers')}.`,
         ]),
     },

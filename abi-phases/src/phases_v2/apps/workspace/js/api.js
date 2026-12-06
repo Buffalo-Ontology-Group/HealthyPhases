@@ -12,11 +12,14 @@ export const PREFIXES = {
   openalex: '/openalex/api',
 };
 
+// `detail` keeps the server's detail as it came, for a caller that reads its
+// fields (a 409 for a large schedule source gives { message, matches, limit }).
 export class ApiError extends Error {
-  constructor(message, status = 0) {
+  constructor(message, status = 0, detail = undefined) {
     super(message);
     this.name = 'ApiError';
     this.status = status;
+    this.detail = detail;
   }
 }
 
@@ -56,6 +59,7 @@ export function statusMessage(status) {
 export function errorMessage(payload, status) {
   const detail = payload?.detail;
   if (typeof detail === 'string' && detail.trim()) return detail;
+  if (detail && typeof detail === 'object' && !Array.isArray(detail) && typeof detail.message === 'string' && detail.message.trim()) return detail.message;
   if (Array.isArray(detail) && detail.length) {
     return detail.map((item) => {
       if (!item || typeof item !== 'object') return String(item);
@@ -98,7 +102,7 @@ export async function request(path, options = {}) {
   const { url, response } = await send(path, options);
   if (response.status === 204) return {};
   const payload = await readJson(response, url);
-  if (!response.ok) throw new ApiError(errorMessage(payload, response.status), response.status);
+  if (!response.ok) throw new ApiError(errorMessage(payload, response.status), response.status, payload?.detail);
   return payload;
 }
 
