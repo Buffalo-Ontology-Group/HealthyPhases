@@ -43,7 +43,10 @@ modules:
             viewer: [chat, files]
           workspace_overrides: {}
         magic_link_allow_signup: false
-        auth_password_enabled: true
+        # Members sign in with a code sent by email. Keep password sign-in
+        # off: invited accounts have no password they know, and with it on
+        # the pinned web image shows only the password form.
+        auth_password_enabled: false
         email_from_address: "{{ secret.SMTP_FROM_EMAIL }}"
         email_from_name: "{{ secret.SMTP_FROM_NAME }}"
         magic_link_email_app_name: "HealthyPhases Platform"
