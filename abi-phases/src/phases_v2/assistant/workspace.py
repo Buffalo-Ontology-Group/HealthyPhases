@@ -10,7 +10,8 @@ The assistant acts as its user (:mod:`phases_v2.ownership`): what it creates
 is theirs, and the services refuse what that user could not do, with a message
 that says why and what to do instead. Lists can keep only the user's own items.
 
-Nothing here deletes, archives, removes a member or turns a schedule off.
+Nothing here deletes, archives, removes a member, or turns off or edits a
+schedule.
 Queuing work that costs money or time goes through a prepared action and a
 token (see :mod:`phases_v2.assistant.confirmations`).
 """
@@ -29,6 +30,7 @@ from phases_v2.assistant.confirmations import (
     ConfirmationGuard,
     RequestContext,
 )
+from phases_v2.collection_schedules.interfaces import LARGE_SOURCE, ScheduleNotFound
 from phases_v2.ownership import NOBODY, Actor, NotAllowed, check_filter
 from phases_v2.requests.interfaces import RequestNotFound
 from pubmed.domain.pubmed_errors import PublicationNotFound
@@ -36,7 +38,13 @@ from pubmed.domain.pubmed_errors import PublicationNotFound
 logger = logging.getLogger(__name__)
 
 #: What the services raise for an id that names nothing.
-NOT_FOUND = (ResourceNotFound, RequestNotFound, PublicationNotFound, EnrichmentNotFound)
+NOT_FOUND = (
+    ResourceNotFound,
+    RequestNotFound,
+    PublicationNotFound,
+    EnrichmentNotFound,
+    ScheduleNotFound,
+)
 
 #: A previewed download covers at most this many papers; more is a full ingestion.
 PREVIEWED_LIMIT = 1000
@@ -44,7 +52,8 @@ PREVIEWED_LIMIT = 1000
 LISTED = 25
 #: Results shown per prompt version and model when reading one paper.
 ITEMS_PER_GROUP = 15
-INTERVALS = {1: "every hour", 24: "every day", 168: "every week"}
+#: How often a collection schedule runs.
+SCHEDULE_INTERVALS = {24: "every day", 168: "every week"}
 #: How findings can be searched, and the search service's name for each.
 SEARCH_BY = {"meaning": "semantic", "keyword": "keyword"}
 
@@ -63,7 +72,7 @@ ENRICHMENT_FIELDS = (
 
 RUN = "run"
 PUBMED_INGESTION = "pubmed_ingestion"
-PUBMED_SCHEDULE = "pubmed_schedule"
+COLLECTION_SCHEDULE = "collection_schedule"
 OPENALEX_ENRICHMENT = "openalex_enrichment"
 
 
@@ -311,18 +320,17 @@ class WorkspaceActions:
     def search_pubmed(
         self,
         query: str,
-        max_results: int = 100,
         start_date: str = "",
         end_date: str = "",
         sort: str = "relevance",
     ) -> dict[str, Any]:
-        """Search PubMed. Saves the search; downloads nothing."""
+        """Search PubMed Central papers. Saves the search with the first 100
+        matches; downloads nothing."""
         pubmed = self._pubmed_service.get()
         found = _ask(
             pubmed.search,
             {
                 "query": query,
-                "max_results": max_results,
                 "start_date": start_date or "",
                 "end_date": end_date or "",
                 "sort": sort or "relevance",
@@ -705,7 +713,10 @@ class WorkspaceActions:
         return _plain(dict(_run(found), counts=found.get("counts")))
 
     def list_downloads_and_enrichments(self) -> dict[str, Any]:
-        """PubMed downloads, full ingestions, schedules and OpenAlex enrichments."""
+        """PubMed downloads, full ingestions and OpenAlex enrichments.
+
+        Schedules belong to collections: ``schedules`` says where to find them.
+        """
         out: dict[str, Any] = {"unavailable": []}
         try:
             pubmed = self._pubmed_service.get()
@@ -713,7 +724,6 @@ class WorkspaceActions:
             out["unavailable"].append(str(missing))
         else:
             from pubmed.application.pubmed_backfills import PubmedBackfills
-            from pubmed.application.pubmed_schedules import PubmedSchedules
 
             out["downloads"] = [
                 dict(_pick(r, DOWNLOAD_FIELDS), papers=len(r.get("pmids") or []))
@@ -723,19 +733,6 @@ class WorkspaceActions:
                 _pick(b, FULL_INGESTION_FIELDS)
                 for b in PubmedBackfills(pubmed).list()[:10]
             ]
-            out["schedules"] = [
-                {
-                    "schedule_id": s["schedule_id"],
-                    "name": s["name"],
-                    "query": s["search"]["query"],
-                    "how_often": INTERVALS.get(s["interval_hours"]),
-                    "enabled": s["enabled"],
-                    "downloads_new_papers": s["ingest_new"],
-                    "next_run_at": s.get("next_run_at"),
-                    "status": s.get("status"),
-                }
-                for s in PubmedSchedules(pubmed).list()
-            ]
         try:
             openalex = self._openalex_service.get()
         except Unavailable as missing:
@@ -744,9 +741,12 @@ class WorkspaceActions:
             out["enrichments"] = [
                 _pick(r, ENRICHMENT_FIELDS) for r in openalex.requests()[:10]
             ]
-        out["where"] = (
-            "Library → Downloads, Library → Schedules and Library → Enrichment"
+        out["schedules"] = (
+            "Schedules belong to collections. See them with "
+            "list_collection_schedules, or in Collections → (the collection) "
+            "→ Schedules."
         )
+        out["where"] = "Library → Downloads and Library → Enrichment"
         return _plain(out)
 
     def list_run_configurations(self, owner: str = "all") -> dict[str, Any]:
@@ -885,6 +885,182 @@ class WorkspaceActions:
             "where": f"Runs → {request.request_id}",
         }
 
+    # -- collection schedules ----------------------------------------------
+
+    def list_collection_schedules(self, collection_id: str) -> dict[str, Any]:
+        """A collection's schedules: their search, process, state and last run."""
+        me = self._me()
+        collection = _ask(self._pipeline.resources.collection, collection_id)
+        rows = _ask(self._pipeline.schedules.list, collection_id, me)
+        names = self._process_names()
+        return _plain(
+            {
+                "collection": collection["name"],
+                "schedules": [_collection_schedule(s, names) for s in rows],
+                "where": f"Collections → {collection['name']} → Schedules",
+            }
+        )
+
+    def prepare_collection_schedule(
+        self,
+        collection_id: str,
+        query: str,
+        chunker_id: str,
+        prompt_ids: Iterable[str],
+        model_id: str,
+        interval_hours: int = 24,
+        start_date: str = "",
+        end_date: str = "",
+    ) -> dict[str, Any]:
+        params = _collection_schedule_params(
+            collection_id,
+            query,
+            chunker_id,
+            prompt_ids,
+            model_id,
+            interval_hours,
+            start_date,
+            end_date,
+        )
+        me = self._me()
+        collection = _ask(self._pipeline.resources.collection, collection_id)
+        # The checks a run on the collection gets, so a yes is never asked for
+        # a schedule that would be refused.
+        _ask(self._pipeline.management.validate_inputs, _schedule_run_inputs(params))
+        # Also refuses a user who cannot change the collection.
+        counted = _ask(
+            self._pipeline.schedules.count, collection_id, _source_payload(params), me
+        )
+        # Create adds the search as a member: a full collection refuses it.
+        _ask(self._pipeline.resources.check_room, collection_id)
+        total, large = counted["total"], bool(counted["large"])
+        names = self._process_names()
+        dates = _dates(params["start_date"], params["end_date"])
+        lines = [
+            f"Add a schedule to the collection “{collection['name']}”: "
+            f"{SCHEDULE_INTERVALS[params['interval_hours']]}, search PubMed Central "
+            f"for “{params['query']}”{dates}.",
+            f"This search finds {total:,} PubMed Central "
+            f"{'paper' if total == 1 else 'papers'} now.",
+        ]
+        if large:
+            lines.append(
+                f"Warning: this is more than {LARGE_SOURCE:,} papers. Each paper "
+                "takes disk space and model time. A yes accepts this warning."
+            )
+        lines += [
+            "Each run adds the new papers to the collection and downloads their "
+            "PDFs, then runs the pipeline on the collection when there is new work.",
+            "Prompts (these versions stay pinned until the schedule is edited): "
+            + "; ".join(names["prompt"](p) for p in params["prompt_ids"])
+            + ".",
+            f"Model: {names['model'](params['model_id'])}.",
+            f"Chunker: {names['chunker'](params['chunker_id'])}.",
+        ]
+        warning = self._pipeline.chunker_warning(params["chunker_id"])
+        if warning:
+            lines.append(warning)
+        lines.append(
+            "The first run starts at once. Its pipeline run calls the model on "
+            "every chunk of the collection not yet extracted with these prompts "
+            "and this model, so it can cost model time and money. See it in "
+            f"Collections → {collection['name']} → Schedules."
+        )
+        # The yes covers the warning, or its absence: when the search crosses
+        # the limit before the yes, the summary is out of date.
+        return self._prepared(
+            COLLECTION_SCHEDULE,
+            params,
+            "\n".join(lines),
+            basis=large,
+            pmc_papers=total,
+            above_warning_limit=large,
+        )
+
+    def create_collection_schedule(
+        self,
+        confirmation_token: str,
+        collection_id: str,
+        query: str,
+        chunker_id: str,
+        prompt_ids: Iterable[str],
+        model_id: str,
+        interval_hours: int = 24,
+        start_date: str = "",
+        end_date: str = "",
+    ) -> dict[str, Any]:
+        params = _collection_schedule_params(
+            collection_id,
+            query,
+            chunker_id,
+            prompt_ids,
+            model_id,
+            interval_hours,
+            start_date,
+            end_date,
+        )
+        me = self._me()
+        collection = _ask(self._pipeline.resources.collection, collection_id)
+        counted = _ask(
+            self._pipeline.schedules.count, collection_id, _source_payload(params), me
+        )
+        large = bool(counted["large"])
+        # Counted before the token is redeemed, because the token is bound to
+        # whether the search is above the warning limit. When PubMed is down
+        # at this count, the user gets that error and the token stays valid
+        # for a retry. ``create`` counts again after the token is used: a
+        # PubMed error there needs a new confirmation.
+        self._guard.redeem(
+            confirmation_token,
+            COLLECTION_SCHEDULE,
+            params,
+            self._context(),
+            basis=large,
+        )
+        created = _ask(
+            self._pipeline.schedules.create,
+            collection_id,
+            {
+                "source": _source_payload(params),
+                "process": _schedule_run_inputs(params, process_only=True),
+                "interval_hours": params["interval_hours"],
+                "enabled": True,
+                # Only the warning the user saw and said yes to.
+                "accept_large": large,
+            },
+            me,
+        )
+        return _plain(
+            {
+                "created": True,
+                "schedule_id": created["schedule_id"],
+                "next_run_at": created["next_run_at"],
+                "pmc_papers": counted["total"],
+                "where": f"Collections → {collection['name']} → Schedules",
+            }
+        )
+
+    def _process_names(self) -> dict[str, Callable[[str], str]]:
+        """How to name a prompt version, a model and a chunker from their ids."""
+        prompts = {p["prompt_id"]: p for p in self._pipeline.prompts()}
+        models = {m["model_id"]: m for m in self._pipeline.models()}
+        chunkers = {c["chunker_id"]: c for c in self._pipeline.chunkers()}
+
+        def prompt(prompt_id: str) -> str:
+            found = prompts.get(prompt_id)
+            name = found["name"] if found else "unknown prompt"
+            return f"{name} (version {prompt_id[-8:]})"
+
+        def model(model_id: str) -> str:
+            found = models.get(model_id)
+            return f"{found['display_name']} ({model_id})" if found else model_id
+
+        def chunker(chunker_id: str) -> str:
+            found = chunkers.get(chunker_id)
+            return f"{found['name']} ({chunker_id})" if found else chunker_id
+
+        return {"prompt": prompt, "model": model, "chunker": chunker}
+
     # -- costly: PubMed downloads, schedules, OpenAlex -----------------------
 
     def prepare_pubmed_ingestion(
@@ -975,59 +1151,6 @@ class WorkspaceActions:
             raise ValueError("This search previewed no papers to download.")
         downloaded = sum(1 for p in chosen if previewed[p].get("artifacts"))
         return chosen, downloaded
-
-    def prepare_pubmed_schedule(
-        self,
-        search_id: str,
-        name: str,
-        interval_hours: int = 24,
-        download_new_papers: bool = True,
-    ) -> dict[str, Any]:
-        pubmed = self._pubmed_service.get()
-        params = _schedule_params(search_id, name, interval_hours, download_new_papers)
-        query = _ask(pubmed.one, "queries", query_id=search_id)
-        summary = (
-            f"Create the schedule “{params['name']}”: search PubMed for "
-            f"“{query['query']}” {INTERVALS[interval_hours]}"
-            + (
-                ", and download the new papers it finds each time."
-                if download_new_papers
-                else ", saving what it finds without downloading."
-            )
-            + " See it in Library → Schedules."
-        )
-        # A saved search never changes, so the parameters are the whole scope.
-        return self._prepared(PUBMED_SCHEDULE, params, summary)
-
-    def create_pubmed_schedule(
-        self,
-        token: str,
-        search_id: str,
-        name: str,
-        interval_hours: int = 24,
-        download_new_papers: bool = True,
-    ) -> dict[str, Any]:
-        pubmed = self._pubmed_service.get()
-        params = _schedule_params(search_id, name, interval_hours, download_new_papers)
-        self._guard.redeem(token, PUBMED_SCHEDULE, params, self._context())
-        from pubmed.application.pubmed_schedules import PubmedSchedules
-
-        row = _ask(
-            PubmedSchedules(pubmed).create,
-            {
-                "query_id": search_id,
-                "name": params["name"],
-                "interval_hours": interval_hours,
-                "enabled": True,
-                "ingest_new": download_new_papers,
-            },
-        )
-        return {
-            "created": True,
-            "schedule_id": row["schedule_id"],
-            "next_run_at": row["next_run_at"],
-            "where": "Library → Schedules",
-        }
 
     def prepare_openalex_enrichment(
         self, search_id: str, refresh: bool = False
@@ -1151,20 +1274,91 @@ def _ingestion_params(
     return {"search_id": search_id, "which": which, "pmids": chosen}
 
 
-def _schedule_params(
-    search_id: str, name: str, interval_hours: int, download_new_papers: bool
+def _collection_schedule_params(
+    collection_id: str,
+    query: str,
+    chunker_id: str,
+    prompt_ids: Iterable[str],
+    model_id: str,
+    interval_hours: int,
+    start_date: str,
+    end_date: str,
 ) -> dict[str, Any]:
-    if interval_hours not in INTERVALS:
-        raise ValueError(
-            "interval_hours must be 1 (hourly), 24 (daily) or 168 (weekly)."
-        )
-    if not (name or "").strip():
-        raise ValueError("Give the schedule a name.")
+    if interval_hours not in SCHEDULE_INTERVALS:
+        raise ValueError("interval_hours must be 24 (every day) or 168 (every week).")
+    if not (query or "").strip():
+        raise ValueError("Give the PubMed query the schedule searches for.")
     return {
-        "search_id": search_id,
-        "name": name.strip(),
+        "collection_id": collection_id,
+        "query": query.strip(),
+        "start_date": (start_date or "").strip(),
+        "end_date": (end_date or "").strip(),
         "interval_hours": interval_hours,
-        "download_new_papers": bool(download_new_papers),
+        "chunker_id": chunker_id,
+        # Order does not change what a run does, so it does not change the yes.
+        "prompt_ids": sorted(set(prompt_ids)),
+        "model_id": model_id,
+    }
+
+
+def _source_payload(params: dict[str, Any]) -> dict[str, str]:
+    return {key: params[key] for key in ("query", "start_date", "end_date")}
+
+
+def _schedule_run_inputs(
+    params: dict[str, Any], process_only: bool = False
+) -> dict[str, Any]:
+    process = {
+        "chunker_id": params["chunker_id"],
+        "prompt_ids": list(params["prompt_ids"]),
+        "model_id": params["model_id"],
+    }
+    if process_only:
+        return process
+    return {"locations": [], "collection_id": params["collection_id"], **process}
+
+
+def _dates(start_date: str, end_date: str) -> str:
+    if start_date and end_date:
+        return f", published from {start_date} to {end_date}"
+    if start_date:
+        return f", published from {start_date}"
+    if end_date:
+        return f", published until {end_date}"
+    return ""
+
+
+def _collection_schedule(
+    schedule: dict[str, Any], names: dict[str, Callable[[str], str]]
+) -> dict[str, Any]:
+    source, process = schedule["source"], schedule["process"]
+    return {
+        "schedule_id": schedule["schedule_id"],
+        "query": source["query"],
+        "published_from": source.get("start_date") or None,
+        "published_to": source.get("end_date") or None,
+        "how_often": SCHEDULE_INTERVALS.get(schedule["interval_hours"]),
+        "chunker": names["chunker"](process["chunker_id"]),
+        "prompts": [names["prompt"](p) for p in process["prompt_ids"]],
+        "prompt_ids": list(process["prompt_ids"]),
+        "model": names["model"](process["model_id"]),
+        "enabled": schedule["enabled"],
+        "next_run_at": schedule.get("next_run_at"),
+        "status": schedule.get("status"),
+        "last_run": {
+            "started_at": schedule.get("started_at"),
+            "finished_at": schedule.get("finished_at"),
+            "pmc_matches": schedule.get("matches"),
+            "papers_added": schedule.get("members_added"),
+            "downloads_queued": schedule.get("downloads_queued"),
+            "waiting_for_retry": schedule.get("waiting_for_retry"),
+            "why_a_pipeline_run": schedule.get("work_reason") or None,
+            "pipeline_run_id": schedule.get("request_id") or None,
+            "pipeline_run_status": schedule.get("request_status") or None,
+        },
+        "error": schedule.get("error") or None,
+        "owner": _owner(schedule)["owner"],
+        "you_can_change": bool(schedule.get("can_change")),
     }
 
 

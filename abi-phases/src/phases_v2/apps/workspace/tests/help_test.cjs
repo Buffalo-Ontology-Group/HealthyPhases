@@ -41,9 +41,9 @@ test('Help is a section with routes for its index, its pages and their entries',
   assert.ok(SECTIONS.includes('help'));
   assert.deepEqual(parse('#/help').parts, []);
   assert.deepEqual(parse('#/help/library').parts, ['library']);
-  const deep = parse('#/help/library/schedules');
+  const deep = parse('#/help/collections/schedules');
   assert.equal(deep.section, 'help');
-  assert.deepEqual(deep.parts, ['library', 'schedules']);
+  assert.deepEqual(deep.parts, ['collections', 'schedules']);
 });
 
 test('the index is Getting started, then every help page', async () => {
@@ -69,7 +69,7 @@ test('a page lists its entries at the top and links to the section it describes'
   assert.match(page, /<a class="button small" href="#\/library">Open Library<\/a>/);
   const toc = page.match(/<nav class="card help-toc"[^>]*>([\s\S]*?)<\/nav>/)[1];
   assert.match(toc, /On this page/);
-  for (const entry of ['papers', 'search', 'downloads', 'schedules', 'enrichment']) {
+  for (const entry of ['papers', 'search', 'downloads', 'enrichment']) {
     assert.match(toc, new RegExp(`href="#/help/library/${entry}"`), entry);
     assert.ok(page.indexOf(`id="help-library-${entry}"`) > page.indexOf('help-toc'), `${entry} follows the list`);
   }
@@ -80,7 +80,7 @@ test('a page lists its entries at the top and links to the section it describes'
 test('the required entries exist on their pages', async () => {
   const { resolve } = await load('sections/help.js');
   const required = {
-    library: ['papers', 'search', 'downloads', 'schedules', 'enrichment'],
+    library: ['papers', 'search', 'downloads', 'enrichment'],
     prompts: ['editor', 'try-it', 'versions', 'compare-with'],
     runs: ['new-run', 'saved-configurations'],
     glossary: ['paper', 'ingested', 'chunk', 'chunker', 'prompt', 'prompt-version', 'model', 'run', 'findings', 'collection', 'collection-member', 'saved-search'],
@@ -189,9 +189,9 @@ test('entered from another section at an entry, the entry keeps focus; at a page
   const heading = { focus() { heading.focused = (heading.focused || 0) + 1; } };
   dom.$('section-help').querySelector = () => heading;
 
-  dom.location.hash = '#/help/library/schedules';
+  dom.location.hash = '#/help/collections/schedules';
   dom.hashchange();
-  assert.equal(dom.$('help-library-schedules').focused, true);
+  assert.equal(dom.$('help-collections-schedules').focused, true);
   assert.equal(heading.focused, undefined, 'the shell leaves focus on the entry');
   assert.equal(dom.navLinks.find((l) => l.dataset.nav === 'help').attributes['aria-current'], 'page');
 

@@ -389,17 +389,115 @@ def run_failure_sensor(context: dg.RunFailureSensorContext):
     if not request_id:
         return
 
-    from phases_v2.requests.domain import mark_failed
     from phases_v2.requests.factory import request_store
 
     engine = _engine()
     if not engine.services.dataset_available():
         return
-    mark_failed(
+    record_failure(
         request_store(engine),
         request_id,
         context.failure_event.message or "the run failed",
     )
+
+
+def record_failure(store, request_id: str, error: str) -> bool:
+    """Mark the request failed. False when it had already ended.
+
+    Something can record the end of the request first, for example a
+    collection schedule that found its run lost: that end stands, and the
+    failure sensor's tick does not fail on it.
+    """
+    from phases_v2.requests.domain import mark_failed
+    from phases_v2.requests.interfaces import InvalidTransition
+
+    try:
+        mark_failed(store, request_id, error)
+    except InvalidTransition:
+        return False
+    return True
+
+
+# --------------------------------------------------------------------------
+# Collection schedules
+# --------------------------------------------------------------------------
+
+#: Names the run of a schedule that a refresh job works for.
+SCHEDULE_CYCLE_TAG = "phases_v2/schedule_cycle"
+SCHEDULE_TAG = "phases_v2/schedule_id"
+
+
+class ScheduleRefreshConfig(dg.Config):
+    schedule_id: str
+    cycle_id: str
+
+
+@dg.op
+def refresh_schedule_op(
+    context: dg.OpExecutionContext, config: ScheduleRefreshConfig
+) -> None:
+    """Add the new PMC papers of the schedule's search and queue their downloads."""
+    from phases_v2.collection_schedules.factory import schedule_cycle
+
+    state = schedule_cycle(_engine()).refresh(config.schedule_id, config.cycle_id)
+    if state is None:
+        context.log.info("The run is no longer at its refresh step: nothing to do")
+        return
+    context.log.info(
+        f"Schedule {config.schedule_id}: {state.status}; matches={state.matches} "
+        f"added={state.members_added} downloads={state.downloads_queued} "
+        f"waiting_for_retry={state.waiting_for_retry} {state.error}"
+    )
+
+
+@dg.job(name="phases_v2_collection_schedule_refresh")
+def schedule_refresh_job():
+    refresh_schedule_op()
+
+
+def build_schedule_run_requests(launches) -> list[dg.RunRequest]:
+    """One refresh job per run of a schedule: the cycle id is the run key."""
+    return [
+        dg.RunRequest(
+            run_key=launch.cycle_id,
+            tags={
+                SCHEDULE_CYCLE_TAG: launch.cycle_id,
+                SCHEDULE_TAG: launch.schedule_id,
+            },
+            run_config={
+                "ops": {
+                    "refresh_schedule_op": {
+                        "config": {
+                            "schedule_id": launch.schedule_id,
+                            "cycle_id": launch.cycle_id,
+                        }
+                    }
+                }
+            },
+        )
+        for launch in launches
+    ]
+
+
+@dg.sensor(
+    name="phases_v2_collection_schedule_sensor",
+    job=schedule_refresh_job,
+    minimum_interval_seconds=SENSOR_INTERVAL_SECONDS,
+    # On by default, like the request sensor: it acts only on schedules that
+    # users added, and a stopped sensor leaves them due for ever.
+    default_status=dg.DefaultSensorStatus.RUNNING,
+)
+def collection_schedule_sensor(context: dg.SensorEvaluationContext):
+    """Move one collection schedule on by one step; see ``collection_schedules``."""
+    from phases_v2.collection_schedules.factory import schedule_cycle
+
+    engine = _engine()
+    if not engine.services.dataset_available():
+        return dg.SkipReason("no dataset service is configured")
+    launches = schedule_cycle(engine, context.instance).tick()
+    if not launches:
+        return dg.SkipReason("no schedule refresh to start")
+    return build_schedule_run_requests(launches)
 
 
 @dg.op
@@ -430,7 +528,12 @@ class PhasesV2Orchestration(DagsterOrchestration):
                     project_vectors_job,
                     refresh_vector_metadata_job,
                     full_pipeline_job,
+                    schedule_refresh_job,
                 ],
-                sensors=[run_request_sensor, run_failure_sensor],
+                sensors=[
+                    run_request_sensor,
+                    run_failure_sensor,
+                    collection_schedule_sensor,
+                ],
             )
         )

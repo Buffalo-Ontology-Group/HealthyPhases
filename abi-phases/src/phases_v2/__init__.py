@@ -44,6 +44,9 @@ class PhasesV2Configuration(ModuleConfiguration):
     papers_root: str = "phases_v2"
     openai_api_key: SecretStr | None = None
     extraction_workers: int = Field(default=20, ge=1, strict=True)
+    #: Collection schedules download nothing when the disk that holds this
+    #: path has less than 5 GB free. Relative to the working directory.
+    schedule_disk_path: str = "storage"
 
 
 class ABIModule(BaseModule[PhasesV2Configuration]):

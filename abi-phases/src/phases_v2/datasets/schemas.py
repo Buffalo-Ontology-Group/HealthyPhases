@@ -299,6 +299,62 @@ APP_USERS = _spec(
     primary_key=("user_id",),
 )
 
+# A collection's schedules: what the user chose. Only the API writes here. A
+# deleted schedule keeps its row, with ``deleted_at`` set.
+COLLECTION_SCHEDULES = _spec(
+    "collection_schedules",
+    (
+        ("schedule_id", "string"),
+        ("collection_id", "string"),
+        # Who added the schedule; its Phase v2 runs name them as requester.
+        ("owner_id", "string"),
+        ("query", "string"),
+        ("start_date", "string"),
+        ("end_date", "string"),
+        # The tracked PubMed saved search that each run refreshes.
+        ("query_id", "string"),
+        ("interval_hours", "integer"),
+        ("chunker_id", "string"),
+        # Prompt versions, pinned until the user changes them.
+        ("prompt_ids", "json"),
+        ("model_id", "string"),
+        ("enabled", "boolean"),
+        ("created_at", "timestamp"),
+        ("updated_at", "timestamp"),
+        ("process_changed_at", "timestamp"),
+        ("deleted_at", "timestamp"),
+    ),
+    primary_key=("schedule_id",),
+)
+
+# Where each schedule is in its run cycle, and what its last run did. Only the
+# run cycle (the Dagster sensor and the refresh job) writes here, so an edit of
+# the schedule never writes over it. See ``phases_v2.collection_schedules``.
+COLLECTION_SCHEDULE_STATES = _spec(
+    "collection_schedule_states",
+    (
+        ("schedule_id", "string"),
+        ("status", "string"),
+        ("cycle_id", "string"),
+        ("started_at", "timestamp"),
+        ("finished_at", "timestamp"),
+        ("matches", "integer"),
+        ("members_added", "integer"),
+        ("downloads_queued", "integer"),
+        ("waiting_for_retry", "integer"),
+        ("in_progress", "integer"),
+        ("download_request_ids", "json"),
+        ("work_reason", "string"),
+        ("request_id", "string"),
+        ("request_status", "string"),
+        ("submitted_at", "timestamp"),
+        ("error", "string"),
+        ("completed_request_id", "string"),
+        ("completed_at", "timestamp"),
+    ),
+    primary_key=("schedule_id",),
+)
+
 DATASETS: tuple[DatasetSpec, ...] = (
     SOURCE_MANIFESTS,
     INPUT_COLLECTIONS,
@@ -318,4 +374,6 @@ DATASETS: tuple[DatasetSpec, ...] = (
     INPUT_LOCATIONS,
     PIPELINES,
     APP_USERS,
+    COLLECTION_SCHEDULES,
+    COLLECTION_SCHEDULE_STATES,
 )

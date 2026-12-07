@@ -85,7 +85,7 @@ test('every real section mounts, and a run draft survives visits to other sectio
   const { boot } = await load('shell.js');
   const shell = boot({ every() {} });
   dom.$('run-model').value = 'chosen-model';
-  for (const hash of ['#/overview', '#/library', '#/library/search', '#/library/downloads', '#/library/schedules',
+  for (const hash of ['#/overview', '#/library', '#/library/search', '#/library/downloads',
     '#/collections', '#/prompts', '#/results', '#/results/p1', '#/search?q=stress', '#/help/faq', '#/runs', '#/runs/new']) {
     dom.location.hash = hash;
     dom.hashchange();

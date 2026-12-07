@@ -183,7 +183,7 @@ def test_preparing_again_supersedes_the_earlier_summary(guard):
 
 def test_only_the_same_action_in_the_same_conversation_is_superseded(guard):
     run = guard.issue("run", PARAMS, ASKED).token
-    guard.issue("pubmed_schedule", {"search_id": "s"}, ASKED)
+    guard.issue("collection_schedule", {"collection_id": "c"}, ASKED)
     elsewhere = RequestContext(conversation="chat-2", user="ada@example.org", turn="t1")
     guard.issue("run", PARAMS, elsewhere)
 

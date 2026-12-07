@@ -46,6 +46,10 @@ class RequestStore(Protocol):
 
     def pending(self) -> list[RunRequest]: ...
 
+    def active(self) -> list[RunRequest]:
+        """Requests that are pending or running, oldest first."""
+        ...
+
     def recent(
         self, limit: int = 50, requested_by: Collection[str | None] | None = None
     ) -> list[RunRequest]:

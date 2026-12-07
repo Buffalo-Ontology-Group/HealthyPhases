@@ -9,6 +9,8 @@
 - A Scheduled queries page to create, enable, disable and delete recurring searches.
   Each schedule can publish newly available PDFs. Atomic occurrence claims prevent
   duplicate execution; late completion cannot recreate a deleted schedule.
+  (Removed later: collection schedules replace these schedules. See
+  `src/pubmed/README.md`, "Old scheduled queries (removed)".)
 - Public version 1 datasets in the `pubmed` namespace and immutable PDF objects
   at `pubmed/papers/<PMCID>/<SHA256>.pdf`.
 - Phase v2 can select a published query for a manual run. An immutable manifest
@@ -38,7 +40,6 @@ CI runs publisher/source, pipeline and reverse-search checks on pull requests.
 
 - `src/pubmed/README.md`: app use, datasets and operational defaults.
 - `src/pubmed/application/pubmed_service.py`: publication and request lifecycle.
-- `src/pubmed/application/pubmed_schedules.py`: schedule claims and transitions.
 - `src/pubmed/adapters/secondary/pubmed_dataset_store.py`: schemas and atomic writes.
 - `src/phases_v2/apps/workspace/js/sections/library.js`: the Library section of the HealthyPhases app.
 - `src/phases_v2/sources/`: public dataset consumption and fixed manifests.

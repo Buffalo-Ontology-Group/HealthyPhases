@@ -1,7 +1,8 @@
-// Library: PubMed searches, downloads, schedules, the paper library and OpenAlex enrichment.
+// Library: PubMed searches, downloads, the paper library and OpenAlex enrichment.
+// Schedules belong to collections (collection_schedules.js).
 //
-// Views: #/library (papers), #/library/search, #/library/downloads,
-// #/library/schedules and #/library/enrichment (only when OpenAlex is enabled).
+// Views: #/library (papers), #/library/search, #/library/downloads and
+// #/library/enrichment (only when OpenAlex is enabled).
 
 import { openalex, phases, pubmed } from '../api.js';
 import {
@@ -12,12 +13,12 @@ const VIEWS = {
   papers: 'Papers',
   search: 'Search PubMed',
   downloads: 'Downloads',
-  schedules: 'Schedules',
   enrichment: 'Enrichment',
 };
 
-const FREQUENCIES = { 1: 'Every hour', 24: 'Every day', 168: 'Every week' };
-const SCHEDULE_STATUS = { idle: 'Not run yet', running: 'Running', succeeded: 'Completed', failed: 'Failed' };
+// The server keeps these: a search previews 100 PMC matches, up to 1,000.
+const PREVIEW_SIZE = 100;
+const PREVIEW_LIMIT = 1000;
 const BACKFILL_STATUS = {
   pending: 'Queued', running: 'Discovering papers', waiting: 'Downloading batch',
   succeeded: 'Completed', partial: 'Completed with failures', failed: 'Interrupted',
@@ -33,7 +34,6 @@ const FILTER_INPUTS = {
   topic: 'lib-filter-topic', institution: 'lib-filter-institution',
 };
 
-export const frequency = (hours) => FREQUENCIES[hours] || `Every ${hours} hours`;
 const pubmedLink = (pmid, title) => `<a href="https://pubmed.ncbi.nlm.nih.gov/${encodeURIComponent(pmid)}/" target="_blank" rel="noopener noreferrer">${esc(title || 'Untitled paper')}</a>`;
 
 export function safeLink(url, label) {
@@ -46,7 +46,7 @@ export const queryLabel = (q) => `${q.query} · ${formatDate(q.created_at)}`;
 
 const template = () => `
   <header class="page-head"><p class="eyebrow">Step 1 · Collect papers</p><h1 tabindex="-1">Library</h1>
-    <p class="lede">Find papers on PubMed, download them, keep searches up to date and enrich them with citation data. ${learnMore('library', '', 'Library')}</p></header>
+    <p class="lede">Find papers on PubMed, download them and enrich them with citation data. To keep a search up to date, add it to a collection and give the collection a schedule. ${learnMore('library', '', 'Library')}</p></header>
   <nav class="tabs" aria-label="Library views">${Object.entries(VIEWS).map(([view, label]) => `<a id="lib-tab-${view}" href="#/library/${view}" ${view === 'enrichment' ? 'hidden' : ''}>${label}</a>`).join('')}</nav>
 
   <div id="lib-view-papers" class="stack" hidden>
@@ -81,13 +81,13 @@ const template = () => `
       <form id="lib-search-form">
         <label for="lib-query">PubMed query</label>
         <div class="search-row"><input id="lib-query" required maxlength="2000" placeholder="e.g. solitude AND mental health" autocomplete="off"><button class="primary" id="lib-search">Search</button></div>
-        <div class="grid four">
+        <div class="grid three">
           <div><label for="lib-start">Published from</label><input type="date" id="lib-start"></div>
           <div><label for="lib-end">Published until</label><input type="date" id="lib-end"></div>
           <div><label for="lib-sort">Sort results</label><select id="lib-sort"><option value="relevance">Best match</option><option value="pub_date">Publication date</option></select></div>
-          <div><label for="lib-limit">Maximum results</label><input id="lib-limit" type="number" min="1" max="1000" value="100" required></div>
         </div>
       </form>
+      <p class="hint">Searches use PubMed Central (PMC) papers only, because only these papers can give a PDF. There is no limit on results: the preview shows the first ${PREVIEW_SIZE} matches, and Show more adds the next ${PREVIEW_SIZE}.</p>
       <p class="hint">Searching saves the search and its paper records only. Nothing is downloaded until you choose to ingest.</p>
       <p id="lib-message" class="msg" role="status" aria-live="polite"></p>
     </section>
@@ -99,11 +99,11 @@ const template = () => `
         <button id="lib-refresh-history" type="button">Refresh searches</button>
         <button id="lib-browse-query" type="button" disabled>Browse downloaded papers</button>
         <button id="lib-collect-query" type="button" disabled>Add search to a collection</button>
-        <a id="lib-schedule-query" class="button" href="#/library/schedules">Schedule this search</a>
         <button id="lib-enrich-query" type="button" hidden disabled>Enrich with OpenAlex</button>
       </div>
       <p id="lib-preview-summary" class="muted">Run a search, or choose a previous one, to preview its papers.</p>
       ${tableHtml('lib-preview', ['Paper', 'Published', 'Full text'], 'Search results')}
+      <div class="row"><button id="lib-more" type="button" disabled>Show more</button></div>
     </section>
   </div>
 
@@ -118,31 +118,6 @@ const template = () => `
       <p class="hint">There is no total-paper limit. Published PDFs are reused. PubMed can change while a large ingestion runs, so the initial match count is an estimate. Interrupted discovery can be resumed here; failed downloads can be retried above.</p>
       <p id="lib-backfill-status" class="msg" role="status" aria-live="polite"></p>
       ${tableHtml('lib-backfills', ['Search', 'Status', 'Discovery', 'Downloads', 'Actions'], 'Full ingestions')}
-    </section>
-  </div>
-
-  <div id="lib-view-schedules" class="stack" hidden>
-    <section class="card">
-      <div class="card-head"><div><h2>Scheduled searches</h2><p class="muted">Repeat saved searches and optionally download the new papers they find. ${learnMore('library', 'schedules', 'Schedules')}</p></div><button id="lib-refresh-schedules" type="button">Refresh schedules</button></div>
-      <p class="hint">Times are in your local timezone. Disabling stops future runs; work already started can finish. Re-enabling starts a fresh interval.</p>
-      <p id="lib-schedule-status" class="msg" role="status" aria-live="polite"></p>
-      ${tableHtml('lib-schedules', ['Search', 'Schedule', 'Next run', 'Last run', 'Actions'], 'Scheduled searches')}
-    </section>
-    <section class="card">
-      <h2>Schedule a saved search</h2>
-      <p class="muted">The search's query, dates, sort order and result limit are kept.</p>
-      <form id="lib-schedule-form">
-        <div class="grid three">
-          <div><label for="lib-schedule-search">Saved search</label><select id="lib-schedule-search" required><option value="">Choose a search</option></select></div>
-          <div><label for="lib-schedule-name">Schedule name</label><input id="lib-schedule-name" maxlength="120" required placeholder="e.g. Weekly solitude research"></div>
-          <div><label for="lib-schedule-frequency">Repeat</label><select id="lib-schedule-frequency"><option value="1">Every hour</option><option value="24" selected>Every day</option><option value="168">Every week</option></select></div>
-        </div>
-        <label class="check"><input type="checkbox" id="lib-schedule-ingest" checked>Download newly found papers</label>
-        <label class="check"><input type="checkbox" id="lib-schedule-enabled" checked>Enable this schedule</label>
-        <p class="hint">The first run is one interval after creation. Downloading skips papers already published or queued. Searches keep their result limit, so narrow broad queries to avoid missing papers. Pipeline runs stay separate.</p>
-        <button id="lib-save-schedule" class="primary">Create schedule</button>
-        <p id="lib-schedule-message" class="msg" role="status" aria-live="polite"></p>
-      </form>
     </section>
   </div>
 
@@ -171,7 +146,7 @@ const template = () => `
 export function create(root, ctx) {
   root.innerHTML = template();
   const state = {
-    view: 'papers', active: false, queryId: '', papers: [], queries: [],
+    view: 'papers', active: false, queryId: '', papers: [], queries: [], more: false,
     libraryPage: 1, libraryPages: 0, libraryFilters: null, backfillsLoading: false, oaAvailable: false,
   };
   const previewGuard = latest();
@@ -210,26 +185,43 @@ export function create(root, ctx) {
       $('lib-preview').append(row);
     }
     $('lib-ingest').disabled = !papers.length;
+    $('lib-more').disabled = !state.more;
     $('lib-ingest-all').disabled = !state.queryId;
     $('lib-browse-query').disabled = !state.queryId;
     $('lib-collect-query').disabled = !state.queryId;
     $('lib-enrich-query').disabled = !state.queryId;
-    $('lib-schedule-query').href = ctx.href('library', ['schedules'], { query: state.queryId });
+  }
+
+  // A search saved before the PMC filter has a max_results; it cannot show more.
+  function previewSummary(query, loaded) {
+    state.more = false;
+    if (!query || query.max_results > 0) {
+      const old = query ? ' This search was saved before searches used PubMed Central papers only. Run it again to show more papers.' : '';
+      $('lib-preview-summary').textContent = `Showing ${loaded} discovered papers in this saved search.${old}`;
+    } else {
+      state.more = loaded < query.total && loaded < PREVIEW_LIMIT;
+      const next = loaded >= PREVIEW_LIMIT && loaded < query.total
+        ? ` A preview holds at most ${PREVIEW_LIMIT} papers. Choose Ingest all matching papers to download the whole search.`
+        : (state.more ? ' Choose Show more to add the next papers, or Ingest all matching papers to download the whole search.' : '');
+      $('lib-preview-summary').textContent = `${loaded} of ${query.total} PubMed Central matches.${next}`;
+    }
+    $('lib-more').disabled = !state.more;
   }
 
   async function search() {
     const token = previewGuard.next();
     state.queryId = '';
+    state.more = false;
     renderPreview([]);
-    message('lib-message', 'Searching PubMed...');
+    message('lib-message', 'Searching PubMed Central...');
     const data = await pubmed('/search', {
       method: 'POST',
-      body: { query: $('lib-query').value.trim(), start_date: $('lib-start').value, end_date: $('lib-end').value, sort: $('lib-sort').value, max_results: Number($('lib-limit').value) },
+      body: { query: $('lib-query').value.trim(), start_date: $('lib-start').value, end_date: $('lib-end').value, sort: $('lib-sort').value },
     });
     if (!previewGuard.is(token)) return;
     state.queryId = data.query.query_id;
     renderPreview(data.papers);
-    $('lib-preview-summary').textContent = `${data.papers.length} of ${data.query.total} matching papers.${data.truncated ? ' This is a preview: choose Ingest all matching papers to download the whole search.' : ''}`;
+    previewSummary(data.query, data.papers.length);
     message('lib-message', 'Search saved. Review the results, then choose what to ingest.', 'ok');
     ctx.replace(ctx.href('library', ['search'], { query: state.queryId }));
     await history();
@@ -238,13 +230,27 @@ export function create(root, ctx) {
   async function chooseQuery(queryId = $('lib-history').value) {
     const token = previewGuard.next();
     state.queryId = queryId;
+    state.more = false;
     renderPreview([]);
     ctx.replace(ctx.href('library', ['search'], { query: queryId }));
     if (!queryId) { $('lib-preview-summary').textContent = 'Run a search, or choose a previous one, to preview its papers.'; return; }
     const data = await pubmed(`/queries/${encodeURIComponent(queryId)}/papers`);
     if (!previewGuard.is(token)) return;
     renderPreview(data.papers);
-    $('lib-preview-summary').textContent = `Showing ${data.papers.length} of ${data.total ?? data.papers.length} discovered papers in this saved search.`;
+    previewSummary(state.queries.find((q) => q.query_id === queryId), data.total ?? data.papers.length);
+  }
+
+  // Adds the next matches to the same saved search, after the papers shown.
+  async function showMore() {
+    if (!state.queryId || !state.more) throw new Error('Choose a search with more matches first.');
+    const token = previewGuard.next();
+    const queryId = state.queryId;
+    const data = await pubmed(`/queries/${encodeURIComponent(queryId)}/more`, { method: 'POST' });
+    if (!previewGuard.is(token) || state.queryId !== queryId) return;
+    const shown = new Set(state.papers.map((p) => p.pmid));
+    renderPreview([...state.papers, ...data.papers.filter((p) => !shown.has(p.pmid))]);
+    state.queries = state.queries.map((q) => (q.query_id === queryId ? data.query : q));
+    previewSummary(data.query, data.loaded);
   }
 
   async function ingest() {
@@ -262,7 +268,7 @@ export function create(root, ctx) {
     return ctx.confirm({
       title: 'Ingest all matching papers?',
       body: [
-        `Search: ${query.query}. Published ${query.start_date || 'from the beginning'} to ${query.end_date || 'any date'}. The saved search reported ${query.total} matches; the ${query.max_results}-paper preview limit will not apply.`,
+        `Search: ${query.query}. Published ${query.start_date || 'from the beginning'} to ${query.end_date || 'any date'}. The saved search reported ${query.total} matches. Full ingestion lists all PubMed Central matches, with no limit.`,
         'This searches beyond the preview and downloads every available PDF in batches. Published PDFs are reused; some records have no accessible full text.',
       ],
       confirmLabel: 'Start full ingestion',
@@ -284,7 +290,6 @@ export function create(root, ctx) {
       fill($(id), [{ query_id: '', placeholder }, ...state.queries], 'query_id', (q) => (q.query_id ? label(q) : q.placeholder), [chosen || '']);
     };
     fillQueries('lib-history', 'Choose a search', queryLabel, state.queryId);
-    fillQueries('lib-schedule-search', 'Choose a search', (q) => `${q.query} (${q.start_date || 'any start'} to ${q.end_date || 'any end'}) · ${formatDate(q.created_at)}`);
     fillQueries('lib-filter-query', 'All searches');
     fillQueries('lib-enrich-search', 'Choose a search');
   }
@@ -501,68 +506,6 @@ export function create(root, ctx) {
     }
   }
 
-  // ---- Schedules ----
-
-  async function schedules() {
-    const data = await pubmed('/schedules');
-    $('lib-schedules').replaceChildren();
-    if (!data.schedules.length) $('lib-schedules').innerHTML = emptyRow(5, 'No scheduled searches yet. Create one from a saved search below.');
-    for (const row of data.schedules) {
-      const tr = document.createElement('tr');
-      const last = row.last_finished_at || row.last_started_at;
-      tr.innerHTML = `<td><strong>${esc(row.name)}</strong><small>${esc(row.search.query)}</small><small>Published ${esc(row.search.start_date || 'any start')} to ${esc(row.search.end_date || 'any end')} · limit ${esc(row.search.max_results)}</small></td>`
-        + `<td>${statusPill(row.enabled ? 'enabled' : 'disabled', row.enabled ? 'Enabled' : 'Disabled')}<small>${esc(frequency(row.interval_hours))}</small><small>${row.ingest_new ? 'Downloads new papers' : 'Search only'}</small></td>`
-        + `<td>${row.enabled ? esc(formatDate(row.next_run_at, 'Not scheduled')) : 'Paused'}</td>`
-        + `<td>${esc(SCHEDULE_STATUS[row.status] || row.status)}<small>${last ? esc(formatDate(last)) : ''}</small>${row.last_request_id ? '<small>Download request queued</small>' : ''}${row.last_truncated ? '<small class="bad">Result limit reached. Some matching papers were not checked.</small>' : ''}${row.error ? `<small class="bad">${esc(row.error)}</small>` : ''}</td><td></td>`;
-      const toggle = document.createElement('button');
-      toggle.type = 'button';
-      toggle.textContent = row.enabled ? 'Disable' : 'Enable';
-      toggle.setAttribute('aria-label', `${toggle.textContent} ${row.name}`);
-      toggle.addEventListener('click', () => action(toggle, 'lib-schedule-status', () => toggleSchedule(row.schedule_id, !row.enabled)));
-      const remove = document.createElement('button');
-      remove.type = 'button';
-      remove.textContent = 'Delete';
-      remove.className = 'danger';
-      remove.setAttribute('aria-label', `Delete ${row.name}`);
-      remove.addEventListener('click', () => deleteSchedule(row));
-      tr.lastElementChild.append(toggle, remove);
-      $('lib-schedules').append(tr);
-    }
-    message('lib-schedule-status', data.schedules.length ? `${data.schedules.filter((r) => r.enabled).length} of ${plural(data.schedules.length, 'schedule')} enabled.` : '');
-  }
-
-  async function toggleSchedule(id, enabled) {
-    await pubmed(`/schedules/${encodeURIComponent(id)}`, { method: 'PATCH', body: { enabled } });
-    await schedules();
-  }
-
-  async function deleteSchedule(row) {
-    const deleted = await ctx.confirm({
-      title: 'Delete this scheduled search?',
-      body: [`Delete "${row.name}" and stop its future runs?`, 'Saved searches and downloaded papers stay. Work already started may finish.'],
-      confirmLabel: 'Delete schedule',
-      danger: true,
-      run: () => pubmed(`/schedules/${encodeURIComponent(row.schedule_id)}`, { method: 'DELETE' }),
-    });
-    if (!deleted) return;
-    await schedules();
-    message('lib-schedule-status', 'Schedule deleted.', 'ok');
-    $('lib-refresh-schedules').focus();
-  }
-
-  async function createSchedule() {
-    const row = await pubmed('/schedules', {
-      method: 'POST',
-      body: {
-        query_id: $('lib-schedule-search').value, name: $('lib-schedule-name').value.trim(),
-        interval_hours: Number($('lib-schedule-frequency').value),
-        ingest_new: $('lib-schedule-ingest').checked, enabled: $('lib-schedule-enabled').checked,
-      },
-    });
-    message('lib-schedule-message', row.enabled ? `Schedule created. First run: ${formatDate(row.next_run_at)}.` : 'Schedule created and disabled. Enable it when ready.', 'ok');
-    await schedules();
-  }
-
   // ---- OpenAlex enrichment ----
 
   async function initializeEnrichment() {
@@ -654,6 +597,8 @@ export function create(root, ctx) {
   $('lib-search-form').addEventListener('submit', (event) => { event.preventDefault(); action($('lib-search'), 'lib-message', search); });
   $('lib-ingest').addEventListener('click', () => action($('lib-ingest'), 'lib-message', ingest));
   $('lib-ingest-all').addEventListener('click', () => action($('lib-ingest-all'), 'lib-message', openBackfill));
+  // action() turns the button on again; it stays off when no match is left.
+  $('lib-more').addEventListener('click', async () => { await action($('lib-more'), 'lib-message', showMore); $('lib-more').disabled = !state.more; });
   $('lib-history').addEventListener('change', () => action($('lib-history'), 'lib-message', () => chooseQuery()));
   $('lib-refresh-history').addEventListener('click', () => action($('lib-refresh-history'), 'lib-message', history));
   $('lib-browse-query').addEventListener('click', () => action($('lib-browse-query'), 'lib-message', () => openLibrary(state.queryId)));
@@ -670,8 +615,6 @@ export function create(root, ctx) {
   for (const id of ['lib-prev', 'lib-prev-top']) $(id).addEventListener('click', () => library(state.libraryPage - 1));
   for (const id of ['lib-next', 'lib-next-top']) $(id).addEventListener('click', () => library(state.libraryPage + 1));
   $('lib-pagination').addEventListener('submit', (event) => { event.preventDefault(); library(Number($('lib-page-number').value)); });
-  $('lib-schedule-form').addEventListener('submit', (event) => { event.preventDefault(); action($('lib-save-schedule'), 'lib-schedule-message', createSchedule); });
-  $('lib-refresh-schedules').addEventListener('click', () => action($('lib-refresh-schedules'), 'lib-schedule-status', schedules));
   $('lib-enrich-form').addEventListener('submit', (event) => { event.preventDefault(); action($('lib-enrich-submit'), 'lib-enrich-message', () => openEnrichment($('lib-enrich-search').value)); });
   $('lib-enrich-refresh-queries').addEventListener('click', () => action($('lib-enrich-refresh-queries'), 'lib-enrich-message', history));
   $('lib-refresh-enrichment').addEventListener('click', () => action($('lib-refresh-enrichment'), 'lib-enrichment-message', enrichmentRequests));
@@ -695,7 +638,6 @@ export function create(root, ctx) {
       requests().catch(report('lib-request-message'));
       return backfills().catch(report('lib-backfill-status'));
     }
-    if (state.view === 'schedules') return schedules().catch(report('lib-schedule-status'));
     if (state.view === 'enrichment') return enrichmentRequests().catch(report('lib-enrichment-message'));
     return undefined;
   }
@@ -734,10 +676,6 @@ export function create(root, ctx) {
       if (!queryId && state.queryId) ctx.replace(ctx.href('library', ['search'], { query: state.queryId }));
       return undefined;
     }
-    if (view === 'schedules') {
-      const queryId = route.params.get('query') || state.queryId;
-      if (queryId) $('lib-schedule-search').value = queryId;
-    }
     return load();
   }
 
@@ -752,8 +690,8 @@ export function create(root, ctx) {
     refresh,
     state,
     actions: {
-      search, chooseQuery, ingest, openBackfill, createBackfill, history, library, applyLibrary, clearLibrary,
-      openLibrary, requests, backfills, schedules, toggleSchedule, deleteSchedule, createSchedule,
+      search, chooseQuery, showMore, ingest, openBackfill, createBackfill, history, library, applyLibrary, clearLibrary,
+      openLibrary, requests, backfills,
       initializeEnrichment, openEnrichment, createEnrichment, enrichmentRequests, paperDetail, renderPreview,
     },
   };
