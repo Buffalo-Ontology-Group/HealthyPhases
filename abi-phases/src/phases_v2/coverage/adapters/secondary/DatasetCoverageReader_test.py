@@ -23,6 +23,7 @@ from phases_v2.coverage.adapters.secondary.DatasetCoverageReader import (
 from phases_v2.coverage.domain import build_report
 from phases_v2.coverage.fakes import FakeCoverageReader
 from phases_v2.coverage.interfaces import (
+    ARGUMENTS,
     COLLECTION,
     EVERYTHING,
     PUBMED_SEARCH,
@@ -509,6 +510,91 @@ def test_composite_keys_are_compared_part_by_part(tmp_path):
         1,
         ("graph/a/b",),
     )
+
+
+def test_the_arguments_backlog_counts_only_unprojected_argument_items(tmp_path):
+    dataset = DatasetService(
+        adapter=DatasetSecondaryAdapterDuckLake(
+            catalog=f"sqlite:{tmp_path / 'catalog.sqlite'}",
+            data_path=str(tmp_path / "warehouse") + "/",
+        )
+    )
+    ensure_datasets(dataset)
+    rows = DatasetRowStore(dataset)
+    arg = PromptTemplate("arguments", "Args? {chunk_text}", "arguments")
+    chunks = [
+        {"chunk_id": c, "paper_id": PAPER_A, "chunker_id": CHUNKER}
+        for c in ("a-0", "a-1")
+    ]
+    rows.write_rows("chunks", [dict(c, seq=0, text="t") for c in chunks])
+    prompts = {
+        WHAT.prompt_id: (WHAT.name, WHAT.output_key),
+        arg.prompt_id: (arg.name, arg.output_key),
+    }
+    rows.write_rows(
+        "prompts",
+        [
+            {"prompt_id": p, "name": n, "output_key": k, "template": "{chunk_text}"}
+            for p, (n, k) in prompts.items()
+        ],
+    )
+    extractions = [
+        _extraction("a-0", WHAT),
+        _extraction("a-0", arg),
+        _extraction("a-1", arg),
+        # Another model: outstanding, but outside the selection.
+        dict(
+            _extraction("a-0", arg),
+            model_id="anthropic/claude-sonnet-4.6",
+            extraction_id="a-0:sonnet:arg",
+        ),
+    ]
+    rows.write_rows("extractions", extractions)
+
+    def item(item_id, extraction):
+        return {
+            "item_id": item_id,
+            "extraction_id": extraction["extraction_id"],
+            "prompt_id": extraction["prompt_id"],
+            "chunk_id": extraction["chunk_id"],
+            "paper_id": PAPER_A,
+            "text": "{}",
+        }
+
+    items = [
+        item("i-what", extractions[0]),
+        item("i-arg", extractions[1]),
+        item("i-arg-done", extractions[2]),
+        item("i-arg-sonnet", extractions[3]),
+    ]
+    rows.write_rows("extracted_items", items)
+    projected = {(ARGUMENTS, "i-arg-done")}
+    rows.write_rows(
+        "projections", [{"target": t, "key": k} for t, k in sorted(projected)]
+    )
+    snapshot = rows.snapshot()
+    reader = DatasetCoverageReader(
+        rows.at_snapshot(snapshot),
+        snapshot=snapshot,
+        pubmed=None,
+        storage=Storage(),
+        supported=lambda name: name.endswith(".pdf"),
+    )
+    fake = FakeCoverageReader(
+        chunks=chunks,
+        prompts=prompts,
+        extractions=extractions,
+        items=items,
+        projected=projected,
+        requests=[],
+    )
+    selection = Selection((GPT,), (WHAT.prompt_id, arg.prompt_id), CHUNKER)
+
+    backlog = reader.projection_backlog(selection)
+
+    assert set(backlog) == set(fake.projection_backlog(selection))
+    arguments = next(b for b in backlog if b.target == ARGUMENTS)
+    assert (arguments.outstanding, arguments.selected) == (2, 1)
 
 
 def test_a_clean_corpus_has_nothing_to_report(env):

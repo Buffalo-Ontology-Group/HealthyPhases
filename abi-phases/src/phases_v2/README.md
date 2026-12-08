@@ -56,7 +56,7 @@ nothing to do.
 ingest      object storage → papers          discover recursively, render to text
 chunk       papers        → chunks           split; several mechanisms may coexist
 extract     chunks        → extractions      one prompt run per chunk, per model
-project     datasets      → triple store     phases/v2/* named graphs
+project     datasets      → triple store     phases/v2/* named graphs (ARGO: arguments, arguments-inferred)
 project     datasets      → vector store     phases_v2_* collections
 ```
 
@@ -101,6 +101,14 @@ Namespace `phases_v2`. Every one is keyed and written only with `mode="upsert"`.
 | `extractions` | chunk × model × prompt | `extraction_id` |
 | `extracted_items` | extracted claim | `item_id` |
 | `extraction_runs` | invocation | `run_id` |
+| `probabilistic_relations` | relation of a `relations` item | `relation_id` |
+| `claims` | claim the pairing reads (source `relation`, `argument` or `conditional`) | `claim_id` |
+| `claim_ends` | distinct normalized subject or target text | `end_id` |
+| `claim_pairs` | candidate pair: two claims of one model from two papers | `pair_id` |
+| `pair_judgements` | claim A + claim B + model + pair prompt: raw and parsed answer | `judgement_id` |
+| `claim_links` | judged link that is not `none`, with its ARGO name | `link_id` |
+| `arguments` | claim in an item of an `arguments` prompt, with who argues it | `argument_id` |
+| `arguers` | who argues a claim: kind, citation, cited work, authors (names, ids, ORCID) | `claim_id` |
 | `projections` | key already projected to a target | `target` + `key` |
 | `run_requests` | requested run | `request_id` |
 | `paper_collections` | collection of papers | `collection_id` |
@@ -172,6 +180,112 @@ paper ID/name, source folder, and chunk ID/sequence/context. CSV uses UTF-8 with
 quoted multiline fields, and escaped quotes. Formula-like text is prefixed with an apostrophe
 to keep spreadsheet applications from evaluating it. Empty or failed searches disable export.
 
+### Disagreements tab
+
+The fourth tab of Search (#1260) shows where the claims of two papers support,
+contradict or undermine each other. It reads the datasets of pass 2 (see
+[Pair judgements and claim links](#pair-judgements-and-claim-links)):
+`claim_links`, `claims`, `claim_ends`, `pair_judgements` (the reason), `chunks`,
+`papers`, and the PubMed title and PMID by content hash when the PubMed tables
+exist. Ports: `search.interfaces.IClaimLinksPort` and `IEndMatchPort`; adapters:
+`DatasetClaimLinksAdapter` and `VectorStoreEndMatchAdapter`.
+
+- **Which rows are links.** One filter, `DatasetClaimLinksAdapter._shown`,
+  decides which rows of `claim_links` show; the results, the totals, the
+  arguers and the CSV all read through it. A row shows when:
+  - its prompt is one of the current pair prompts, one per class of pairs
+    (`prompts.pair.current_pair_prompts()`; see Filters);
+  - its `match_score` is `disagreements.domain.LINK_MIN_MATCH_SCORE` or more
+    (today the candidate threshold, `DEFAULT_THRESHOLD` = 0.75, which keeps
+    every current link). `claim_links` is upsert only, so when a rule with a
+    higher threshold runs, the links of the pairs below it stay in the table.
+    The follow-up task of #1261 ("Set the disagreement threshold from the
+    team's labels") changes the shown links there, in one place; the factory
+    gives the constant to the adapter;
+  - its judgement still gives this link: `pair_judgements.status` is
+    `succeeded` and `pair_judgements.link` is the row's `argo_name`.
+    `migrations/recheck_pair_judgements.py --links` does not remove a link
+    whose judgement no longer gives one, so this keeps a stale "Supports"
+    badge from showing next to a new reason. On production (2026-12-05,
+    snapshot 198548) the filter removes 0 of the 2,461 links;
+  - both of its claims are still in `claims`.
+
+- **Endpoints.** `GET /phases_v2/api/search/disagreements` with `q`, `link`
+  (`supports`, `contradicts`, `undermines`, repeatable), `arguer`
+  (`this_paper`, `cited`, `unattributed`, repeatable), `model`, `path`,
+  `collection`, `score_threshold`, `limit`, `offset` and `snapshot`; and
+  `GET /export?mode=disagreements` with the same filters. The responses, pages,
+  snapshot, errors and CSV rules are those of the other tabs. `SearchQuery` in
+  `app/contracts/search.proto` validates the request.
+- **Query.** `q` is matched to the normalized ends (`claim_ends`) in two ways.
+  By words: an end matches when it contains every term of `q`, with the keyword
+  rules (quoted words and phrases match whole words). By meaning: `q` is
+  embedded once (`text-embedding-3-large`, the model of the ends; another model
+  is refused) and every end of `phases_v2_claim_ends` at the threshold or above
+  matches. A link matches when the subject or the target of either claim
+  matches. An empty `q` lists every link and embeds nothing. Matches by words
+  come first, then by `query_score` (the cosine of the nearest matched end),
+  then by `match_score`, then by `link_id`. The embedding is cached with the
+  page results, so the pages and the export of one search embed `q` once.
+- **Threshold.** `search.domain.DEFAULT_END_THRESHOLD` = 0.6, unless the
+  request gives `score_threshold`. Provisional, as the candidate threshold of
+  the pairs: it was checked on production for "loneliness" and "spending time
+  alone" (see #1260's summary). The follow-up task of #1261 sets the pair
+  threshold from the team's labels; this one can follow the same labels.
+  `score_threshold` must be `search.domain.MIN_END_THRESHOLD` = 0.4 or more
+  (422 below it, before any embedding; the app's field has the same minimum).
+  Under it a query is near most ends: of the 14,151 ends on production
+  (2026-12-05), "loneliness" is at 0.4 or above from 1,926 and at 0.3 or above
+  from 4,408. The matched ends are joined to the four end ids of each link by
+  equality.
+- **Errors.** When `q` cannot be embedded or `phases_v2_claim_ends` cannot be
+  searched, the search and the export give 503 "Matching by meaning is
+  unavailable" (the cause is logged). An empty `q` needs no embedding.
+  `link` and `arguer` values count once each.
+- **Filters.** The links of the current pair prompts only, one per class of
+  pairs (`prompts.pair.current_pair_prompts()`: two effects; a conditional or
+  a statement in the pair), so two versions of a prompt never show the same
+  pair twice. Known limit: a prompt id comes from the text of its template,
+  so after a change of that text its links are gone from the tab until a
+  judging run with the new prompt. `link`: the
+  ARGO name. `arguer`: each claim of the link must have one of the chosen
+  arguers (see "One arguer per claim"); `this_paper` alone gives the links
+  between the papers' own claims. `model`: the model of the link (the model of
+  its claims).
+  `path` and `collection`: both papers of the link must be in scope, as for the
+  candidate pairs. An unknown collection is 404.
+- **Each result** (`search.models.LinkHit`): the link (`link`, the ARGO name,
+  and `link_direction`), `match_method` and `match_score`, `query_match`
+  (`words`, `meaning`, `words and meaning`) and `query_score`, `model_id`,
+  `prompt_id`, `judgement_id`, the model's `reason`, `subject_match` and
+  `target_match`; and for claim A and claim B (prefix `a_`, `b_`): claim id,
+  subject, direction, target, participant, the two normalized ends, quote,
+  arguer, `authors` (the arguers' names, joined with "; "), `arguer_method`
+  (where the names come from: `openalex`, `pubmed`, `reference_match`), for a
+  cited claim its `citation` and the `cited_work_id`, `cited_work_title` and
+  `cited_work_year` when resolved, paper id, title, PMID, file name, source
+  folder, chunk id, sequence and text. The app links each paper's page and PDF
+  (`/paper?paper_id=`) and each cited work's OpenAlex page.
+  A `cited` claim is shown as cited, never as its paper's own claim.
+- **One arguer per claim.** Each pair judgement gives the arguer of both
+  claims again, from the same quote, and the model does not always give the
+  same answer: on production (2026-12-05), 82 of the 1,348 linked claims were
+  `cited` in some links and `this_paper` in others; "Being alone can of course
+  induce loneliness[27][,][28]" was `cited` in 17 links and `this_paper` in 2.
+  So the search reads one arguer per claim from the `arguers` dataset (see
+  [Arguers](#arguers-authors-and-cited-works)), which counts every succeeded
+  judgement. A judgement made after the last arguers run is not in it yet,
+  so the links that show still count: a claim is `cited` when its `arguers`
+  row or any link that shows marks it cited; else it has the kind of its
+  row; else `this_paper` when a link says so; else `unattributed`. The
+  names, the citation and the cited work show only when the claim's arguer
+  is the kind of its row, so a stale `this_paper` row never puts the paper's
+  authors on a cited claim. The results and the `arguer` filter use this
+  arguer (`DatasetClaimLinksAdapter._arguers`). The per-link answers stay in
+  `claim_links`.
+- **CSV.** One row per link: query, mode, the link's columns, then the
+  columns of claim A and of claim B (`LINK_CSV_COLUMNS`).
+
 ## Layout
 
 Organised by **domain**, not by ABI construct. This differs from what `abi new module` scaffolds
@@ -192,7 +306,8 @@ phases_v2/
 ├── extraction/             #  │ adapters/secondary/, factory.py, and a _test.py per file
 ├── projection/             #  │
 ├── requests/               #  │
-├── search/                 # ─┘ reverse search: semantic + keyword, over extracted_items
+├── search/                 #  │ reverse search: semantic, keyword, effects (extracted_items) and disagreements (claim_links)
+├── disagreements/          # ─┘ claims, their normalized ends, candidate pairs, pair judgements, links, arguers, precision sheet
 ├── paper_collections/      # collections of papers and resolving one into exact documents
 ├── collection_schedules/   # daily or weekly PubMed ingestion and Phase v2 runs of a collection
 ├── prompts/                # templates declared in code + their text
@@ -200,7 +315,7 @@ phases_v2/
 ├── models/                 # the models a run may use
 ├── migrations/             # one-off data migrations (re-keying rows, re-checking stored answers)
 ├── coverage/               # read-only report: what every source has run, failed or missed
-├── ontologies/             # this module's own copy of the TTLs + the URIs it emits
+├── ontologies/             # this module's own copy of the TTLs (ARGO's too) + the URIs it emits
 ├── orchestrations/         # Dagster jobs and the run-request sensor
 ├── app/                    # the workspace app's services and HTTP endpoints
 ├── assistant/              # the Assistant's actions and tools, and the guard on costly ones
@@ -236,6 +351,13 @@ phases_v2_ingest_papers      phases_v2_project_graph
 phases_v2_chunk_papers       phases_v2_project_vectors
 phases_v2_run_extraction     phases_v2_full_pipeline
 ```
+
+`phases_v2_find_claim_pairs`, `phases_v2_judge_claim_pairs`,
+`phases_v2_find_arguers` and `phases_v2_project_argo_graph` are started by hand
+only (see [Claims, ends and candidate pairs](#claims-ends-and-candidate-pairs),
+[Pair judgements and claim links](#pair-judgements-and-claim-links),
+[Arguers](#arguers-authors-and-cited-works) and
+[ARGO graph](#argo-graph-and-blueprint-rules)).
 
 ### Configuration
 
@@ -312,7 +434,8 @@ that a slightly long answer is kept without changing any prompt version.
 - **Asked:** `extraction/contracts/extraction_output.proto` is the one place
   for the limits we ask for. The tool schema sent with every call is derived
   from it (`maxLength` 200 for `evidence_text`, `maxItems` 8 relations and 10
-  items for every other output), and the prompt texts state the same limits.
+  items for every other output; for `arguments`, see
+  [Arguments](#arguments-who-argues-each-claim)), and the prompt texts state the same limits.
   Neither changes, so no prompt id changes and nothing already extracted has
   to run again. `extraction_tool_schema_test.py` pins the schemas and the ids.
 - **Accepted:** `ACCEPTED_MAX_LEN` (500) and `ACCEPTED_MAX_ITEMS` (30) in
@@ -437,7 +560,8 @@ names in `extractions` that are no longer declared, run requests not
 `succeeded`, and the projection backlog per ledger target (`graph`: succeeded
 extractions; `vector_chunks`: chunks; `vector_items`: items of succeeded
 extractions; `probabilistic_relations_v1`: those items whose prompt answers with
-`relations`), overall and within the selection. The relations projector never
+`relations`; `arguments_v1`: those whose prompt answers with `arguments`), overall
+and within the selection. The relations projector never
 records an item its contract rejects, so such an item stays outstanding; each
 outstanding item is checked with the projector's own `relation_rows`, and the
 rejected ones are counted and listed apart.
@@ -687,6 +811,635 @@ up to 20 item IDs/errors), left untouched, and retried by later runs. The backfi
 never rewrites source extractions or calls a model. API startup only creates the
 empty dataset; it does not run a potentially large backfill during startup.
 
+### Claims, ends and candidate pairs
+
+The input of the pair judgements (#1257): where two papers may say the same
+thing, or the opposite. Package `disagreements/`; one stage, three steps, each
+incremental.
+
+1. **Claims.** Each `probabilistic_relations` row of one declared model becomes a
+   `claims` row (the pass-1 arguments and the conditional statements become
+   claims too: see
+   [Claims of the other sources](#claims-of-the-other-sources-pass-1-arguments-and-conditional-statements)):
+   `claim_id` from the relation id (source `relation`), the
+   relation's provenance (paper, chunk, extraction, model, prompt), its raw
+   subject, participant, target and direction, the quote (`evidence_text`), and
+   the normalized subject and target end ids and direction. The ledger target is
+   `claims_relation_<normalizer_id>`, so a new normalizer makes every claim
+   again, over the same claim ids.
+2. **Ends.** `disagreements/normalizer.py` turns a subject or target into the end
+   it names: lower case, one space, no final period; then, at the start only,
+   it removes articles, process wrappers ("experiencing", "onset of",
+   "occurrence of", ...), negative words ("lower", "reduced", "lack of", ...,
+   which reverse the direction) and positive words ("higher", "increased",
+   "more", ..., no change). "Being alone increases experiencing lower positive
+   affect" is "being alone decreases positive affect". `no-effect` stays
+   `no-effect`. Its id carries its name, version and word lists. A subject or
+   target that is empty once normalized (null, spaces, ".") makes the relation
+   invalid: it is reported and left outstanding. Each distinct text is one
+   `claim_ends` row; `end_id` comes from the text alone. Only the ends that the
+   `vector_claim_ends` ledger does not hold are embedded, into the Qdrant
+   collection `phases_v2_claim_ends` (`text-embedding-3-large`, the shared
+   embedder). An end that the ledger lists but the collection lacks (the
+   collection was emptied or restored) is embedded again, inside the estimate
+   and the cap. Neither the collection nor the ledger records the embedding
+   model, so the stage refuses an embedder of another model; another model
+   needs a collection and a ledger target of its own.
+3. **Candidates.** For each end, its `k` nearest ends (default 10) with a cosine
+   similarity of at least the threshold (default 0.75, provisional):
+   subjects among subjects, targets among targets, among all the ends of the
+   model's claims. Two claims are a
+   candidate when they are of the same model, from different papers, and
+   their subjects are the same end or near, and their targets too. The score
+   is the lower of the two similarities. Claims are looked up by their ends,
+   so all pairs of claims are never compared. `pair_id` comes from the sorted
+   claim ids and the rule id (k, thresholds, normalizer, embedding model; the
+   last two are fixed by the code); each `claim_pairs` row also states the
+   rule. A pair is never removed: a
+   pair found once stays, and a new rule gives new pair ids.
+
+The nearest ends are exact: the vectors in scope are read back from Qdrant and
+compared in memory, about 12 KiB an end (170 MiB for the 14,151 ends of the
+GPT-4.1 mini relations). Far above that, use Qdrant's own search instead.
+
+Before any embedding call, the stage prints its estimate (ends, tokens, USD)
+and stops when it is above the cap (default USD 1). Scope: all papers, the
+papers named, or a collection's; both claims of a pair must be in it. The
+scope only filters the pairs: claims, ends and nearest ends always cover every
+relation of the model, so a scoped run writes the pairs of an unscoped run
+whose two claims are in scope, under the same rule id. Pairs inside one paper
+are never made, so the chapters of one book are never paired. The report
+counts what is new (`claims_new`, `ends_new`, `pairs_new`) and what was
+written (`*_written`, 0 in a dry run).
+
+```sh
+cd abi-phases
+uv run abi run script src/phases_v2/disagreements/find_claim_pairs.py -- \
+    --model openai/gpt-4.1-mini --estimate      # the estimate; writes nothing
+uv run abi run script src/phases_v2/disagreements/find_claim_pairs.py -- \
+    --model openai/gpt-4.1-mini --dry-run       # no write, no call
+uv run abi run script src/phases_v2/disagreements/find_claim_pairs.py -- \
+    --model openai/gpt-4.1-mini --ends-only     # claims and ends, no pair
+uv run abi run script src/phases_v2/disagreements/find_claim_pairs.py -- \
+    --model openai/gpt-4.1-mini [--k 10] [--threshold 0.75] [--max-usd 1] \
+    [--collection ID | --paper ID ...]
+```
+
+`--ends-only` and then `--dry-run` with other thresholds compare rules before
+any pair is written. The Dagster job `phases_v2_find_claim_pairs` runs the same
+stage (config: `model_id`, and optionally `k`, the thresholds, `max_usd`,
+`paper_ids` or `collection_id`, `dry_run`, `ends_only`). It is not part of the full
+pipeline. A second run on the same data makes no embedding call and writes no
+rows.
+
+### Claims of the other sources: pass-1 arguments and conditional statements
+
+More sources give more links (#1265). The same stage makes claims of three
+sources (`interfaces.SOURCES`), each with a ledger target of its own,
+`claims_<source>_<normalizer_id>`, and a claim id from its source row
+(`identity.claim_id(source, id)`):
+
+| Source | Rows read | Claim |
+|---|---|---|
+| `relation` | `probabilistic_relations` of the model, every prompt | an effect: subject, direction, target, quote |
+| `argument` | `arguments` of the model, current `arguments` version | an effect when the argument gives a subject, a direction and a target; else a statement: the conclusion is its one end |
+| `conditional` | succeeded `extracted_items` of the current `conditional_statement` version, model of the extraction | "If X, then Y.": X as subject, Y as target, direction `if-then`, no quote |
+
+- **Columns.** `claims` has two more columns (`datasets.store.ADDED_COLUMNS`,
+  added on the first engine start; existing rows read NULL): `kind`
+  (`effect`, `conditional`, `statement`; NULL on the relation claims made
+  before, which are effects) and `statement` (the argument's conclusion, or
+  the conditional sentence; NULL for a relation). A statement has
+  `subject_text` = its conclusion, `subject_end_id` = its one end, and NULL
+  `target_text`, `target_end_id` and `direction`. An argument claim has the
+  id of its `arguers` row (#1263).
+- **The split.** `disagreements/conditionals.py` splits "If X, then Y." at the
+  last ", then" (a dash or a quote before "then" is accepted), or, with no
+  comma, at the first " then". It uses only the standard library: the offline
+  script `scripts/term_clustering/split_conditionals.py` loads the same file
+  (through `declared.py`). A sentence not in the form is invalid: it is
+  reported (`invalid_by_source`) and left outstanding.
+- **Normalizer.** The halves of a conditional go through the same rules as
+  the ends of a relation, so "If people spend time alone" can meet "spending
+  time alone". When the words of one half reverse it ("If lower X, then Y"),
+  `normalized_direction` is `if-then-reversed`. A statement is only cleaned
+  (lower case, one space, no final period): the word rules are for the start
+  of a process name, and "No gender differences were found" keeps its "no".
+  These rules give the same ends for every relation, so the normalizer id
+  (`claim_end_1_cb0068a9c195`) and the claims made before stay.
+- **Nearest ends, per source.** Each end gets its `k` nearest ends among the
+  ends of each source of the rule (`EndIndex.nearest(..., among=groups)`):
+  subjects among subjects, targets among targets, statements among
+  statements. So about 50,000 conditional halves do not push the relation
+  ends out of a relation's `k` neighbours. A statement is paired only with
+  statements, by its one end; its `target_similarity` is NULL and its score
+  is the similarity of the two ends. Its `subject_threshold` is the
+  `statement_threshold` that found it and its `target_threshold` is NULL
+  (the pairs of the run of 2026-12-05 have `target_threshold` 0.75: the rule
+  was then written to every pair, and all three thresholds were 0.75). An
+  effect and a conditional pair as two effects do.
+- **Rule.** `CandidateRule.sources` (default: all three) and
+  `statement_threshold` (default 0.75, provisional) are in the rule id. A rule
+  of the relations alone keeps the id it had before (`claim_pairs_1_2c2eea10fbfa`)
+  and finds the same pairs. A rule with more sources finds these pairs again,
+  under its own id: they are not judged again (the anti-join on the claims,
+  model and prompt).
+- **Memory.** The nearest ends are read in one block of queries against every
+  end of a role: about 750 MiB of vectors for the 60,000 subjects of the three
+  sources of GPT-4.1 mini.
+
+```sh
+uv run abi run script src/phases_v2/disagreements/find_claim_pairs.py -- \
+    --model openai/gpt-4.1-mini --estimate [--sources relation argument conditional]
+uv run abi run script src/phases_v2/disagreements/find_claim_pairs.py -- \
+    --model openai/gpt-4.1-mini [--statement-threshold 0.75] [--max-usd 1]
+```
+
+The Dagster job `phases_v2_find_claim_pairs` takes `sources` and
+`statement_threshold` too.
+
+**Two pair prompts.** The pair prompt of #1259 asks about effects: "increases,
+decreases or has no effect". A conditional or a statement does not fit it. So
+each candidate pair has a class, and each class its own pair prompt
+(`prompts/pair.py`, `PairPrompt.pairs`):
+
+- `effect` (two claims of kind `effect`: two relations, or a relation and an
+  argument that states an effect): `pair_judgement`, unchanged
+  (`pair_judgement_4643b4e1c2ef`). The pairs it judged before are never sent
+  again.
+- `mixed` (a conditional or a statement in the pair):
+  `pair_judgement_mixed` (`templates/pair_judgement_mixed.txt`). It shows the
+  kind of each claim and the claim as one sentence (`{claim_a_kind}`,
+  `{claim_a_statement}`), says that a conditional is "If subject, then target"
+  (an `if-then` goes with `increases`) with no quote, and that two statements
+  compare their sentences (`target_match` = `subject_match`). Same tool, same
+  contract, same answer fields.
+
+The outstanding query and the count read the class of the prompt
+(`DatasetJudgementStore._pair_class`), so a pair is judged by one prompt
+only. `judgement_factory.judge_all` (the script and the Dagster job) runs every
+current pair prompt under one cap: first the estimate of each, with no call
+(above the cap, it stops before any call); then each prompt with the part of
+the cap the prompts before it left. A prompt can spend more than its estimate
+(answers asked again, more tokens); when the estimate of a later prompt is
+then above what is left, that prompt makes no call and its report says
+`stopped: "estimate above the cap"` (job metadata `stopped`): the reports of
+every prompt still come back, and its pairs wait for the next run.
+`--pairs effect|mixed` (job: `pairs`)
+judges one class only; `--limit` holds for each prompt. The script prints one
+JSON report per prompt.
+
+**Arguers.** A conditional statement is `unattributed` (`kind_from`
+`conditional_statement`, reason `no_quote`): the prompt states it in its own
+words, with no quote, so nothing shows who argues it. The mixed prompt asks
+for its arguer anyway (the tool needs a value): "this_paper". The arguers stage
+and the Disagreements tab do not count that answer. A conditional is thus
+never shown as a paper's own claim, and never part of a paper's complex
+argument (#1264). Run `find_arguers.py --model ...` after the judgements: the
+argument claims that a judgement calls cited become cited, and the conditional
+claims that a judgement names get their row.
+
+**Disagreements tab.** It reads the links of the current pair prompts of both
+classes. Each claim of a result gives its `source`, `kind` and `statement`
+(also in the CSV): a conditional shows as "If … then …" with no quote, a
+statement as its sentence, an argument with its conclusion.
+
+### Pair judgements and claim links
+
+The second half of pass 2 (#1257): a short prompt judges each candidate pair
+of `claim_pairs`, and the judged links are stored with their ARGO name. Package
+`disagreements/` (`judgement.py`, `judgement_factory.py`).
+
+- **Unit of work.** Claim A + claim B + model + prompt, not chunk + model +
+  prompt. `judgement_id` comes from the sorted claim ids, the model id and the
+  prompt id (`identity.judgement_id`): claim A is always the claim with the
+  lower id, so (B, A) is the same unit as (A, B), rendered the same way. The
+  candidate rule is not part of it: the outstanding query is an anti-join on
+  `pair_judgements` (two claims, model, prompt, status `succeeded`), so a pair
+  that another rule finds again is not judged again. Failed judgements are
+  outstanding again on the next run.
+- **Model.** The judging model is the model of the claims: a run with
+  `--model X` judges the candidate pairs of claims of `X` (#1257, "claims of
+  the same model"). A model with no candidate pairs makes no call, and the
+  run says "no candidate pairs of claims of X under rule ...".
+- **Pair prompt.** `prompts/templates/pair_judgement.txt`, declared in
+  `prompts/pair.py` (the pairs of two effects; a second prompt judges the
+  pairs with a conditional or a statement, see
+  [Claims of the other sources](#claims-of-the-other-sources-pass-1-arguments-and-conditional-statements)),
+  with a placeholder per field of each claim
+  (`{claim_a_subject}`, `{claim_a_participant}`, `{claim_a_direction}`,
+  `{claim_a_target}`, `{claim_a_quote}`, `{claim_a_paper}`, and the same for
+  `claim_b`). The paper is its PubMed title, or its file name. Its id is its
+  name and a hash of its text, and the stage stores each version in `prompts`
+  (text, id, shared) before its first call. Its output key, `pair_judgement`,
+  is in `prompts.domain.NOT_CHUNK_OUTPUT_KEYS`: the extraction stage refuses
+  it, and Runs, Prompts, the Assistant, the playground and the coverage report
+  never list it (`SavePrompt` accepts only the chunk output keys).
+- **What it asks.** Are the subjects the same thing, and the targets (`same`,
+  `broader`, `narrower`, `different`, A compared with B); the link
+  (`supports`, `contradicts`, `undermines`, `none`) and its direction
+  (`a_to_b`, `b_to_a`, `both`; `none` for no link). `contradicts` only when
+  the two claims cannot both be true for the same population under the same
+  conditions; different conditions (negative or positive beliefs about being
+  alone) give `none`. For each claim, whether its quote shows that the paper
+  only reports another source ("Being alone can of course induce
+  loneliness[27][,][28]"): the arguer, `this_paper` or `cited`, until pass 1
+  gives a better one. A short `reason` comes first.
+- **Contract.** `disagreements/contracts/pair_judgement.proto`
+  (`PairJudgementOutput`), with Protovalidate rules. The tool sent with each
+  call (`submit_judgement`) is derived from it; answers are checked under the
+  accepted limits of `extraction_tool_schema.py` (the reason is asked for at
+  most 300 characters and accepted up to 500). Two CEL rules of the message
+  reject a link other than `none` with an end `different`, and a link with no
+  direction. `make proto` builds `pair_judgement.pb` with the others.
+- **Calls.** The rules and the code of the extraction stage: `RetryPolicy`
+  for transient failures, `extraction.domain.ask` for the invalid-answer
+  retries (3 answers in all), `extraction.domain.pooled` for the workers
+  (default 10). Only the calls run in workers. The coordinating thread writes
+  in batches, every 100 judgements or 10 s: the judgements of the batch, then
+  their links. A crash loses at most one batch, which the next run sends
+  again. The judgement is the source of truth: a link is never stored before
+  its judgement, so an answer asked for again (models do not always give the
+  same answer) cannot leave an old link behind. A crash between the two
+  writes leaves judgements with no link; each run (not a dry run) first
+  writes the links that succeeded judgements give and `claim_links` lacks,
+  with no call (`links_missing`, `links_repaired` in the report).
+- **`pair_judgements`.** Status, `response` (JSON), `raw_response`, `error`,
+  the parsed fields (`reason`, `subject_match`, `target_match`, `link`,
+  `direction`, `arguer_a`, `arguer_b`), the pair, rule and score that asked
+  for it, both papers, the run id, `started_at` and `completed_at`.
+- **`claim_links`.** A typed projection of the succeeded judgements whose
+  link is not `none`, written with them: `link_id` (from the judgement id),
+  `judgement_id`, `argo_name` (`supports`, `contradicts`, `undermines`, the
+  ARGO local names), `direction`, `match_method` (`embedding_knn`) and
+  `match_score`, the pair and rule, model, prompt, both claim ids, papers,
+  chunks and quotes, the arguer of each claim, and the two end matches. Each
+  link traces to both claims (and through `claims` to their extraction), their
+  chunks and papers, the model and the prompt version. The
+  [Disagreements tab](#disagreements-tab) reads them.
+- **Cost.** Each declared model carries its price (`models/catalog.py`:
+  input and output USD per million tokens, the date and the source). Before
+  any call the stage prints its estimate (calls; input tokens of the
+  rendered prompts, the tool and the request framing; 150 output tokens a
+  call; USD) and stops when it is above the cap (default USD 10). While it
+  runs, it starts a pair only while the real cost (the tokens the provider
+  reports) and one call for each pair in flight, the new one included, stay
+  within the cap; the rest waits for the next run. A pair can make more than
+  one call (3 answers at most, and the transient retries of each), so a run
+  can pass the cap by at most these extra calls of the pairs in flight
+  (`workers` of them). The
+  report gives calls, tokens and the real cost, failures by reason and
+  judgements by link. A model with no price cannot judge pairs.
+- **Re-check.** `migrations/recheck_pair_judgements.py` reads the stored
+  failed answers again with no calls (as `recheck_failed_extractions.py`);
+  `--links` makes the link of every succeeded judgement again from its stored
+  answer and writes the ones missing or changed, for when the columns or rules
+  of `claim_links` change. A second run writes nothing.
+
+```sh
+cd abi-phases
+uv run abi run script src/phases_v2/disagreements/judge_claim_pairs.py -- \
+    --model openai/gpt-4.1-mini --estimate      # the estimate; writes nothing
+uv run abi run script src/phases_v2/disagreements/judge_claim_pairs.py -- \
+    --model openai/gpt-4.1-mini --dry-run       # no write, no call
+uv run abi run script src/phases_v2/disagreements/judge_claim_pairs.py -- \
+    --model openai/gpt-4.1-mini [--max-usd 10] [--limit 20] [--workers 10] \
+    [--rule claim_pairs_1_...] [--collection ID | --paper ID ...]
+uv run abi run script src/phases_v2/migrations/recheck_pair_judgements.py -- --dry-run
+```
+
+`--rule` defaults to the current candidate rule; the model must be declared,
+with a price. The Dagster job `phases_v2_judge_claim_pairs` runs the same
+stage (config: `model_id`, and optionally `rule_id`, `max_usd`, `limit`,
+`workers`, `paper_ids` or `collection_id`, `dry_run`). It is not part of the
+full pipeline. A second run on the same data makes no model call and writes no
+rows.
+
+### Precision sample sheet
+
+The candidate threshold (0.75) is provisional. To set it, the team labels
+about 150 judged pairs, and a script turns the labels into precision figures
+and a proposed threshold (#1257, decision 5). Package `disagreements/`
+(`precision.py`, `precision_sample.py`, `precision_report.py`); both scripts
+are offline: no engine, no write, no model call.
+
+- **Sample.** `precision_sample.py` attaches the DuckLake catalog read-only at
+  one snapshot (`adapters/secondary/ReadOnlyLake.py`: `READ_ONLY`,
+  `SNAPSHOT_VERSION`; an engine start would write declaration rows). With no
+  `--snapshot`, it names the current snapshot first and then attaches at it,
+  so a later write does not change what it reads. It reads the `claim_pairs`
+  of one candidate rule that have a succeeded `pair_judgements` row of one
+  model and pair prompt (same claims, same model; by default the effect pair
+  prompt and the current rule, of every source; one sheet per prompt), with
+  the rule's `pair_id` and score: a judgement is made
+  once per claims, model and prompt, whatever rule found the pair, and keeps
+  the pair and score of the first rule. A pair is in the stratum of
+  its score band (the bands of the candidate report) and its judged link
+  (`supports`, `contradicts`, `undermines`, `none`). The sample takes the same
+  number from each stratum, or all of a smaller one, so every band and every
+  link type has rows to estimate. Inside a stratum it takes the pairs with the
+  lowest `sha256(seed, judgement_id)`: the same snapshot and seed give the same
+  sheet. It makes both files in memory first and creates them with mode
+  `x`: it never replaces a sheet (one may hold labels), and a failed write
+  leaves no sheet without its answers file.
+- **Two files.** `precision_sheet_s<snapshot>_seed<seed>.csv`, for the team:
+  row, `pair_id`, both papers (PubMed title or file name), both claims
+  ("subject direction target"; a conditional as its sentence, a statement as
+  its conclusion) with their participant and quote, the score,
+  and empty label columns: `ends_same` (yes / no), `link` (supports /
+  contradicts / undermines / none), `a_only_reported` and `b_only_reported`
+  (yes / no: the quote shows a claim that the paper only reports), `notes`.
+  `precision_answers_s<snapshot>_seed<seed>.json`: the snapshot, model,
+  prompt, rule and seed, each stratum's size, and the model's answer for each
+  row (link, direction, end matches, arguers, reason). The answers are kept
+  out of the sheet, so they do not guide the person who labels.
+- **Report.** `precision_report.py` reads the labelled sheet and the answers
+  file. A judged link is correct when the label gives the same link. The
+  sample takes the same number from each stratum, so a plain share of the
+  sample would count the rare `contradicts` of a band as much as its many
+  `supports`. Every figure over more than one stratum is therefore the mean
+  of the stratum shares weighted by stratum size, with the labelled count,
+  the size of the group and the size of its strata that have labels: the
+  precision of the judged links per score band and per link type, the share
+  of the model's `none` labelled `none`, the share of pairs whose ends are the
+  same per band, and how often the model's arguer is the label's. Each
+  stratum alone is a simple random sample: it is listed with its plain share
+  and a 95 % Wilson interval. The confusion of links gives counts of the
+  sample. For each band edge it gives the precision of the judged links at
+  or above it, and proposes the lowest edge whose judged strata all have
+  labels, with at least `--min-labelled` labelled links and a precision of
+  at least `--target`; each edge has a status that says why it is not
+  proposed. An empty cell is not labelled, and a row whose cells are all
+  empty is ignored. A bad value, an unknown pair and a second row of one pair
+  are listed with the sheet's `row` value and the CSV line, and left out
+  (`--strict` exits 1 for them). An answers file that lacks what the report
+  reads gives exit 2.
+
+```sh
+cd /app   # in the API container, with PGPASSWORD set
+.venv/bin/python -m phases_v2.disagreements.precision_sample \
+    --catalog postgres:postgresql://abi@postgres:5432/ducklake \
+    --data-path storage/datasets/ --model openai/gpt-4.1-mini \
+    --out-dir /tmp/precision [--snapshot N] [--seed 1] [--size 150] \
+    [--prompt PROMPT_ID] [--rule RULE_ID]
+cd abi-phases   # locally, with the labelled sheet
+uv run python -m phases_v2.disagreements.precision_report \
+    --sheet precision_sheet_s<snapshot>_seed<seed>.csv \
+    --answers precision_answers_s<snapshot>_seed<seed>.json \
+    [--target 0.9] [--min-labelled 10] [--json] [--strict]
+```
+
+The sheet of 2026-12-05 is `precision_sheet_s198540_seed1.csv` (snapshot
+198540, seed 1, `openai/gpt-4.1-mini`, prompt `pair_judgement_4643b4e1c2ef`,
+rule `claim_pairs_1_2c2eea10fbfa`): 150 of the 3,036 succeeded judgements, in
+22 strata (the band 0.95-1.00 has no `contradicts` and no `undermines`). It
+and its answers file are attached to #1261, not committed. To make it again,
+give `--snapshot 198540 --seed 1 --rule claim_pairs_1_2c2eea10fbfa`: the
+defaults changed with #1265, and a snapshot from before it has no `kind` and
+`statement` in `claims` (they read as an effect with no statement).
+
+The pairs of the mixed pair prompt (#1265) need their own sheet:
+`--prompt pair_judgement_mixed_957d16d5f63c`. Sample them apart from the
+effect pairs: 86 % of the mixed answers on the Solitude collection are
+`supports`, and the review of #1265 found wrong links in a sample (two claims
+that agree judged `contradicts`; a `contradicts` that is at most
+`undermines`). The candidates
+start at 0.75, so the report cannot measure a lower threshold: that needs a
+new candidate rule and new judgements. The follow-up task "Set the
+disagreement threshold from the team's labels" sets the threshold from the
+labels, and the readers of `claim_links` then filter on it: an upsert never
+removes the links below a new threshold. The Disagreements tab reads
+`disagreements.domain.LINK_MIN_MATCH_SCORE` for this (see "Disagreements
+tab").
+
+### Arguments: who argues each claim
+
+The built-in `arguments` prompt (`prompts/templates/arguments.txt`, output key
+`arguments`) lists up to 8 claims of a chunk. It is the first pass of finding where
+papers agree and disagree: without it, "Earlier studies found that solitude increases
+loneliness, but we found no effect" reads as a paper that contradicts itself. The links
+and their names follow ARGO, the Arguments Ontology (Beverley et al., *ARGO: A Reference
+Ontology for Arguments*, 2025; Beverley et al., JOWO 2024). The arguer is the paper's
+authors or the source they cite; the model, prompt and chunk are provenance only. Each
+claim (one item, `ArgumentsOutput` in `extraction/contracts/extraction_output.proto`):
+
+| Field | What it holds |
+|---|---|
+| `arguer` | `this_paper` (the authors state it), `cited` (the paper reports another source), `unattributed` ("some researchers think") |
+| `citation` | for `cited`, the citation as written: `Smith et al. (2010)`, `[12]`, `[27][,][28]`; else usually `""` |
+| `conclusion`, `quote` | the claim in one sentence (asked ≤ 300 characters), and the verbatim sentence that states it (≤ 200) |
+| `status` | `finding` (ARGO: affirmed) or `hypothesis` (ARGO: accepted) |
+| `premises` | ≤ 4 `{statement, quote}`: the reasons the text gives, each with a verbatim quote |
+| `suppositions` | ≤ 4 sentences the argument assumes without affirming them |
+| `subject`, `direction`, `target` | when the claim states an effect, written as `probabilistic_processes` writes its processes; `direction` is `increases`, `decreases` or `no-effect`; else all three `""` |
+| `opposes` | ≤ 4 `{claim, link, quote}`: claims the arguer argues against, `link` `contradicts` or `undermines` |
+
+Besides the field rules, a message rule (Protovalidate CEL) requires a `citation` for
+every `cited` claim. An answer that breaks it is an invalid answer, asked for again like
+any other (`invalid ArgumentsOutput: arguments[0]: citation is required when arguer is
+cited (argument.citation)`). An effect with one of its three parts empty is accepted
+rather than asked for again (the model often names a topic as `subject` with no
+direction, and a new answer costs a whole call); the projection keeps an effect only when
+all three parts are given. The accepted limits are the usual ones: 500 characters and 30
+items.
+
+The `arguments` dataset is the typed projection of these items (`projection/arguments.py`,
+row contract `projection/contracts/arguments.proto`): one row per item, `argument_id` a
+hash of the item id, with the item, extraction, chunk, paper, prompt and model ids. An
+empty `citation` is NULL, and so are `subject`, `direction` and `target` unless all three
+are given; `premises`, `suppositions` and `opposes` are JSON. It runs as the relations projection does, with the same loop
+(`probabilistic.project_items`): after extraction in the full pipeline and in the
+extraction job, as the standalone Dagster job `phases_v2_backfill_arguments`, and as a
+script:
+
+```sh
+uv run abi run script src/phases_v2/projection/arguments_backfill.py -- --dry-run
+uv run abi run script src/phases_v2/projection/arguments_backfill.py
+```
+
+Its ledger target is `arguments_v1`. A row the contract rejects is reported and its item
+stays outstanding; since the extraction contract already holds the same rules, that
+should not occur, so `ingestion_status --strict` counts it as behind. Results per paper,
+Search and Prompts → Try it show each claim with its arguer (with the citation), status,
+effect, quote, premises, suppositions and what it argues against.
+
+### Arguers: authors and cited works
+
+Who argues each claim, by name (#1263). The model, the prompt and the chunk are
+provenance only: the arguer is the paper's authors (`this_paper`), the source the
+paper cites (`cited`), or no one the text names (`unattributed`). Package
+`disagreements/` (`arguers.py`, `citations.py`, `adapters/secondary/DatasetArguersStore.py`).
+The stage makes no call: it reads stored data only.
+
+- **Claims.** For one model: every pass-1 argument (`arguments`; its claim id is
+  `identity.claim_id("argument", argument_id)`, the id the pairing gives it as a
+  pair input) and every relation claim and conditional statement of `claims`
+  that a succeeded pair judgement names. A relation claim that no judgement
+  names has no arguer to read, and no row. A conditional statement is
+  `unattributed` (`no_quote`, `kind_from` `conditional_statement`), whatever
+  its judgements say.
+- **Kind.** A pass-1 argument keeps its `arguer`. A relation claim takes the
+  reported flags of its pair judgements (`arguer_a`, `arguer_b` of every succeeded
+  judgement of the model, whatever the pair prompt): `cited` when any judgement
+  calls it cited, else `this_paper`. A pass-1 argument that a judgement calls cited
+  is cited too. `cited_votes` and `this_paper_votes` keep the counts, `kind_from`
+  the sources (`arguments`, `pair_judgements`, or both).
+  The votes count judgements that the Disagreements tab never shows (older pair
+  prompts, link `none`), on purpose: one more judgement can only move a claim to
+  `cited`, never to `this_paper`, so a cited claim is never shown as the citing
+  paper's own claim. A reader of `arguers` (#1264, #1265) gets this kind, not the
+  kind of the shown links only.
+- **This paper.** The paper's authors. The paper's content hash finds its PubMed
+  record (`pubmed.artifacts`, status `ready`), its PMID its OpenAlex work
+  (`openalex.paper_enrichments`, status `enriched`, or `failed` with the last
+  matched work: the same filter as the cited-works fetch of the openalex module). OpenAlex `authorships` give the name, the author id and the ORCID
+  (`method` `openalex`); else `pubmed.papers.authors` give the names (`pubmed`). An
+  uploaded PDF with no record keeps `this_paper` with no names
+  (`unresolved_reason` `no_author_record`).
+- **Cited.** The citation as written: the pass-1 `citation`, or, for a relation
+  claim, the citations its quote writes ("[27][,][28]", "(Smith et al., 2010)").
+  `citations.parse_citation` reads the first author's surname and the year of each
+  author-year reference ("Author, Year", "Author et al., Year", "Author and Author,
+  Year", "Author, A., & Author, B. (Year)", "Martin RA, ... Year"). When the citation
+  names exactly one reference, it is matched with the works the citing paper cites:
+  its OpenAlex `referenced_work_ids` that `openalex.works` holds (the openalex module
+  fetches them, see its README). Exactly one work whose first author has that
+  surname (no accents, no apostrophes, whole words) and whose year is that year
+  resolves it (`reference_match`: `cited_work_id`, title, year and the work's
+  authors), once every work the paper cites is in `openalex.works` or in
+  `openalex.missing_works`: before that, a work still to fetch could match
+  too (`references_not_fetched`). Otherwise the text stays, with the reason:
+  `numbered` ("[12]": the reference lists are out of scope), `no_year`,
+  `no_citation`, `several_references` (each reference's matches are still in
+  `references`), `no_references` (no OpenAlex reference list), `no_match`,
+  `ambiguous`. A cited claim never takes its paper's authors (`validate_arguer`
+  refuses it).
+- **Incremental.** Each run builds every row of the model again from one pinned
+  snapshot, and writes only the rows whose `digest` (a hash of every column but
+  `resolved_at`) differs from the stored one. A re-run on the same data writes
+  nothing; new judgements, new cited works or a new resolver version rewrite the
+  rows they change. The resolver version is in `resolver` (`arguers_1`).
+- **Report.** Claims by source, kind and method; claims with names; `this_paper`
+  claims with names; cited claims resolved; unresolved claims by reason; rows
+  changed and written.
+
+```sh
+cd abi-phases
+uv run abi run script src/phases_v2/disagreements/find_arguers.py -- \
+    --model openai/gpt-4.1-mini --dry-run    # the report; writes nothing
+uv run abi run script src/phases_v2/disagreements/find_arguers.py -- \
+    --model openai/gpt-4.1-mini
+```
+
+The Dagster job `phases_v2_find_arguers` runs the same stage (config: `model_id`,
+`dry_run`). It is not part of the full pipeline. Run it after the pair judgements,
+after a pass-1 run, and after new OpenAlex records or cited works: the Disagreements
+tab reads its rows (see "One arguer per claim").
+
+Known limits: the chapters of a book have the book's authors; the first author of a
+cited work is OpenAlex's first authorship; a citation with a typo in the surname or
+the year does not resolve; "[12]" needs the reference list.
+
+### ARGO graph and blueprint rules
+
+The claims, arguments, arguers and judged links as RDF, with the names of ARGO,
+the Arguments Ontology (#1264). Package `projection/` (`argo.py`, `blueprint.py`,
+`adapters/secondary/DatasetArgumentGraphReader.py`). The stage makes no call: it
+reads stored data only.
+
+**The ontology.** `ontologies/argo.ttl` is an unchanged copy of ARGO's
+`Ontology/argo.ttl` at commit `59dd512f58cf40a888f6ef452a4e6cab384c59f0`
+(2025-12-03, CC BY 4.0); `ontologies/ARGO_NOTICE.md` gives the source, the authors
+and the license, and `ontologies/vocabulary_test.py` checks the copy's hash. ARGO's
+IRIs are used as the file gives them (`http://www.github/argumentsontology/<name>`,
+and `...argumentsontology#complexargument`); none is invented. The terms ARGO lacks
+are ours, in `documents.owl#` (`documents.ttl`), and a test checks that every
+predicate and class the projection writes is declared in `argo.ttl`,
+`documents.ttl` or `bfo_core.ttl`. Like every `.ttl` of `ontologies/`, the copy
+loads into the triple store at engine start. The engine's Fuseki adapter leaves
+out the triples with a blank node (ARGO's OWL restrictions, 38 of its 243
+triples): every named class and property loads, and the rules need nothing more.
+
+**Graph `http://ontology.naas.ai/graph/phases/v2/arguments`.**
+
+| What | As |
+|---|---|
+| a claim (`claims` relation or conditional statement, or `arguments` row) | `argo:sentencecontent` `urn:phases:v2:claim:<claim_id>`, with `phases-doc:statement_text` (for a conditional, its sentence "If X, then Y."), `phases-doc:quote`, `phases-doc:stated_in` its chunk and its paper, `phases-doc:from_extraction` its extraction |
+| its argument | `argo:argument` `urn:phases:v2:argument:<claim_id>`: `hasConclusion` the claim; `hasPremise` the relation's quote (a conditional has no quote, so no premise), or the pass-1 premises (each with its quote; the claim's quote when it has no premise and no supposition); `hasSupposition` the pass-1 suppositions |
+| the acts | `iscreatedby` an `actofargumentcreation`; premises, and the claim when it is a finding, take part (BFO "has participant") in an `actofaffirming`; suppositions, and the claim when it is a hypothesis, in an `actofaccepting` |
+| the arguers (`arguers`) | on the act of argument creation: `phases-doc:arguer_kind`, `phases-doc:citation`, `phases-doc:argued_in_work` (the OpenAlex work); every act `phases-doc:has_arguer` the authors (`phases-doc:Author`: the OpenAlex author IRI, else a name within its paper or work; `rdfs:label`, `phases-doc:orcid`) |
+| a paper | one `argo:complexargument` `urn:phases:v2:paper-argument:<paper_id>` (`phases-doc:argument_of_paper`); its proper parts (`properContinuantPartOf`) are the arguments of its own claims |
+| a link of `claim_links` | `argo:supports`, `argo:contradicts` or `argo:undermines` from claim to claim, in its direction (both ways for `both`), and a `phases-doc:LinkJudgement` `urn:phases:v2:judgement:<judgement_id>`: `claim_a`, `claim_b`, `link_name`, `link_direction`, `judged_by_model`, `judged_with_prompt`, `match_score`, `match_method`, `subject_match`, `target_match` |
+
+Choices:
+
+- *Where a claim is stated.* `phases-doc:stated_in`, not BFO "generically
+  depends on": that relation needs an independent continuant as bearer, and
+  chunks and papers are generically dependent continuants in `documents.ttl`.
+- *The arguers.* ARGO has no agent property, so `phases-doc:has_arguer` (a
+  sub-property of BFO "has participant") names the authors of each act. The
+  model, the prompt and the chunk are provenance only (`from_extraction`, the
+  judgement node): never an arguer.
+- *A paper's own claims.* An argument is part of its paper's complex argument when
+  its claim's `arguers` row says `this_paper` (a pass-1 argument with no row yet
+  keeps its own `arguer`) and no link that shows marks it cited (the rule of the
+  Disagreements tab). A cited claim, a conditional statement (its arguer is
+  `unattributed`), and a relation claim with no `arguers` row, is no part.
+  The arguer votes of a link (`arguer_a`, `arguer_b`) never mark a
+  conditional cited, as in the Disagreements tab: it has no quote. The
+  paper's complex argument has no conclusion of its own: ARGO asks one of
+  each argument, and leaves it unstated here.
+- *Which links.* Those the Disagreements tab shows: the current pair prompts, one
+  per class of pairs (`prompts.pair.current_pair_prompts()`), a match score of
+  `disagreements.domain.LINK_MIN_MATCH_SCORE` or more, a succeeded judgement that
+  still gives the link, and both claims in the graph.
+
+**Graph `http://ontology.naas.ai/graph/phases/v2/arguments-inferred`.** The
+blueprint rules (Beverley et al., JOWO 2024), as SPARQL CONSTRUCT queries in
+`projection/blueprint.py`, which read the asserted graph only. From `e L c`, where
+`c` is part of argument `X` and `e` of argument `Y` (part: `hasConclusion`,
+`hasPremise`, `hasSupposition`), they infer `Y L c`, `e L X` and `Y L X`; then the
+same up to the papers' complex arguments: `PY L c`, `PY L X`, `PY L PX`, `e L PX`,
+`Y L PX` ("the argument of paper B contradicts the argument of paper A"). `L` is
+`supports`, `opposes`, `contradicts` or `undermines`; `contradicts` and
+`undermines` also give `opposes`, at every level, `e opposes c` included. A cited
+claim's argument is in no complex argument, so it never makes a paper-level link
+for the paper that cites it.
+
+**How a run writes.** The triples of a claim, its argument, premises,
+suppositions and acts come from rows that do not change, so they are written
+once, 500 claims per insert, and the `projections` ledger (target
+`argo_claims_v1`, key the claim id) records each batch after its triples. The
+rest changes with the data: a new `arguers` run finds a claim cited, a recheck
+changes a link, a higher threshold or a new pair prompt hides links. The ledger is
+upsert only and cannot record that a triple went away, so this part
+(`argo.CHANGING_QUERY`) is read back from the store and compared: what the
+datasets no longer give is removed, what is new is inserted, 5,000 triples per
+request. The inferred graph is rebuilt the same way: the rules run, and only the
+difference with the stored graph is written. A re-run on the same data writes
+nothing. A change of the shape of the ledgered triples needs a new target and an
+empty graph (`CLEAR GRAPH <.../arguments>`).
+
+```sh
+cd abi-phases
+uv run abi run script src/phases_v2/projection/argo_project.py -- --dry-run
+uv run abi run script src/phases_v2/projection/argo_project.py -- --paper 5155662e56
+```
+
+The report (one JSON line) gives the claims written, the links, the paper parts,
+the triples inserted and removed in each graph, the triple count of each graph and
+the paper-level links (`--paper` keeps those of the given paper id prefixes). The
+Dagster job `phases_v2_project_argo_graph` runs the same stage (config:
+`dry_run`). It is not part of the full pipeline: run it after the pair judgements
+and the arguers. `projection/argo_store_test.py` is the load test: the ARGO copy,
+a fixture of three papers and the rules in an embedded Oxigraph store, and in
+Fuseki when `PHASES_V2_TEST_FUSEKI_URL` names a test dataset.
+
+Known limits: the `opposes` list of a pass-1 argument (claims the authors argue
+against, inside one paper) is not projected: pairs inside one paper are out of
+scope. A paper whose last own claim becomes cited loses its complex argument, and
+the inferred links go with it.
+
 ## Collection schedules
 
 A schedule belongs to a collection. It has a source (a PubMed query and optional
@@ -758,7 +1511,7 @@ the Assistant all follow them.
 - **Owned, visible to all.** A prompt (its name with all its versions), a collection and a
   saved configuration record their owner (`owner_id`), the Nexus user who created them. A
   run records who requested it (`requested_by`), from the app or the Assistant.
-- **Shared** items have no owner: the 8 declared prompts, everything that existed before
+- **Shared** items have no owner: the 9 declared prompts, everything that existed before
   owners were recorded, and whatever the ABI API key creates. Shared prompts are read-only
   to users (they change one by duplicating it); shared collections stay editable by
   everyone.
@@ -867,8 +1620,9 @@ Search app; their HTTP APIs are unchanged. Its sections, in the left navigation:
   timestamps, sources, all selected prompts, execution IDs, counts, and errors. The list
   refreshes every 10 seconds while it is visible. Requests and saved configurations show
   the user's own, or everyone's, with who requested or saved each.
-- **Search**: semantic, keyword and effects search over extracted items (see
-  [Reverse search](#reverse-search)), optionally limited to one collection.
+- **Search**: semantic, keyword and effects search over extracted items, and the
+  Disagreements tab over the claim links (see [Reverse search](#reverse-search) and
+  [Disagreements tab](#disagreements-tab)), optionally limited to one collection.
 - **Help**: Getting started (signing in at Nexus with an emailed code, opening the app,
   the four steps), a page per section above, a glossary, a page on the Assistant and an
   FAQ (a missing sign-in code, papers not ingested, failed or pending runs, papers without

@@ -19,7 +19,7 @@ from phases_v2.extraction.adapters.secondary.LangchainExtractionModel import (
 from phases_v2.extraction.domain import run_extraction
 from phases_v2.extraction.interfaces import ExtractionModel, ExtractionReport
 from phases_v2.models.catalog import resolve as resolve_model
-from phases_v2.prompts.domain import PromptTemplate
+from phases_v2.prompts.domain import PromptTemplate, chunk_prompt_sql
 from phases_v2.prompts.templates import declared_prompts
 
 
@@ -28,7 +28,8 @@ def resolve_prompt(prompt_id: str, rows=None) -> PromptTemplate:
         from phases_v2.sql import literal
 
         matches = rows.query(
-            f"SELECT name, template, output_key FROM prompts WHERE prompt_id = {literal(prompt_id)}"
+            "SELECT name, template, output_key FROM prompts "  # nosec B608
+            f"WHERE prompt_id = {literal(prompt_id)} AND {chunk_prompt_sql()}"
         )
         if matches:
             return PromptTemplate(**matches[0])

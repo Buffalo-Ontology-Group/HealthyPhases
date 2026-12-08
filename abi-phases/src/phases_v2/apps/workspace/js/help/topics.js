@@ -259,14 +259,15 @@ const prompts = {
       title: 'The editor',
       body: list([
         `${ui('Prompt name')}: letters, digits, spaces, _ or -, starting with a letter or digit.`,
-        `${ui('Output format')}: the shape of the answer, such as <code>results</code>, <code>effects</code> or <code>relations</code>. The line below the field shows what that format returns.`,
+        `${ui('Output format')}: the shape of the answer, such as <code>results</code>, <code>effects</code>, <code>relations</code> or <code>arguments</code>. The line below the field shows what that format returns.`,
         `${ui('Prompt text')}: the instructions, with <code>{chunk_text}</code> where the text of each chunk goes. Text without it cannot be saved or tried.`,
       ]),
     },
     {
       id: 'built-in',
       title: 'Built in',
-      body: p(`The prompts that come with the app are marked ${ui('Built in')} in ${page('prompts', 'versions', 'Versions')}. They are ${term('shared', 'shared')}, so they are read-only: to change one, open it, use ${ui('Duplicate prompt')}, and save your copy under its new name. The built-in text stays as it is.`),
+      body: p(`The 9 prompts that come with the app are marked ${ui('Built in')} in ${page('prompts', 'versions', 'Versions')}: the six <code>solitude_*</code> prompts (what, causes, how, when, where, effects), <code>conditional_statement</code>, <code>probabilistic_processes</code> (relations) and <code>arguments</code>. They are ${term('shared', 'shared')}, so they are read-only: to change one, open it, use ${ui('Duplicate prompt')}, and save your copy under its new name. The built-in text stays as it is.`)
+        + p(`<code>arguments</code> finds, for each claim in a chunk, who argues it: ${ui('This paper')} (the authors), ${ui('Cited')} (a source the paper cites, with the citation as written) or ${ui('Unattributed')}. Each claim shows whether it is a finding or a hypothesis, the quote that states it, its premises, the effect it states, and the claims it argues against (contradicts or undermines).`),
     },
     {
       id: 'save',
@@ -414,16 +415,40 @@ const search = {
   id: 'search',
   title: 'Search',
   section: 'search',
-  lede: 'Find which papers state a finding, and where in them.',
+  lede: 'Find which papers state a finding, and where in them, and where papers agree and disagree.',
   entries: [
     {
       id: 'modes',
-      title: 'By meaning, by keyword or by effect',
+      title: 'By meaning, by keyword, by effect, or by disagreement',
       body: list([
         `${ui('Semantic')} finds findings that mean something close to your words, best first, each with a score. ${ui('Minimum score')} under ${ui('Filters')} drops weak matches.`,
         `${ui('Keyword')} finds the words themselves. Put quotes around an exact word or phrase.`,
         `${ui('Effects')} searches the relations that relation prompts extract: who or what (${ui('From / subject')}) increases, decreases or has no effect on what (${ui('Target process (optional)')}), for which ${ui('Participant')}, in which ${ui('Direction')}. Leave them blank to browse every effect.`,
+        `${ui('Disagreements')} finds where two papers make ${term('claim', 'claims')} about the same thing, and whether one ${term('supports')}, ${term('contradicts')} or ${term('undermines')} the other. See ${page('search', 'disagreements', 'Disagreements')}.`,
       ]) + p('Search covers the findings of runs that have finished.'),
+    },
+    {
+      id: 'disagreements',
+      title: 'Disagreements: where papers agree and disagree',
+      body: p(`A ${term('claim')} comes from one of three sources: a relation that a relation prompt extracted, such as “spending time alone increases loneliness”; a pass-1 argument (a claim of the <code>arguments</code> prompt); or a conditional statement of the <code>conditional_statement</code> prompt, “If X, then Y.”, with X as its subject and Y as its target. Claims of one model from two different papers whose subjects and targets are near in meaning make a pair. A pass-1 argument that states no effect has one end, its conclusion: it is paired only with other such statements. A model judged each pair: the ${term('link')} between the two claims, if there is one. Two claims of the same paper are never paired. The tab shows a link only when the subjects and the targets of its two claims are near enough (a match score of 0.75 or more) and when the model’s judgement still gives that link.`)
+        + p(`In ${ui('Subject or target (optional)')}, type what a claim is about. A link matches when the subject or the target of either claim contains all your words (quotes for an exact word or phrase, as in ${ui('Keyword')}), or is near your words in meaning. Matches by words come first, then matches by meaning, nearest first. ${ui('Minimum score')} under ${ui('Filters')} sets how near in meaning: 0.6 by default, from 0.4 to 1. Under 0.4, a query is near most claims, so the search refuses it. Leave the field blank to browse every link.`)
+        + list([
+          `Link types: ${ui('Supports')}, ${ui('Contradicts')}, ${ui('Undermines')}. ${ui('Any link')} shows them all.`,
+          `Who argues each claim: ${ui('This paper')}, ${ui('Cited')} or ${ui('Unattributed')} (see ${term('arguer')}). A link shows when each of its two claims has one of the chosen arguers: choose ${ui('This paper')} alone to see only where the papers’ own claims meet. ${ui('Anyone')} shows them all.`,
+          `Under ${ui('Filters')}, a model, a ${ui('Collection')} or ${ui('Source folders')}: both papers of a link must be in the collection or the folders.`,
+        ]),
+    },
+    {
+      id: 'links',
+      title: 'Each link',
+      body: p(`A link shows its type and which claim bears on which, then Claim A and Claim B side by side. Each claim gives its source (${ui('Relation')}, ${ui('Pass-1 argument')} or ${ui('Conditional statement')}), its subject, direction, target and participant (a conditional shows as “If … then …”, a statement as its sentence), the quote it comes from, and its paper: the title (or the file name), the PMID when PubMed has the paper, the source folder and the chunk. ${ui('Open paper')} and ${ui('Download paper')} work for each paper.`)
+        + p(`Each claim says who argues it. ${ui('This paper’s own claim')} is what the authors state. A ${term('cited')} claim is one the paper only reports from another source: it is marked as cited, never as the paper’s own claim. When the model marked a claim as cited in one link, it shows as cited in every link. A conditional statement has no quote: the model wrote it in its own words, so it shows as ${ui('Unattributed')}.`)
+        + p(`Where the data has them, the claim names its arguers. For the paper’s own claim: the paper’s authors, from OpenAlex or PubMed. For a cited claim: the citation as the paper writes it and, when the citation gives one author and a year (“Smith et al., 2010”) and exactly one work that the paper cites in OpenAlex has that first author and that year, the cited work (a link to OpenAlex) and its authors. A numbered citation (“[12]”) stays as text. A paper with no PubMed or OpenAlex record shows no names.`)
+        + list([
+          '<strong>match score</strong>: how near in meaning the subjects and the targets of the two claims are (0 to 1).',
+          '<strong>query match</strong>: how your words matched the link: by words, by meaning (with how near, 0 to 1), or both.',
+          `${ui('Why this link')}: the model’s reason, whether the subjects and the targets are the same thing, a broader or a narrower one, and the model and pair prompt that judged it.`,
+        ]),
     },
     {
       id: 'filters',
@@ -439,7 +464,7 @@ const search = {
     {
       id: 'export',
       title: 'Export all matches (CSV)',
-      body: p(`${ui('Export all matches (CSV)')} downloads every match of the current search, not only those on screen.`),
+      body: p(`${ui('Export all matches (CSV)')} downloads every match of the current search, not only those on screen. In ${ui('Disagreements')}, each row is one link, with both claims and their papers.`),
     },
     {
       id: 'load-more',
@@ -462,13 +487,20 @@ const glossary = {
     { id: 'prompt-version', title: 'Prompt version', body: p(`One saved text of a prompt. Saving changed text adds a version; findings stay with the version that produced them. Listed in ${page('prompts', 'versions', 'Versions')}.`) },
     { id: 'model', title: 'Model', body: p(`The service that reads each chunk with the prompt and answers with findings. You choose it for each run and each try. Findings are kept per model, so two models can be compared on the same paper in ${page('results', 'compare', 'Results')}.`) },
     { id: 'run', title: 'Run, run request', body: p(`A request to process papers with chosen prompt versions, a model and a chunker. It waits as pending, runs, and ends succeeded or failed. Followed in ${page('runs', 'requests', 'Runs')}.`) },
-    { id: 'findings', title: 'Findings (items)', body: p(`What a prompt returned for a chunk: short claims, or relations such as “solitude decreases stress”. Each is kept with its chunk, paper, prompt version and model. Read them in ${go('#/results', 'Results')} and search them in ${go('#/search', 'Search')}.`) },
+    { id: 'findings', title: 'Findings (items)', body: p(`What a prompt returned for a chunk: short claims, relations such as “solitude decreases stress”, or arguments (a claim with who argues it). Each is kept with its chunk, paper, prompt version and model. Read them in ${go('#/results', 'Results')} and search them in ${go('#/search', 'Search')}.`) },
     { id: 'collection', title: 'Collection', body: p(`A named set of papers that runs and searches work on, built from uploads, saved PubMed searches, storage folders and library papers. Made in ${page('collections', 'create', 'Collections')}.`) },
     { id: 'collection-member', title: 'Collection member', body: p(`One thing added to a collection: uploaded PDFs, a saved search, a folder or a single paper. Each brings its papers. Listed in ${page('collections', 'members', 'Members')}.`) },
     { id: 'saved-search', title: 'Saved search', body: p(`A PubMed search with its query and dates, saved when you run it. It can be opened again, enriched and added to a collection. Made in ${page('library', 'search', 'Search PubMed')}.`) },
     { id: 'owner', title: 'Owner', body: p(`The person who created a prompt, a collection or a saved configuration. Only the owner saves new versions of their prompt and changes their collection; everyone can see, try, run and duplicate it. Lists show your own (${ui('Mine')}) at first. See ${page('prompts', 'owners', 'Prompts')} and ${page('collections', 'owners', 'Collections')}.`) },
     { id: 'shared', title: 'Shared', body: p(`An item with no owner: the built-in prompts, and everything made before items had owners. Shared prompts are read-only, so you change one by duplicating it; shared collections can be changed by everyone. Lists label them ${ui('Shared')} and show them under ${ui('Everyone’s')}.`) },
     { id: 'you', title: 'You', body: p(`What lists show in place of your name, for your own prompts, collections and configurations and for the runs you requested (${ui('Requested by')}).`) },
+    { id: 'claim', title: 'Claim', body: p(`A statement that a paper makes: one thing increases, decreases or has no effect on another, with the quote it comes from; or “If X, then Y.”; or one sentence. The claims are the relations that relation prompts extract, the claims of the <code>arguments</code> prompt (pass 1), and the conditional statements. ${page('search', 'disagreements', 'Disagreements')} compares the claims of two papers.`) },
+    { id: 'link', title: 'Link', body: p(`What a model judged between two claims of two papers: one ${term('supports')}, ${term('contradicts')} or ${term('undermines')} the other, one way or both ways. The names come from ARGO, the Arguments Ontology. Two claims with no link are not shown. Search them in ${page('search', 'disagreements', 'Disagreements')}.`) },
+    { id: 'supports', title: 'Supports', body: p('One claim gives a reason to believe the other: the same effect on the same or a related thing, even in another population. Two studies that both find that time alone increases loneliness support each other.') },
+    { id: 'contradicts', title: 'Contradicts', body: p('The two claims cannot both be true under the same conditions: for the same subject and target, one says the effect goes up and the other says it goes down, or that there is no effect.') },
+    { id: 'undermines', title: 'Undermines', body: p('One claim weakens the other without saying the opposite: it limits when the other holds, or gives a reason to doubt it. Time alone chosen freely lowers loneliness, which undermines a claim that time alone increases it.') },
+    { id: 'arguer', title: 'Arguer', body: p(`Who argues a claim: the paper’s own authors (${ui('This paper')}), a source the paper cites (${ui('Cited')}), or no one the text names (${ui('Unattributed')}). The model that read the paper is never the arguer. Filter by it in ${page('search', 'disagreements', 'Disagreements')}.`) },
+    { id: 'cited', title: 'Cited', body: p(`A claim that a paper only reports from another source, such as “Being alone can of course induce loneliness[27]”. It is not the paper’s own finding: ${page('search', 'links', 'each link')} marks it as cited, never as the paper’s own claim.`) },
     { id: 'orchestrator', title: 'Orchestrator', body: p(`The background service that carries out runs, downloads and enrichment. It picks up what you queue on its own; see ${page('runs', 'statuses', 'Statuses')}.`) },
   ],
 };

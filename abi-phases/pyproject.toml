@@ -39,12 +39,14 @@ naas-abi-cli = { path = ".abi/libs/naas-abi-cli",  editable = true }
 dev = ["pytest>=9.1.1", "ruff>=0.16.3"]
 
 [tool.setuptools.package-data]
-"phases_v2" = ["apps/*/*.html", "apps/*/*.json", "apps/*/**/*.css", "apps/*/**/*.js", "prompts/templates/*.txt", "ontologies/*.ttl", "README.md"]
+"phases_v2" = ["apps/*/*.html", "apps/*/*.json", "apps/*/**/*.css", "apps/*/**/*.js", "prompts/templates/*.txt", "ontologies/*.ttl", "ontologies/*.md", "README.md"]
 "phases_v2.extraction.contracts" = ["*.proto", "*.pb"]
 
 "phases_v2.app.contracts" = ["*.proto", "*.pb"]
 
 "phases_v2.projection.contracts" = ["*.proto", "*.pb"]
+
+"phases_v2.disagreements.contracts" = ["*.proto", "*.pb"]
 
 "pubmed" = ["LICENSE", "UPSTREAM.md", "README.md", "contracts/*.proto", "contracts/*.pb", "ontologies/*.ttl"]
 

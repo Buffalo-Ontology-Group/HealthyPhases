@@ -42,7 +42,7 @@ logger = logging.getLogger(__name__)
 MAX_CHUNKS = 10
 DEFAULT_FIRST = 3
 #: Output keys whose items are objects rather than sentences.
-STRUCTURED_KEYS = frozenset({"relations"})
+STRUCTURED_KEYS = frozenset({"relations", "arguments"})
 
 
 class TryRefused(ValueError):
@@ -73,7 +73,8 @@ def check_request(
 
 
 def present_items(texts: list[str], output_key: str) -> list[object]:
-    """Items as a reader should see them: relations as objects, claims as text."""
+    """Items as a reader should see them: relations and arguments as objects,
+    claims as text."""
     if output_key not in STRUCTURED_KEYS:
         return list(texts)
     shown: list[object] = []

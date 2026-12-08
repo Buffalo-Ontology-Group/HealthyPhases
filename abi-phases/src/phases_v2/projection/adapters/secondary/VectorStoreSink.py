@@ -38,6 +38,11 @@ def _got_no_response(error: Exception) -> bool:
     return isinstance(error, ResponseHandlingException)
 
 
+def point_id(collection: str, row_id: str) -> str:
+    """The Qdrant point id of one row of a collection."""
+    return str(uuid5(NAMESPACE_URL, f"phases_v2/{collection}/{row_id}"))
+
+
 class VectorStoreSink:
     def __init__(self, vector_store, *, sleep: Callable[[float], None] = time.sleep):
         self._vector_store = vector_store
@@ -62,9 +67,7 @@ class VectorStoreSink:
             return
         request = dict(
             collection_name=name,
-            ids=[
-                str(uuid5(NAMESPACE_URL, f"phases_v2/{name}/{doc.id}")) for doc in docs
-            ],
+            ids=[point_id(name, doc.id) for doc in docs],
             vectors=[np.asarray(vector, dtype=np.float32) for vector in vectors],
             # Metadata is what a search hit resolves back through, and a null
             # value is not worth a key in every payload.

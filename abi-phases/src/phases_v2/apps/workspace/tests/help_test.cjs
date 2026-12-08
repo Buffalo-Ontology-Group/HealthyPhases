@@ -83,7 +83,9 @@ test('the required entries exist on their pages', async () => {
     library: ['papers', 'search', 'downloads', 'enrichment'],
     prompts: ['editor', 'try-it', 'versions', 'compare-with'],
     runs: ['new-run', 'saved-configurations'],
-    glossary: ['paper', 'ingested', 'chunk', 'chunker', 'prompt', 'prompt-version', 'model', 'run', 'findings', 'collection', 'collection-member', 'saved-search'],
+    search: ['modes', 'disagreements', 'links', 'filters', 'matches', 'export', 'load-more'],
+    glossary: ['paper', 'ingested', 'chunk', 'chunker', 'prompt', 'prompt-version', 'model', 'run', 'findings', 'collection', 'collection-member', 'saved-search',
+      'claim', 'link', 'supports', 'contradicts', 'undermines', 'arguer', 'cited'],
     faq: ['sign-in-code', 'not-ingested', 'run-failed', 'no-results', 'older-version', 'upload-pdfs'],
   };
   for (const [topic, entries] of Object.entries(required)) {

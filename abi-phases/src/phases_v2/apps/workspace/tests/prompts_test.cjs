@@ -114,6 +114,8 @@ test('items show claims as escaped text and relations as subject, direction and 
   assert.match(html, /reduced sleep/);
   assert.match(renderItems([{ other: '<x>' }]), /json-payload[^]*&lt;x&gt;/);
   assert.match(renderItems([]), /No items/);
+  const argument = { arguer: 'cited', citation: 'Smith et al., 2010', conclusion: 'Time alone increases <loneliness>.', quote: 'q', status: 'finding', premises: [], suppositions: [], subject: '', direction: '', target: '', opposes: [] };
+  assert.match(renderItems([argument]), /<li><figure class="argument">[^]*Cited: Smith et al\., 2010 · Finding[^]*Time alone increases &lt;loneliness&gt;\./);
 });
 
 test('a chunk shows its error and raw output, escaped, and the baseline beside it', async () => {

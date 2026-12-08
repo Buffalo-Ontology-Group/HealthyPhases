@@ -17,6 +17,7 @@ def main():
         "phases_v2/app/contracts/pipeline_management.proto",
         "phases_v2/app/contracts/search.proto",
         "phases_v2/projection/contracts/probabilistic.proto",
+        "phases_v2/projection/contracts/arguments.proto",
     )
     with tempfile.TemporaryDirectory(prefix="phases-proto-") as temp:
         target = Path(temp) / "buf/validate/validate.proto"
