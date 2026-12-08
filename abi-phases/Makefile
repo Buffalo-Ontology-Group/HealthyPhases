@@ -1,14 +1,16 @@
-.PHONY: install test test-app test-search test-pubmed test-pubmed-network test-psych-defgen test-psych-defgen-network test-terms lint build proto
+.PHONY: install test test-app test-search test-pubmed test-pubmed-network test-psych-defgen test-psych-defgen-network test-ontochimp test-ontochimp-network test-terms lint build proto
 install:
 	uv sync
 
 APP_TESTS = src/phases_v2/apps/workspace/tests
 DEFINITIONS_APP_TESTS = src/psych_defgen/apps/definitions/tests
+ONTOCHIMP_APP_TESTS = src/ontochimp/apps/terms/tests
 
 test:
-	uv run pytest tests src/phases_v2 src/pubmed src/openalex src/psych_defgen
+	uv run pytest tests src/phases_v2 src/pubmed src/openalex src/psych_defgen src/ontochimp
 	node --test $(APP_TESTS)/*_test.cjs
 	node --test $(DEFINITIONS_APP_TESTS)/*_test.cjs
+	node --test $(ONTOCHIMP_APP_TESTS)/*_test.cjs
 
 # The HealthyPhases workspace app on its own: manifest/packaging checks and browser logic.
 test-app:
@@ -29,7 +31,7 @@ test-terms:
 	uv run --no-project $(TERMS_DEPS) pytest $(TERMS_DIR)/tests -q
 
 lint:
-	uv run ruff check tests src/phases_v2 src/pubmed src/openalex src/psych_defgen $(TERMS_DIR)
+	uv run ruff check tests src/phases_v2 src/pubmed src/openalex src/psych_defgen src/ontochimp $(TERMS_DIR)
 
 build:
 	uv build
@@ -65,3 +67,12 @@ test-psych-defgen:
 
 test-psych-defgen-network:
 	PSYCH_DEFGEN_NETWORK_TESTS=1 uv run pytest src/psych_defgen/tests/network_test.py -v -s
+
+# The OntoChimp terms module on fakes; the live check reads ONTOCHIMP_API_URL
+# from the environment and calls only the read route.
+test-ontochimp:
+	uv run pytest src/ontochimp
+	node --test $(ONTOCHIMP_APP_TESTS)/*_test.cjs
+
+test-ontochimp-network:
+	ONTOCHIMP_NETWORK_TESTS=1 uv run pytest src/ontochimp/tests/network_test.py -v

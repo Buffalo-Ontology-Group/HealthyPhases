@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OntoChimp Terms</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="./css/app.css">
+<script type="module" src="./js/main.js"></script>
+</head>
+<body>
+<main id="main">
+  <header class="page-head">
+    <p class="eyebrow">OntoChimp Terms</p>
+    <h1 id="app-title" tabindex="-1">Terms of an OntoChimp project</h1>
+    <p class="lede">Enter a project key to see the terms that OntoChimp keeps for it, and which of its models found each term. OntoChimp gives at most 6 terms for each key.</p>
+  </header>
+
+  <form id="terms-form" class="card" novalidate>
+    <div id="terms-missing" class="notice" role="alert" hidden>
+      <strong>Not configured</strong>
+      <p>OntoChimp is not configured on this deployment. Ask an administrator.</p>
+    </div>
+    <fieldset id="terms-fieldset" disabled>
+      <legend class="sr-only">Project</legend>
+      <div class="field">
+        <label for="terms-key">Project key</label>
+        <input id="terms-key" name="project_key" value="156" inputmode="numeric" autocomplete="off" aria-describedby="terms-key-hint terms-key-error">
+        <small id="terms-key-hint">A whole number, such as 156.</small>
+        <p id="terms-key-error" class="msg" role="alert"></p>
+      </div>
+    </fieldset>
+    <div class="row">
+      <button id="terms-load" type="submit" class="primary" disabled>Load</button>
+      <button id="terms-retry" type="button" hidden>Try again</button>
+    </div>
+    <p id="terms-msg" class="msg" role="status"></p>
+  </form>
+
+  <section id="terms-result" class="card" aria-live="polite" hidden></section>
+
+  <noscript><p class="card">OntoChimp Terms needs JavaScript. Enable it and reload the app.</p></noscript>
+</main>
+</body>
+</html>
