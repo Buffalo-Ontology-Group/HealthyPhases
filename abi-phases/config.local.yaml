@@ -124,6 +124,9 @@ modules:
                   # Construct Definitions (psych_defgen): evidence-based
                   # definitions of psychological constructs.
                   - "psych_defgen:definitions"
+                  # OntoChimp Terms (ontochimp): the terms that OntoChimp
+                  # keeps for a project key.
+                  - "ontochimp:terms"
                 # Every ontology file the engine loads, which is what this
                 # workspace showed before ABI started requiring a list.
                 ontologies:
@@ -223,6 +226,12 @@ modules:
       llm_model: "openai/gpt-4.1-mini"
       llm_models: ["openai/gpt-4.1-mini"]                  # what the app offers; llm_model must be one of them
       embedding_model: "text-embedding-3-small"
+
+  - module: ontochimp
+    enabled: true
+    # The OntoChimp URL is read from the secret service by the name
+    # ONTOCHIMP_API_URL, not templated here and not in git (this repository is
+    # public). Without it the engine starts and the app says it is not configured.
 
   - module: openalex
     enabled: true

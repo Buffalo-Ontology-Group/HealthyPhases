@@ -1,0 +1,23 @@
+{
+    "name": "OntoChimp Terms",
+    "description": "See the terms that OntoChimp keeps for a project key, and which of its models found each term.",
+    "category": "domain",
+    "url": "html:index.html",
+    "icon_emoji": "🔖",
+    "version": "1.0.0",
+    "author": "HealthyPhases",
+    "license": "MIT",
+    "keywords": [
+        "ontochimp",
+        "terms",
+        "ontology",
+        "projects",
+        "models"
+    ],
+    "tier": "community",
+    "maintainer": "HealthyPhases",
+    "pricing": {
+        "type": "free",
+        "price": 0
+    }
+}
