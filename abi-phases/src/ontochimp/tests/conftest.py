@@ -48,6 +48,8 @@ class Reply:
     headers: dict[str, str] = field(default_factory=dict)
     #: Seconds to wait before the answer.
     delay: float = 0.0
+    #: Seconds to wait before each byte of the body (0: the body at once).
+    trickle: float = 0.0
 
 
 @dataclass
@@ -95,7 +97,14 @@ class FakeOntochimp:
                     for key, value in reply.headers.items():
                         self.send_header(key, value)
                     self.end_headers()
-                    self.wfile.write(body)
+                    if reply.trickle:
+                        self.wfile.flush()
+                        for byte in body:
+                            time.sleep(reply.trickle)
+                            self.wfile.write(bytes([byte]))
+                            self.wfile.flush()
+                    else:
+                        self.wfile.write(body)
                 except (BrokenPipeError, ConnectionResetError):
                     pass  # the client gave up first
 

@@ -44,7 +44,8 @@ test('an HTML page with status 200 is reported as the wrong server, without its 
 
 test('each status has a clear message', async () => {
   const { statusMessage, errorMessage } = await load('api.js');
-  for (const status of [401, 403, 409, 422, 502, 504]) assert.ok(statusMessage(status).endsWith('.'), status);
+  assert.equal(errorMessage({ detail: 'Not Found' }, 404), statusMessage(404));
+  for (const status of [401, 403, 404, 409, 422, 502, 504]) assert.ok(statusMessage(status).endsWith('.'), status);
   assert.equal(errorMessage({ detail: 'Exactly one project key is required.' }, 422), 'Exactly one project key is required.');
   assert.equal(errorMessage({ detail: '  ' }, 504), statusMessage(504));
   assert.equal(errorMessage({ detail: 'Invalid authentication credentials' }, 401), statusMessage(401));

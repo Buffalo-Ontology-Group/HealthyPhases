@@ -110,6 +110,24 @@ test('a bad key is explained before anything is sent', async () => {
   }
 });
 
+test('a bad key hides the result of the previous key', async () => {
+  const { $, calls } = await page({ '/ontochimp/api/projects/': terms() });
+  await submit($);
+  assert.equal($('terms-result').hidden, false);
+  $('terms-key').value = 'abc';
+  await submit($);
+  assert.equal($('terms-result').hidden, true);
+  assert.equal($('terms-result').innerHTML, '');
+  assert.equal(calls.filter((c) => c.url.includes('/projects/')).length, 1);
+});
+
+test('no ontochimp API on the server (FastAPI 404) gives a clear message', async () => {
+  const { $ } = await page({}, { settings: response({ detail: 'Not Found' }, { status: 404 }) });
+  assert.equal($('terms-msg').textContent, 'Could not load the settings: The OntoChimp Terms API is not available on this server. Ask an administrator.');
+  assert.equal($('terms-retry').hidden, false);
+  assert.equal($('terms-load').disabled, true);
+});
+
 test('a key is trimmed, and a good key clears the old error', async () => {
   const { $, calls } = await page({ '/ontochimp/api/projects/': terms({ project_key: 42 }) });
   $('terms-key').value = 'x';

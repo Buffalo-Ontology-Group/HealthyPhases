@@ -1,7 +1,9 @@
 """The OntoChimp client against a fake OntoChimp on a local HTTP server."""
 
+import json
 import re
 import socket
+import time
 from pathlib import Path
 
 import pytest
@@ -83,7 +85,49 @@ def test_a_422_detail_never_carries_the_ontochimp_url(ontochimp):
     assert_no_url(ontochimp, str(raised.value))
 
 
-@pytest.mark.parametrize("body", [{"detail": [{"msg": "x"}]}, "not json", b""])
+def test_a_bare_host_name_in_a_422_detail_is_removed_whatever_its_case(ontochimp):
+    ontochimp.handler = lambda _r: Reply(
+        422, {"detail": "Host 127.0.0.1 refused; see LOCALHOST too."}
+    )
+    terms = OntochimpHttp("http://LocalHost:8000/")
+    terms._url = ontochimp.url + RETRIEVE_PROJECT_ROUTE  # reach the fake server
+
+    with pytest.raises(UpstreamRejectedError) as raised:
+        terms.retrieve_project_terms(156)
+
+    assert raised.value.detail == "Host 127.0.0.1 refused; see OntoChimp too."
+
+
+def test_the_host_name_of_the_fake_server_is_removed_from_a_422_detail(ontochimp):
+    ontochimp.handler = lambda _r: Reply(422, {"detail": "Ask 127.0.0.1 again."})
+
+    with pytest.raises(UpstreamRejectedError) as raised:
+        client(ontochimp).retrieve_project_terms(156)
+
+    assert raised.value.detail == "Ask OntoChimp again."
+
+
+def test_a_422_with_a_list_detail_joins_the_messages(ontochimp):
+    ontochimp.handler = lambda _r: Reply(
+        422,
+        {
+            "detail": [
+                {"loc": ["body", "analysis_run_keys"], "msg": "Field required"},
+                {"loc": ["body"], "msg": "Input should be a valid list"},
+                {"loc": ["body"]},
+            ]
+        },
+    )
+
+    with pytest.raises(UpstreamRejectedError) as raised:
+        client(ontochimp).retrieve_project_terms(156)
+
+    assert raised.value.detail == "Field required; Input should be a valid list"
+
+
+@pytest.mark.parametrize(
+    "body", [{"detail": [{"loc": ["body"]}]}, {"detail": []}, "not json", b""]
+)
 def test_a_422_without_a_text_detail_has_a_generic_reason(ontochimp, body):
     ontochimp.handler = lambda _r: Reply(422, body)
 
@@ -110,6 +154,82 @@ def test_a_slow_answer_is_a_timeout(ontochimp, log_messages):
 
     assert "did not answer within 0.2 seconds" in str(raised.value)
     assert_no_url(ontochimp, str(raised.value), *log_messages)
+
+
+def test_a_body_sent_slowly_stops_at_the_full_answer_limit(ontochimp, log_messages):
+    # Each byte comes before the read timeout, so only the full-answer limit
+    # (connect + read = 1 s here) can stop it; the whole body takes 10 s.
+    body = json.dumps(answer(156)).encode()
+    ontochimp.handler = lambda _r: Reply(
+        200, body, {"Content-Length": str(len(body))}, trickle=10 / len(body)
+    )
+    started = time.monotonic()
+
+    with pytest.raises(UpstreamTimeoutError) as raised:
+        client(ontochimp, connect_timeout=0.5, read_timeout=0.5).retrieve_project_terms(
+            156
+        )
+
+    elapsed = time.monotonic() - started
+    assert 0.9 <= elapsed < 1.6, elapsed
+    assert str(raised.value) == (
+        "OntoChimp did not send its full answer within 1 seconds. "
+        "Try again in a moment."
+    )
+    assert_no_url(ontochimp, str(raised.value), *log_messages)
+
+
+def test_a_pause_in_the_body_longer_than_the_read_timeout_stops_the_read(ontochimp):
+    body = json.dumps(answer(156)).encode()
+    ontochimp.handler = lambda _r: Reply(
+        200, body, {"Content-Length": str(len(body))}, trickle=1.0
+    )
+    started = time.monotonic()
+
+    with pytest.raises(UpstreamTimeoutError) as raised:
+        client(ontochimp, connect_timeout=5, read_timeout=0.3).retrieve_project_terms(
+            156
+        )
+
+    assert time.monotonic() - started < 0.8
+    assert "did not answer within 0.3 seconds" in str(raised.value)
+
+
+def test_a_body_sent_slowly_within_the_limit_is_read(ontochimp):
+    body = json.dumps(answer(156)).encode()
+    ontochimp.handler = lambda _r: Reply(
+        200, body, {"Content-Length": str(len(body))}, trickle=0.3 / len(body)
+    )
+
+    result = client(
+        ontochimp, connect_timeout=1, read_timeout=1
+    ).retrieve_project_terms(156)
+
+    assert result.count == 0
+
+
+def test_each_request_uses_a_new_session_that_is_closed(ontochimp, monkeypatch):
+    made = []
+    real = ontochimp_http.requests.Session
+
+    class CountedSession(real):
+        def __init__(self):
+            super().__init__()
+            self.closed = False
+            made.append(self)
+
+        def close(self):
+            self.closed = True
+            super().close()
+
+    monkeypatch.setattr(ontochimp_http.requests, "Session", CountedSession)
+    terms = client(ontochimp)
+
+    terms.retrieve_project_terms(156)
+    terms.retrieve_project_terms(156)
+
+    assert len(made) == 2
+    assert all(session.closed for session in made)
 
 
 def test_the_timeouts_are_10_s_to_connect_and_30_s_to_read(monkeypatch):
@@ -175,7 +295,7 @@ def test_an_answer_that_declares_over_1_mib_is_refused_before_it_is_read(ontochi
 
 
 def test_an_answer_of_exactly_1_mib_is_read(ontochimp):
-    body = __import__("json").dumps(SIX_TERMS).encode()
+    body = json.dumps(SIX_TERMS).encode()
     padded = body + b" " * (MAX_RESPONSE_BYTES - len(body))
     ontochimp.handler = lambda _r: Reply(200, padded)
 

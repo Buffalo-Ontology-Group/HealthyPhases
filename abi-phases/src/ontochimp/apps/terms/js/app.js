@@ -56,6 +56,9 @@ export function createApp() {
     const { key, error } = validateKey($('terms-key').value);
     showKeyError(error || '');
     if (error) {
+      // The result of the previous key must not look like the result of this one.
+      $('terms-result').hidden = true;
+      $('terms-result').innerHTML = '';
       $('terms-key').focus();
       return null;
     }
