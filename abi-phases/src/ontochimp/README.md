@@ -50,8 +50,8 @@ message and no log line contains the OntoChimp URL.
 | --- | --- |
 | The key is not a whole number from 1 to 2147483647 | 422 |
 | `ONTOCHIMP_API_URL` is not set | 409 |
-| OntoChimp refused the request (its 422) | 422, with OntoChimp's detail |
-| OntoChimp did not answer in time (10 s to connect, 30 s to read) | 504 |
+| OntoChimp refused the request (its 422) | 422, with OntoChimp's detail (its messages joined when it is a list; the OntoChimp URL and host name removed) |
+| OntoChimp did not answer in time: 10 s to connect, 30 s for each read, and 40 s from the start of the request to the end of the body | 504 |
 | No connection, an OntoChimp 5xx or other status, a redirect, an answer that is not JSON, larger than 1 MiB or with the wrong shape | 502 |
 
 ## What it calls

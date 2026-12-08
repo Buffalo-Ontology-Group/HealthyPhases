@@ -117,9 +117,17 @@ def test_normalize_api_url_refuses_other_urls_without_showing_them(value):
     assert "ONTOCHIMP_API_URL" in str(raised.value)
 
 
-def test_a_bad_url_in_the_configuration_is_refused():
-    with pytest.raises(ValidationError):
-        configuration(api_url="http://a.example")
+def test_a_bad_url_in_the_configuration_is_refused_without_showing_it():
+    with pytest.raises(ValidationError) as raised:
+        configuration(api_url="http://secret-host.internal:8000/x")
+
+    assert "secret-host" not in str(raised.value)
+    assert "ONTOCHIMP_API_URL must start with https://" in str(raised.value)
+
+
+def test_the_configuration_still_refuses_unknown_keys():
+    with pytest.raises(ValidationError, match="Extra inputs are not permitted"):
+        configuration(other="value")
 
 
 def test_the_configuration_repr_does_not_show_the_url():

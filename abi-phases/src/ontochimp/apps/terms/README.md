@@ -43,9 +43,11 @@ as a module and every import is relative, so the browser gets each file from
   ("Found", "Not found", or "Not reported" when OntoChimp did not report that model for
   the term). With 0 terms: "No terms for this key." The page also says that OntoChimp
   gives at most 6 terms for each key.
-- **Errors.** The API's `detail`, or a clear message for the status (401, 403, 409,
-  422, 502, 504), and **Try again**. For 401 and 403 the app always uses its own
-  message, which tells the user what to do. A 409 during a load shows the notice, and
+- **Errors.** The API's `detail`, or a clear message for the status (401, 403, 404,
+  409, 422, 502, 504), and **Try again**. For 401, 403 and 404 the app always uses
+  its own message, which tells the user what to do (a 404 means that the ontochimp
+  API is not mounted on the server). A key that is not valid also hides the result
+  of the previous key. A 409 during a load shows the notice, and
   **Try again** reads the settings again.
 
 Every value from the API (key, model names, terms) reaches the page through `esc()`.

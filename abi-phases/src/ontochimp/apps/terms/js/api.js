@@ -37,6 +37,7 @@ export function authHeaders() {
 const STATUS_MESSAGES = {
   401: 'Your session has expired. Reload Nexus and sign in again.',
   403: 'Your account does not have access to OntoChimp Terms. Ask a workspace admin for access.',
+  404: 'The OntoChimp Terms API is not available on this server. Ask an administrator.',
   409: 'OntoChimp is not configured on this deployment. Ask an administrator.',
   422: 'The project key is not valid. Enter a whole number, such as 156.',
   502: 'OntoChimp did not give a usable answer. Try again in a moment.',
@@ -44,8 +45,9 @@ const STATUS_MESSAGES = {
 };
 
 // For these statuses our message tells the user what to do better than the
-// server's generic detail ("Invalid authentication credentials").
-const OWN_MESSAGE = new Set([401, 403]);
+// server's generic detail ("Invalid authentication credentials", or FastAPI's
+// "Not Found" when the ontochimp router is not mounted: our routes give no 404).
+const OWN_MESSAGE = new Set([401, 403, 404]);
 
 export function statusMessage(status) {
   return STATUS_MESSAGES[status] || `The request failed (${status}). Try again, or reload the app.`;

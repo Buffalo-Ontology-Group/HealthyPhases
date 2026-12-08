@@ -19,7 +19,7 @@ from naas_abi_core.module.Module import (
     ModuleDependencies,
 )
 from naas_abi_core.services.secret.Secret import Secret
-from pydantic import field_validator
+from pydantic import ConfigDict, field_validator
 
 
 class OntochimpConfiguration(ModuleConfiguration):
@@ -27,6 +27,11 @@ class OntochimpConfiguration(ModuleConfiguration):
     #: (``ABIModule.configuration``); a value set here wins. Keep it out of
     #: the config files in git: the repository is public.
     api_url: str | None = None
+
+    # A validation error must not show the URL (pydantic adds the input to
+    # its message, which goes to the boot log). Pydantic merges this with
+    # the configuration of ModuleConfiguration (extra="forbid").
+    model_config = ConfigDict(hide_input_in_errors=True)
 
     @field_validator("api_url")
     @classmethod
