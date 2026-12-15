@@ -272,13 +272,15 @@ test('a deep link opens the request details', async () => {
 
 test('slow request refreshes never overlap', async () => {
   const { a } = await runs();
-  let finish;
-  let calls = 0;
-  globalThis.fetch = () => { calls += 1; return new Promise((resolve) => { finish = resolve; }); };
+  const finish = [];
+  const urls = [];
+  globalThis.fetch = (url) => { urls.push(url); return new Promise((resolve) => { finish.push(resolve); }); };
   const first = a.loadRequests();
   await a.loadRequests();
-  assert.equal(calls, 1);
-  finish(response({ requests: [] }));
+  // One load: the run requests and the term clustering requests, once each.
+  assert.equal(urls.filter((url) => url.includes('/phases_v2/api/requests?')).length, 1);
+  assert.equal(urls.filter((url) => url.includes('/phases_v2/api/terms/requests?')).length, 1);
+  for (const resolve of finish) resolve(response({ requests: [] }));
   await first;
 });
 

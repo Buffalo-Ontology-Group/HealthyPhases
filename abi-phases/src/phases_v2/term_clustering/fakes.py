@@ -9,12 +9,17 @@ from __future__ import annotations
 
 import hashlib
 from collections.abc import Callable
+from datetime import UTC, datetime
 from typing import Any
 
 import numpy as np
 
 from phases_v2.fakes import InMemoryRowStore
 from phases_v2.term_clustering.interfaces import (
+    PENDING,
+    RUNNING,
+    ClusteringRequest,
+    RequestNotFound,
     Selection,
     SelectionError,
     Statement,
@@ -207,3 +212,69 @@ class FakeResultStore:
 
     def write_relations(self, rows: list[dict[str, Any]]) -> None:
         self.rows.write_rows("term_cluster_relations", rows)
+
+    def running(self) -> list[dict[str, Any]]:
+        return [
+            dict(row)
+            for row in self.rows.rows("term_cluster_runs")
+            if row["status"] == RUNNING
+        ]
+
+
+class FakeRequestStore:
+    def __init__(self, broken: bool = False) -> None:
+        self.requests: dict[str, ClusteringRequest] = {}
+        self._broken = broken
+
+    def save(self, request: ClusteringRequest) -> None:
+        if self._broken:
+            raise RuntimeError("request store unreachable")
+        self.requests[request.request_id] = request
+
+    def get(self, request_id: str) -> ClusteringRequest:
+        try:
+            return self.requests[request_id]
+        except KeyError as missing:
+            raise RequestNotFound(request_id) from missing
+
+    def _sorted(self, found, newest_first: bool = False):
+        return sorted(
+            found,
+            key=lambda r: r.requested_at or datetime.min.replace(tzinfo=UTC),
+            reverse=newest_first,
+        )
+
+    def pending(self) -> list[ClusteringRequest]:
+        return self._sorted(r for r in self.requests.values() if r.status == PENDING)
+
+    def active(self) -> list[ClusteringRequest]:
+        return self._sorted(
+            r for r in self.requests.values() if r.status in (PENDING, RUNNING)
+        )
+
+    def recent(self, limit: int = 50) -> list[ClusteringRequest]:
+        return self._sorted(self.requests.values(), newest_first=True)[:limit]
+
+    def for_run(self, run_id: str) -> list[ClusteringRequest]:
+        return self._sorted(
+            (
+                r
+                for r in self.requests.values()
+                if run_id in (r.planned_run_id, r.run_id)
+            ),
+            newest_first=True,
+        )
+
+
+class FakeHostResources:
+    """Free memory and disk as set; 64 GB of each by default."""
+
+    def __init__(self, memory: int = 64 * 10**9, disk: int = 64 * 10**9) -> None:
+        self.memory = memory
+        self.disk = disk
+
+    def free_memory(self) -> int:
+        return self.memory
+
+    def free_disk(self) -> int:
+        return self.disk

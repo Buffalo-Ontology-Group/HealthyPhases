@@ -34,6 +34,8 @@ SENTENCES = "sentences"
 RUNNING = "running"
 SUCCEEDED = "succeeded"
 FAILED = "failed"
+#: A request recorded by the app that no job has taken yet.
+PENDING = "pending"
 
 #: Where the halves' vectors are kept, and the ledger target that records them.
 HALVES_COLLECTION = "phases_v2_term_halves"
@@ -254,3 +256,108 @@ class ResultStore(Protocol):
     def write_members(self, rows: list[dict[str, Any]]) -> None: ...
 
     def write_relations(self, rows: list[dict[str, Any]]) -> None: ...
+
+    def running(self) -> list[dict[str, Any]]:
+        """The rows of the runs whose status is ``running``."""
+        ...
+
+
+# --------------------------------------------------------------------------
+# Runs started from the app
+# --------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class ClusteringRequest:
+    """A run that a member asked for in the app. A Dagster sensor starts the
+    job for each pending request; the job moves it to running, then to
+    succeeded or failed."""
+
+    request_id: str
+    status: str
+    collection_id: str
+    model_id: str
+    prompt_id: str
+    chunker_id: str
+    min_cluster_size: int
+    max_cost_usd: float
+    #: The DuckLake snapshot of the estimate: the job reads at it.
+    snapshot: int | None
+    #: The run id of the estimate. The job reports the id it wrote in
+    #: ``run_id``: it differs when more statements got a sentence vector.
+    planned_run_id: str
+    #: What the member saw before the start: counts, cost and resources.
+    estimate: dict[str, Any] = field(default_factory=dict)
+    requested_by: str | None = None
+    requested_at: datetime | None = None
+    started_at: datetime | None = None
+    finished_at: datetime | None = None
+    run_id: str | None = None
+    dagster_run_id: str | None = None
+    error: str | None = None
+
+
+class RequestNotFound(KeyError):
+    """No clustering request has this id."""
+
+
+class InvalidTransition(Exception):
+    """A request was moved to a state it cannot reach from where it is."""
+
+
+class RequestStore(Protocol):
+    def save(self, request: ClusteringRequest) -> None: ...
+
+    def get(self, request_id: str) -> ClusteringRequest:
+        """The request, or :class:`RequestNotFound`."""
+        ...
+
+    def pending(self) -> list[ClusteringRequest]:
+        """Requests no job has taken yet, oldest first."""
+        ...
+
+    def active(self) -> list[ClusteringRequest]:
+        """Requests that are pending or running, oldest first."""
+        ...
+
+    def recent(self, limit: int = 50) -> list[ClusteringRequest]:
+        """The latest requests, newest first."""
+        ...
+
+    def for_run(self, run_id: str) -> list[ClusteringRequest]:
+        """The requests planned as ``run_id`` or that wrote it, newest first."""
+        ...
+
+
+class HostResources(Protocol):
+    """What the machine has free now. The API and Dagster containers share
+    the host's memory and disk, so the API can check for the job."""
+
+    def free_memory(self) -> int:
+        """Bytes of memory available to a new process."""
+        ...
+
+    def free_disk(self) -> int:
+        """Bytes free on the disk that holds the datasets and the vectors."""
+        ...
+
+
+class ClusteringBusy(Exception):
+    """Another clustering run is active: one run at a time."""
+
+
+class CostRefused(Exception):
+    """The estimate is above the limit; no request was recorded."""
+
+
+class ResourcesTooLow(Exception):
+    """The machine has too little free memory or disk for the run now."""
+
+
+class EstimateBusy(Exception):
+    """Another estimate is being made: one at a time, as each reads a whole
+    collection."""
+
+
+class NothingToCluster(Exception):
+    """The collection has too few statements in the form for a run."""

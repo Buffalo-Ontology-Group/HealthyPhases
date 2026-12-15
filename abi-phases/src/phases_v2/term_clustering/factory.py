@@ -163,3 +163,35 @@ def sweep(
     configuration: PhasesV2Configuration | None = None,
 ) -> tuple[domain.Plan, list[dict[str, Any]]]:
     return domain.sweep(inputs, sizes, log=log, **_ports(engine, configuration))
+
+
+def request_store(engine) -> Any:
+    """The ``term_cluster_requests`` dataset."""
+    from phases_v2.datasets.row_store import DatasetRowStore
+    from phases_v2.term_clustering.adapters.secondary.DatasetRequestStore import (
+        DatasetRequestStore,
+    )
+
+    return DatasetRequestStore(DatasetRowStore(engine.services.dataset))
+
+
+def launcher(engine, *, disk_path: str = ".") -> Any:
+    """What the app starts runs with: plans kept for the start after their
+    estimate, the request and run datasets, and this machine's free memory
+    and disk (``disk_path`` is on the disk the datasets and vectors use)."""
+    from phases_v2.datasets.row_store import DatasetRowStore
+    from phases_v2.term_clustering.adapters.secondary.DatasetResultStore import (
+        DatasetResultStore,
+    )
+    from phases_v2.term_clustering.adapters.secondary.ProcHostResources import (
+        ProcHostResources,
+    )
+    from phases_v2.term_clustering.launch import Launcher, PlanCache
+
+    dataset = engine.services.dataset
+    return Launcher(
+        PlanCache(lambda inputs: plan(engine, inputs)),
+        request_store(engine),
+        DatasetResultStore(DatasetRowStore(dataset), dataset),
+        ProcHostResources(disk_path),
+    )

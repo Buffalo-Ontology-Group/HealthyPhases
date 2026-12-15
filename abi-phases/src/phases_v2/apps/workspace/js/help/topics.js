@@ -364,6 +364,12 @@ const runs = {
           `${ui('Search with this run\'s prompts and model')} opens Search on what it found, once it has succeeded.`,
         ]),
     },
+    {
+      id: 'term-clustering',
+      title: 'Term clustering runs',
+      body: p(`${ui('Term clustering runs')}, under the run requests, lists the 20 latest term clustering runs started from ${page('terms', 'start-a-run', 'Terms → Start a clustering run')}: the collection, the status, the ${ui('Smallest cluster size')}, the estimate (cost and distinct halves) and who requested it. ${ui('Show')} applies to this list too. A run that succeeded links to its clusters in Terms; a failed run shows its error.`)
+        + p('The statuses are those of the other runs. One term clustering run works at a time. A run that has no end status 2 hours after its start no longer stops a new one.'),
+    },
   ],
 };
 

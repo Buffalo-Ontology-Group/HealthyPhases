@@ -24,7 +24,8 @@ test-search:
 # Term clustering on its own (also part of `make test`). The UMAP test
 # compiles numba code on first use, which takes about half a minute.
 test-terms:
-	uv run pytest src/phases_v2/term_clustering src/phases_v2/datasets/schemas_test.py -q
+	uv run pytest src/phases_v2/term_clustering src/phases_v2/app/adapters/primary/TermRunsAPI_test.py src/phases_v2/datasets/schemas_test.py -q
+	node --test $(APP_TESTS)/terms_run_test.cjs
 
 lint:
 	uv run ruff check tests src/phases_v2 src/pubmed src/openalex src/psych_defgen src/ontochimp

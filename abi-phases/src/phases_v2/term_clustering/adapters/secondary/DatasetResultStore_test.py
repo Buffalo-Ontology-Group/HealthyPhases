@@ -187,3 +187,18 @@ def test_clear_through_a_dataset_that_fails_raises(rows, dataset):
 
     with pytest.raises(RuntimeError, match="catalog is gone"):
         DatasetResultStore(rows, Broken()).clear("terms_1")
+
+
+def test_the_running_runs_are_listed_oldest_first(rows, dataset):
+    store = DatasetResultStore(rows, dataset)
+    store.write_run(
+        RUN | {"run_id": "late", "started_at": datetime(2026, 12, 16, tzinfo=UTC)}
+    )
+    store.write_run(RUN)
+    store.write_run(RUN | {"run_id": "done", "status": "succeeded"})
+
+    running = store.running()
+    assert [r["run_id"] for r in running] == ["terms_1", "late"]
+    # Times come back as datetime in UTC, for the running guard.
+    assert running[0]["started_at"] == datetime(2026, 12, 15, tzinfo=UTC)
+    assert store.run("terms_1")["started_at"] == datetime(2026, 12, 15, tzinfo=UTC)

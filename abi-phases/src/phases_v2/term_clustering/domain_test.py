@@ -638,7 +638,28 @@ def test_the_plan_gives_the_estimate_and_writes_nothing():
         store=world.store,
     )
     assert again.existing_status == SUCCEEDED and again.estimate.to_embed == 0
+    assert again.halves_lost == 0
     assert again.estimate.usd == 0
+
+
+def test_the_plan_counts_the_halves_the_store_lost_in_the_estimate():
+    world = World()
+    world.run()
+    lost = list(world.vectors.collections[HALVES_COLLECTION])[:5]
+    world.vectors.lose(HALVES_COLLECTION, lost)
+
+    plan = domain.plan_run(
+        world.inputs,
+        source=world.source,
+        counter=world.counter,
+        ledger=world.ledger,
+        reader=world.vectors,
+        store=world.store,
+    )
+
+    assert plan.halves_lost == 5
+    assert plan.estimate.to_embed == 5 and plan.estimate.already_embedded == 13
+    assert plan.estimate.usd > 0
 
 
 def test_the_embedding_goes_through_the_ledger_and_the_halves_collection():
@@ -782,11 +803,43 @@ def test_embedding_lost_halves_again_keeps_the_cost_limit():
         max_cost_usd=0.0,
     )
     before = len(world.embedder.embedded)
+    runs = len(world.rows("term_cluster_runs"))
 
+    # The estimate counts the lost halves, so the run stops before any write.
     with pytest.raises(CostAboveLimit):
         world.run(inputs)
 
     assert len(world.embedder.embedded) == before
+    assert len(world.rows("term_cluster_runs")) == runs
+
+
+def test_halves_lost_after_the_plan_are_embedded_again_within_the_limit():
+    world = World()
+    world.run()
+    inputs = _other(world)
+    inputs = RunInputs(
+        inputs.collection_id,
+        inputs.model_id,
+        inputs.prompt_id,
+        inputs.parameters,
+        max_cost_usd=0.0,
+    )
+    ids = list(world.vectors.collections[HALVES_COLLECTION])
+    read = world.vectors.read
+    calls = []
+
+    def lose_then_read(collection, wanted, dimension):
+        # Qdrant loses the halves between the plan and the read.
+        if collection == HALVES_COLLECTION and not calls:
+            calls.append(1)
+            world.vectors.lose(HALVES_COLLECTION, ids)
+        return read(collection, wanted, dimension)
+
+    world.vectors.read = lose_then_read
+
+    with pytest.raises(CostAboveLimit):
+        world.run(inputs)
+
     failed = [r for r in world.rows("term_cluster_runs") if r["status"] == FAILED]
     assert len(failed) == 1 and "CostAboveLimit" in failed[0]["error"]
 

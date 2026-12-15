@@ -129,7 +129,59 @@ made again; the halves embed nothing again.
 
 `domain.plan_run` (the script's `--estimate`) gives the id, the counts and the
 estimate before anything is written, for a caller that must show the cost
-first.
+first. The estimate also counts the halves that the ledger holds but Qdrant
+lost, because the run embeds them again.
+
+## Start a run from the app
+
+A member starts a run in HealthyPhases → Terms → **Start a clustering run**
+(`launch.py`, `app/term_runs.py`, routes in
+`app/adapters/primary/TermRunsAPI.py`). The API never runs the clustering:
+
+1. `GET /phases_v2/api/terms/estimate?collection_id=…&min_cluster_size=…`
+   plans the run (reads only) and gives the counts (statements, distinct
+   halves, new halves to embed), the price, the free memory and disk next to
+   what the run needs, and why a start would be refused now.
+2. `POST /phases_v2/api/terms/requests` with `collection_id`,
+   `min_cluster_size` and the estimate's `snapshot` records a pending row in
+   `term_cluster_requests`. `model_id`, `prompt_id` and `chunker_id` are
+   optional (defaults as for the script); any other field is refused. The
+   requester is the signed-in member. Any signed-in member may cluster any
+   collection that is not archived, as for extraction runs.
+3. The sensor `phases_v2_term_clustering_request_sensor` starts
+   `phases_v2_term_clustering` for each pending request (the request id is the
+   run key), at the request's snapshot. The op moves the request to running,
+   then to succeeded with the run id it wrote, or to failed with the error;
+   `phases_v2_term_clustering_failure_sensor` marks a request failed when its
+   run fails outside the op.
+
+Refusals, before any row is written:
+
+| Case | Status | Exception |
+|---|---|---|
+| The collection gives no statements in the form, or 15 distinct halves or fewer | 422 | `NothingToCluster` |
+| Another clustering request is pending or running, or a run row is `running` (the script) | 409 | `ClusteringBusy` |
+| The estimate is above USD 20 (the app cannot raise the limit) | 422 | `CostRefused` |
+| Free memory or disk is below what the run needs | 503 | `ResourcesTooLow` |
+
+What a run needs (`launch.needs`): memory 2 GiB plus 2 times the vectors it
+holds (halves and statements with a sentence vector, 3,072 float32 values
+each); disk 2 GiB plus 3 times the new vectors. For Solitude that is about
+4.5 GB of memory. Free memory is `MemAvailable` (or the room under a cgroup
+limit), free disk is that of the API's working folder: in production the API
+and Dagster containers share the host's memory and disk. A pending or running
+request older than 2 hours does not block a new one, as for run rows: a
+deploy stops a job without an end status.
+
+The same inputs give the same run id. A second start of a run that is queued
+or running gives that request (200, `created: false`); a start of a run that
+has succeeded gives the run and records nothing. A failed request is never
+started again; a new start is a new request. Two starts within seconds of
+each other can both be recorded: the Dagster tag limit then runs them one
+after the other, and a second run with the same id writes nothing.
+
+The estimate at a pinned snapshot is kept for 10 minutes (`launch.PlanCache`),
+so the start after an estimate does not read the collection again.
 
 ## Datasets
 
@@ -141,6 +193,7 @@ All in namespace `phases_v2`, written only by upsert (`store.write_rows`).
 | `term_clusters` | cluster (`C<label>`, level 0) or tree parent (`L<level>:<n>`) of a variant | `run_id` + `variant` + `node` |
 | `term_cluster_members` | distinct half or whole statement, with its cluster (NULL: noise), map x/y, statements and papers | `run_id` + `variant` + `member_id` |
 | `term_cluster_relations` | edge between two half clusters, with its rank, statements and papers | `run_id` + `source` + `target` |
+| `term_cluster_requests` | run started from the app: inputs, snapshot, estimate, planned and written run id, status | `request_id` |
 
 `variant` is `halves` or `sentences` (the baseline). A half's `member_id` is
 `identity.term_half_id` of its key; a statement's is its item id. From a
@@ -175,10 +228,13 @@ term_clustering/
 ├── domain.py          # split, halves, keywords, relations, merges, tree, kind, stability; the run
 ├── fakes.py           # in-memory ports for the tests
 ├── factory.py         # the real adapters, from the engine's services
+├── launch.py          # a start from the app: estimate, refusals, requests
 ├── run.py             # the hand-run script
 └── adapters/secondary/
     ├── DatasetStatementSource.py  # the collection's statements at a pinned snapshot
     ├── DatasetResultStore.py      # the four datasets
+    ├── DatasetRequestStore.py     # term_cluster_requests
+    ├── ProcHostResources.py       # free memory and disk, from Linux
     ├── QdrantVectorReader.py      # vectors back from Qdrant, in batches
     ├── TiktokenCounter.py         # tokens for the estimate
     └── UmapHdbscan.py             # the numerics

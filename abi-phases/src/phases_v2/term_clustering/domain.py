@@ -838,6 +838,8 @@ class Plan:
     existing_status: str | None
     #: Statements in the form that have a sentence vector: the baseline's points.
     sentences_with_vector: int = 0
+    #: Halves the ledger holds but Qdrant lost; the estimate counts them.
+    halves_lost: int = 0
 
 
 @dataclass
@@ -907,7 +909,14 @@ def _prepare(
     )
     existing = store.run(run_id)
     done = ledger.projected_keys(HALVES_LEDGER)
-    missing = [h.text for h in halves if h.half_id not in done]
+    missing = [h for h in halves if h.half_id not in done]
+    # The ledger can hold halves that Qdrant lost: the run embeds them again,
+    # so the estimate counts them too. Ids only: no vector is read.
+    held = [h for h in halves if h.half_id in done]
+    stored = (
+        reader.present(HALVES_COLLECTION, [h.half_id for h in held]) if held else []
+    )
+    lost = [h for h, ok in zip(held, stored) if not ok]
     plan = Plan(
         run_id=run_id,
         snapshot=selection.snapshot,
@@ -918,9 +927,12 @@ def _prepare(
         papers=len({c.statement.paper_id for c in conditionals}),
         chunks=len({c.statement.chunk_id for c in conditionals}),
         halves=len(halves),
-        estimate=_estimate(missing, len(halves), counter, inputs.max_cost_usd),
+        estimate=_estimate(
+            [h.text for h in missing + lost], len(halves), counter, inputs.max_cost_usd
+        ),
         existing_status=existing["status"] if existing else None,
         sentences_with_vector=len(with_vector),
+        halves_lost=len(lost),
     )
     return _Prepared(plan, selection, conditionals, halves, existing, with_vector)
 

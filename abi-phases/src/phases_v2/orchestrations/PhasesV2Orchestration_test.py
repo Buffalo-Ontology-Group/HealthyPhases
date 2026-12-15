@@ -210,6 +210,8 @@ def test_the_failure_sensor_is_registered():
         "phases_v2_run_request_sensor",
         "phases_v2_run_failure_sensor",
         "phases_v2_collection_schedule_sensor",
+        "phases_v2_term_clustering_request_sensor",
+        "phases_v2_term_clustering_failure_sensor",
     }
 
 
@@ -575,3 +577,151 @@ def test_the_term_clustering_job_runs_the_inputs_it_is_given(monkeypatch):
     assert inputs.model_id == "openai/gpt-4.1-mini"
     assert inputs.parameters.min_cluster_size == 25
     assert inputs.snapshot is None and inputs.max_cost_usd == 20.0
+
+
+def _clustering_request(**changes):
+    from phases_v2.term_clustering.interfaces import PENDING, ClusteringRequest
+
+    values = dict(
+        request_id="req-1",
+        status=PENDING,
+        collection_id="solitude",
+        model_id="openai/gpt-4.1-mini",
+        prompt_id="cond_1",
+        chunker_id="window_1_abc",
+        min_cluster_size=25,
+        max_cost_usd=20.0,
+        snapshot=217591,
+        planned_run_id="terms_planned",
+        requested_by="user-1",
+        requested_at=datetime(2026, 12, 15, tzinfo=UTC),
+    )
+    values.update(changes)
+    return ClusteringRequest(**values)
+
+
+def test_a_pending_clustering_request_becomes_one_run_at_its_snapshot():
+    from phases_v2.orchestrations.PhasesV2Orchestration import (
+        TERM_REQUEST_TAG,
+        TermClusteringConfig,
+        build_term_clustering_run_requests,
+    )
+
+    [run_request] = build_term_clustering_run_requests([_clustering_request()])
+
+    assert run_request.run_key == "req-1"
+    assert run_request.tags[TERM_REQUEST_TAG] == "req-1"
+    config = run_request.run_config["ops"]["term_clustering_op"]["config"]
+    assert config["snapshot"] == 217591 and config["min_cluster_size"] == 25
+    assert config["request_id"] == "req-1" and config["requested_by"] == "user-1"
+    # The job accepts the config the sensor builds.
+    TermClusteringConfig(**config)
+
+
+def _run_requested_job(monkeypatch, store, run):
+    from phases_v2.orchestrations import PhasesV2Orchestration as orchestration
+    from phases_v2.term_clustering import factory
+
+    monkeypatch.setattr(orchestration, "_engine", lambda: object())
+    monkeypatch.setattr(factory, "run", run)
+    monkeypatch.setattr(factory, "request_store", lambda engine: store)
+    return orchestration.term_clustering_job.execute_in_process(
+        run_config={
+            "ops": {
+                "term_clustering_op": {
+                    "config": {
+                        "collection_id": "solitude",
+                        "prompt_id": "cond_1",
+                        "request_id": "req-1",
+                    }
+                }
+            }
+        },
+        raise_on_error=False,
+    )
+
+
+def test_the_clustering_job_moves_its_request_to_succeeded_with_the_run_written(
+    monkeypatch,
+):
+    from phases_v2.term_clustering.fakes import FakeRequestStore
+    from phases_v2.term_clustering.interfaces import SUCCEEDED
+
+    store = FakeRequestStore()
+    store.save(_clustering_request())
+    seen = {}
+
+    def run(engine, inputs, log):
+        seen["status"] = store.get("req-1").status
+        return SimpleNamespace(
+            run_id="terms_written",
+            written=True,
+            embedded=0,
+            plan=SimpleNamespace(snapshot=217591),
+        )
+
+    result = _run_requested_job(monkeypatch, store, run)
+
+    assert result.success
+    assert seen["status"] == "running"
+    request = store.get("req-1")
+    assert request.status == SUCCEEDED and request.run_id == "terms_written"
+    assert request.dagster_run_id and request.finished_at
+
+
+def test_a_failed_clustering_run_marks_its_request_failed_with_the_reason(
+    monkeypatch,
+):
+    from phases_v2.term_clustering.fakes import FakeRequestStore
+    from phases_v2.term_clustering.interfaces import (
+        FAILED,
+        CostAboveLimit,
+        Estimate,
+    )
+
+    store = FakeRequestStore()
+    store.save(_clustering_request())
+
+    def run(engine, inputs, log):
+        raise CostAboveLimit(Estimate(10, 0, 10, 100, 25.0, 20.0))
+
+    result = _run_requested_job(monkeypatch, store, run)
+
+    assert not result.success
+    request = store.get("req-1")
+    assert request.status == FAILED
+    assert request.error.startswith("Embedding 10 halves")
+
+
+def test_a_clustering_request_another_job_took_is_left_alone(monkeypatch):
+    from phases_v2.term_clustering.fakes import FakeRequestStore
+    from phases_v2.term_clustering.interfaces import RUNNING
+
+    store = FakeRequestStore()
+    store.save(_clustering_request(status=RUNNING, dagster_run_id="other"))
+    ran = []
+
+    result = _run_requested_job(monkeypatch, store, lambda *a, **k: ran.append(1))
+
+    assert not result.success and not ran
+    assert store.get("req-1").status == RUNNING
+    assert store.get("req-1").dagster_run_id == "other"
+
+
+def test_the_clustering_failure_sensor_accepts_a_request_that_already_ended():
+    from phases_v2.orchestrations.PhasesV2Orchestration import (
+        failure_message,
+        record_term_failure,
+    )
+    from phases_v2.term_clustering.fakes import FakeRequestStore
+    from phases_v2.term_clustering.interfaces import FAILED, SUCCEEDED
+
+    store = FakeRequestStore()
+    store.save(_clustering_request(request_id="done", status=SUCCEEDED))
+    store.save(_clustering_request(request_id="lost", status="running"))
+
+    assert record_term_failure(store, "done", "the run failed") is False
+    assert store.get("done").status == SUCCEEDED
+    assert record_term_failure(store, "lost", "the run failed") is True
+    assert store.get("lost").status == FAILED
+    assert failure_message(KeyError("x")) == "KeyError: 'x'"
