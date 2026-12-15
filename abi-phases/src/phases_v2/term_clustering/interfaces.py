@@ -1,0 +1,218 @@
+"""What a term clustering run needs, stated without naming a store.
+
+The embedding side is the projection's own: its ``Embedder``, ``VectorSink``
+and ``ProjectionLedger``. This package adds what reads statements and vectors,
+counts tokens, reduces and clusters points, and keeps the results.
+"""
+
+from __future__ import annotations
+
+from dataclasses import asdict, dataclass, field
+from typing import Any, Protocol
+
+import numpy as np
+
+from phases_v2.projection.adapters.secondary.OpenAIEmbedder import DIMENSION, MODEL
+from phases_v2.projection.interfaces import Embedder, ProjectionLedger, VectorSink
+
+__all__ = [
+    "Embedder",
+    "ProjectionLedger",
+    "VectorSink",
+]
+
+#: The prompt whose items are "If X, then Y." statements.
+CONDITIONAL_PROMPT = "conditional_statement"
+
+#: The two variants of a run: the distinct halves of the statements, and the
+#: whole statements (the baseline, with the vectors search already uses).
+HALVES = "halves"
+SENTENCES = "sentences"
+
+RUNNING = "running"
+SUCCEEDED = "succeeded"
+FAILED = "failed"
+
+#: Where the halves' vectors are kept, and the ledger target that records them.
+HALVES_COLLECTION = "phases_v2_term_halves"
+HALVES_LEDGER = "vector_term_halves"
+#: The statements' own vectors, written by the projection.
+SENTENCES_COLLECTION = "phases_v2_extracted_items"
+
+#: USD per million input tokens for the embedding model.
+PRICE_PER_MILLION_TOKENS = 0.13
+#: A run whose embedding is estimated above this stops before any call.
+DEFAULT_MAX_COST_USD = 20.0
+
+DOMAIN = "domain"
+METHODOLOGICAL = "methodological"
+MEASUREMENT = "measurement"
+
+
+@dataclass(frozen=True)
+class Parameters:
+    """Everything that changes a run's result. All of it goes into its id."""
+
+    min_cluster_size: int = 40
+    umap_dimensions: int = 10
+    neighbours: int = 15
+    min_dist: float = 0.0
+    map_min_dist: float = 0.1
+    #: The first seed makes the result; the others only score its stability.
+    seeds: tuple[int, ...] = (42, 1, 2)
+    merge_threshold: float = 0.90
+    tree_cuts: tuple[float, ...] = (0.25, 0.40)
+    keywords: int = 8
+    central_members: int = 6
+    kind_share: float = 0.5
+    embedding_model: str = MODEL
+    embedding_dimension: int = DIMENSION
+
+    def __post_init__(self) -> None:
+        if self.min_cluster_size < 2:
+            raise ValueError("min_cluster_size must be 2 or more")
+        if not self.seeds:
+            raise ValueError("give at least one seed")
+        if not 0 < self.merge_threshold <= 1:
+            raise ValueError("merge_threshold is a cosine similarity in (0, 1]")
+
+    def as_dict(self) -> dict[str, Any]:
+        values = asdict(self)
+        return {k: list(v) if isinstance(v, tuple) else v for k, v in values.items()}
+
+
+@dataclass(frozen=True)
+class RunInputs:
+    collection_id: str
+    model_id: str
+    prompt_id: str
+    parameters: Parameters = field(default_factory=Parameters)
+    #: The DuckLake snapshot to read at; None reads at the current one.
+    snapshot: int | None = None
+    max_cost_usd: float = DEFAULT_MAX_COST_USD
+    requested_by: str | None = None
+
+
+@dataclass(frozen=True)
+class Statement:
+    item_id: str
+    paper_id: str
+    chunk_id: str
+    text: str
+
+
+@dataclass
+class Selection:
+    """The statements of one collection, model and prompt version, at one snapshot."""
+
+    snapshot: int
+    collection_id: str
+    model_id: str
+    prompt_id: str
+    #: Papers the collection resolves to, and those among them that are ingested.
+    collection_papers: int
+    ingested_papers: int
+    statements: list[Statement]
+
+
+@dataclass(frozen=True)
+class Estimate:
+    """What embedding the halves will cost, before any call."""
+
+    halves: int
+    already_embedded: int
+    to_embed: int
+    tokens: int
+    usd: float
+    max_usd: float
+
+    @property
+    def above_limit(self) -> bool:
+        return self.usd > self.max_usd
+
+
+class SelectionError(Exception):
+    """The collection cannot be read as an exact list of papers."""
+
+
+class CostAboveLimit(Exception):
+    """The embedding estimate is above the run's limit; nothing was embedded."""
+
+    def __init__(self, estimate: Estimate):
+        self.estimate = estimate
+        super().__init__(
+            f"Embedding {estimate.to_embed} halves ({estimate.tokens} tokens) "
+            f"would cost USD {estimate.usd:.2f}, above the limit of USD "
+            f"{estimate.max_usd:.2f}. Nothing was embedded; raise the limit "
+            "to go on."
+        )
+
+
+class StatementSource(Protocol):
+    def select(
+        self,
+        collection_id: str,
+        model_id: str,
+        prompt_id: str,
+        snapshot: int | None,
+    ) -> Selection:
+        """The succeeded statements of the collection's papers, read at one
+        snapshot (the current one when ``snapshot`` is None), in item id order.
+
+        Raises :class:`SelectionError` when the collection is unknown or one
+        of its members cannot be read.
+        """
+        ...
+
+
+class TokenCounter(Protocol):
+    def count(self, texts: list[str]) -> int:
+        """The embedding model's input tokens for ``texts``."""
+        ...
+
+
+class VectorReader(Protocol):
+    def read(
+        self, collection: str, ids: list[str], dimension: int
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """The stored vectors of ``ids`` as one float32 matrix, a row per id,
+        and a boolean mask of the ids that have one (the other rows are 0).
+
+        A matrix, not a list per id: 64,000 vectors of 3,072 Python floats
+        would take several GB.
+        """
+        ...
+
+
+class Clusterer(Protocol):
+    def reduce(
+        self,
+        vectors: np.ndarray,
+        *,
+        dimensions: int,
+        neighbours: int,
+        min_dist: float,
+        seed: int,
+    ) -> np.ndarray:
+        """``vectors`` (unit length) in ``dimensions`` dimensions, cosine metric."""
+        ...
+
+    def discover(
+        self, points: np.ndarray, min_cluster_size: int
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """A cluster label per point (-1: noise) and its membership probability."""
+        ...
+
+
+class ResultStore(Protocol):
+    def run(self, run_id: str) -> dict[str, Any] | None:
+        """The run's row, or None if there is none."""
+        ...
+
+    def write_run(self, row: dict[str, Any]) -> None: ...
+
+    def write_clusters(self, rows: list[dict[str, Any]]) -> None: ...
+
+    def write_members(self, rows: list[dict[str, Any]]) -> None: ...
+
+    def write_relations(self, rows: list[dict[str, Any]]) -> None: ...

@@ -109,6 +109,10 @@ Namespace `phases_v2`. Every one is keyed and written only with `mode="upsert"`.
 | `app_users` | person who used the app, named as Nexus names them | `user_id` |
 | `collection_schedules` | schedule of a collection, as the user chose it | `schedule_id` |
 | `collection_schedule_states` | where a schedule is in its run cycle, and its last results | `schedule_id` |
+| `term_cluster_runs` | term clustering run of a collection | `run_id` |
+| `term_clusters` | cluster or tree parent of a run | `run_id` + `variant` + `node` |
+| `term_cluster_members` | distinct half or statement of a run, with its cluster and map position | `run_id` + `variant` + `member_id` |
+| `term_cluster_relations` | edge between two clusters of halves | `run_id` + `source` + `target` |
 
 `prompts`, `paper_collections` and `pipelines` carry an `owner_id`, and `run_requests` a
 `requested_by`: see [Owners](#owners).
@@ -200,6 +204,7 @@ phases_v2/
 ├── models/                 # the models a run may use
 ├── migrations/             # one-off data migrations (re-keying rows, re-checking stored answers)
 ├── coverage/               # read-only report: what every source has run, failed or missed
+├── term_clustering/        # candidate terms: a collection's "If X, then Y." halves, clustered (own README)
 ├── ontologies/             # this module's own copy of the TTLs + the URIs it emits
 ├── orchestrations/         # Dagster jobs and the run-request sensor
 ├── app/                    # the workspace app's services and HTTP endpoints
@@ -235,7 +240,12 @@ Jobs, all runnable alone from the Dagster UI:
 phases_v2_ingest_papers      phases_v2_project_graph
 phases_v2_chunk_papers       phases_v2_project_vectors
 phases_v2_run_extraction     phases_v2_full_pipeline
+phases_v2_term_clustering
 ```
+
+`phases_v2_term_clustering` clusters one collection's conditional statements
+into candidate terms; the queue starts one at a time. See
+`term_clustering/README.md`.
 
 ### Configuration
 

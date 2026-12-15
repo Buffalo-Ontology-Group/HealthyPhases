@@ -105,6 +105,7 @@ def test_the_definitions_expose_every_stage_and_the_pipeline():
         "phases_v2_refresh_vector_metadata",
         "phases_v2_full_pipeline",
         "phases_v2_collection_schedule_refresh",
+        "phases_v2_term_clustering",
     }
 
 
@@ -517,3 +518,60 @@ def test_the_failure_sensor_accepts_a_request_that_already_ended():
     )
     assert record_failure(store, other.request_id, "the run failed") is True
     assert store.get(other.request_id).error == "the run failed"
+
+
+def test_one_term_clustering_run_at_a_time():
+    import pathlib
+
+    import yaml
+
+    from phases_v2.orchestrations.PhasesV2Orchestration import (
+        TERM_CLUSTERING_TAG,
+        term_clustering_job,
+    )
+
+    assert term_clustering_job.tags[TERM_CLUSTERING_TAG]
+    config = pathlib.Path(__file__).parents[3] / ".deploy/docker/dagster/dagster.yaml"
+    limits = yaml.safe_load(config.read_text())["run_queue"]["tag_concurrency_limits"]
+    assert {"key": TERM_CLUSTERING_TAG, "limit": 1} in limits
+
+
+def test_the_term_clustering_job_runs_the_inputs_it_is_given(monkeypatch):
+    from phases_v2.orchestrations import PhasesV2Orchestration as orchestration
+    from phases_v2.term_clustering import factory
+
+    engine = object()
+    seen = {}
+
+    def run(given_engine, inputs, log):
+        seen["engine"], seen["inputs"] = given_engine, inputs
+        log("running")
+        return SimpleNamespace(
+            run_id="terms_x", written=True, embedded=3, plan=SimpleNamespace(snapshot=9)
+        )
+
+    monkeypatch.setattr(orchestration, "_engine", lambda: engine)
+    monkeypatch.setattr(factory, "run", run)
+    monkeypatch.setattr(factory, "current_conditional_prompt", lambda: "cond_1")
+
+    result = orchestration.term_clustering_job.execute_in_process(
+        run_config={
+            "ops": {
+                "term_clustering_op": {
+                    "config": {"collection_id": "solitude", "min_cluster_size": 25}
+                }
+            }
+        }
+    )
+
+    assert result.success
+    assert result.output_for_node("term_clustering_op") == {
+        "run_id": "terms_x",
+        "written": True,
+    }
+    inputs = seen["inputs"]
+    assert seen["engine"] is engine
+    assert (inputs.collection_id, inputs.prompt_id) == ("solitude", "cond_1")
+    assert inputs.model_id == "openai/gpt-4.1-mini"
+    assert inputs.parameters.min_cluster_size == 25
+    assert inputs.snapshot is None and inputs.max_cost_usd == 20.0

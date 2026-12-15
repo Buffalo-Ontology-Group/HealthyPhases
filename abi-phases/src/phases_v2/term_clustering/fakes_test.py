@@ -1,0 +1,89 @@
+"""The fakes keep the rules the real adapters keep."""
+
+from __future__ import annotations
+
+import numpy as np
+import pytest
+
+from phases_v2.projection.interfaces import VectorDoc
+from phases_v2.term_clustering.fakes import (
+    FakeClusterer,
+    FakeEmbedder,
+    FakeResultStore,
+    FakeStatementSource,
+    FakeTokenCounter,
+    FakeVectorStore,
+)
+from phases_v2.term_clustering.interfaces import SelectionError, Statement
+
+
+def test_the_source_reads_at_the_snapshot_asked_or_the_current_one():
+    source = FakeStatementSource(
+        [Statement("i2", "p1", "c", "b"), Statement("i1", "p2", "c", "a")], snapshot=5
+    )
+
+    assert source.select("c", "m", "p", None).snapshot == 5
+    selection = source.select("c", "m", "p", 3)
+    assert selection.snapshot == 3
+    assert [s.item_id for s in selection.statements] == ["i1", "i2"]
+    assert selection.ingested_papers == 2
+
+
+def test_the_source_can_refuse():
+    with pytest.raises(SelectionError):
+        FakeStatementSource([], error="nope").select("c", "m", "p", None)
+
+
+def test_the_counter_counts_words():
+    assert FakeTokenCounter().count(["a b", "c"]) == 3
+
+
+def test_the_embedder_is_deterministic_per_text():
+    embedder = FakeEmbedder(4)
+
+    first, second = embedder.embed(["a", "a"])
+    assert first == second and len(first) == 4
+    assert embedder.embedded == ["a", "a"]
+
+
+def test_the_vector_store_reads_back_what_it_stored_with_a_mask():
+    store = FakeVectorStore()
+    store.ensure_collection("c", 2)
+    store.store("c", [VectorDoc("x", "text", {})], [[1.0, 2.0]])
+
+    matrix, found = store.read("c", ["x", "y"], 2)
+
+    assert found.tolist() == [True, False]
+    np.testing.assert_allclose(matrix, [[1, 2], [0, 0]])
+    assert store.count("c") == 1
+
+
+def test_the_clusterer_groups_near_points_and_calls_small_groups_noise():
+    points = np.array([[1, 0], [0.99, 0.1], [0, 1], [0.05, 1], [0.1, 0.99], [-1, 0]])
+
+    labels, probabilities = FakeClusterer(0.95).discover(points, 3)
+
+    assert labels.tolist() == [-1, -1, 0, 0, 0, -1]
+    assert probabilities.tolist() == [0, 0, 1, 1, 1, 0]
+
+
+def test_the_clusterer_can_drop_points_at_one_seed():
+    clusterer = FakeClusterer(0.9, noise_for_seed={1: {0}})
+    points = np.ones((3, 2))
+
+    clusterer.reduce(points, dimensions=10, neighbours=15, min_dist=0, seed=1)
+    assert clusterer.discover(points, 2)[0].tolist() == [-1, 0, 0]
+    clusterer.reduce(points, dimensions=10, neighbours=15, min_dist=0, seed=42)
+    assert clusterer.discover(points, 2)[0].tolist() == [0, 0, 0]
+
+
+def test_the_result_store_upserts_on_the_real_keys():
+    store = FakeResultStore()
+    store.write_run({"run_id": "r", "status": "running"})
+    store.write_run({"run_id": "r", "status": "succeeded"})
+
+    assert store.run("r")["status"] == "succeeded"
+    assert store.run("other") is None
+    assert store.rows.count("term_cluster_runs") == 1
+    with pytest.raises(KeyError):
+        store.write_members([{"run_id": "r", "surprise": 1}])

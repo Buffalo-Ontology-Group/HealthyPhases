@@ -514,6 +514,57 @@ def refresh_vector_metadata_job():
     refresh_vector_metadata_op()
 
 
+#: Dagster's run queue starts one run with this tag at a time (see
+#: ``.deploy/docker/dagster/dagster.yaml``): a clustering run holds a few GB
+#: and uses a CPU for most of an hour.
+TERM_CLUSTERING_TAG = "phases_v2/term_clustering"
+
+
+class TermClusteringConfig(dg.Config):
+    """One clustering run. Empty fields take the defaults of
+    ``phases_v2.term_clustering.factory.run_inputs``."""
+
+    collection_id: str
+    model_id: str = ""
+    prompt_id: str = ""
+    min_cluster_size: int = 0
+    snapshot: int | None = None
+    max_cost_usd: float = 20.0
+    requested_by: str = ""
+
+
+@dg.op
+def term_clustering_op(
+    context: dg.OpExecutionContext, config: TermClusteringConfig
+) -> dict:
+    from phases_v2.term_clustering.factory import run, run_inputs
+
+    inputs = run_inputs(
+        config.collection_id,
+        model_id=config.model_id or None,
+        prompt_id=config.prompt_id or None,
+        min_cluster_size=config.min_cluster_size or None,
+        snapshot=config.snapshot,
+        max_cost_usd=config.max_cost_usd,
+        requested_by=config.requested_by or None,
+    )
+    report = run(_engine(), inputs, log=context.log.info)
+    context.add_output_metadata(
+        {
+            "run_id": report.run_id,
+            "written": report.written,
+            "embedded": report.embedded,
+            "snapshot": report.plan.snapshot,
+        }
+    )
+    return {"run_id": report.run_id, "written": report.written}
+
+
+@dg.job(name="phases_v2_term_clustering", tags={TERM_CLUSTERING_TAG: "run"})
+def term_clustering_job():
+    term_clustering_op()
+
+
 class PhasesV2Orchestration(DagsterOrchestration):
     @classmethod
     def New(cls) -> "PhasesV2Orchestration":
@@ -529,6 +580,7 @@ class PhasesV2Orchestration(DagsterOrchestration):
                     refresh_vector_metadata_job,
                     full_pipeline_job,
                     schedule_refresh_job,
+                    term_clustering_job,
                 ],
                 sensors=[
                     run_request_sensor,

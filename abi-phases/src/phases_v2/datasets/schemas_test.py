@@ -88,4 +88,8 @@ def test_the_expected_datasets_are_declared():
         "run_requests",
         "input_locations",
         "pipelines",
+        "term_cluster_runs",
+        "term_clusters",
+        "term_cluster_members",
+        "term_cluster_relations",
     }

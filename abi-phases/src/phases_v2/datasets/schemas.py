@@ -355,6 +355,120 @@ COLLECTION_SCHEDULE_STATES = _spec(
     primary_key=("schedule_id",),
 )
 
+# Term clustering of a collection's conditional statements: see
+# ``phases_v2.term_clustering``. A run is fixed to one collection, model,
+# prompt version and set of parameters, and to the statements it read at its
+# snapshot; its id comes from these, so the same inputs write nothing new.
+TERM_CLUSTER_RUNS = _spec(
+    "term_cluster_runs",
+    (
+        ("run_id", "string"),
+        ("collection_id", "string"),
+        # The DuckLake snapshot the statements were read at.
+        ("snapshot_id", "bigint"),
+        ("model_id", "string"),
+        ("prompt_id", "string"),
+        ("parameters", "json"),
+        # sha256 of the statements read (item id and text), in id order.
+        ("selection_sha256", "string"),
+        # "running" | "succeeded" | "failed"
+        ("status", "string"),
+        ("error", "string"),
+        ("requested_by", "string"),
+        ("started_at", "timestamp"),
+        ("finished_at", "timestamp"),
+        # Statements, papers, halves, clusters, relations, merges, tree,
+        # kinds and stability, per variant.
+        ("counts", "json"),
+        # Halves embedded by this run, their tokens and their price.
+        ("embedding", "json"),
+        ("cost_usd", "double"),
+    ),
+    primary_key=("run_id",),
+)
+
+# The clusters of a run, and the parents of the tree above them. ``variant``
+# is "halves" (the split statements) or "sentences" (the whole-statement
+# baseline). ``node`` is "C<label>" at level 0 and "L<level>:<n>" above.
+TERM_CLUSTERS = _spec(
+    "term_clusters",
+    (
+        ("run_id", "string"),
+        ("variant", "string"),
+        ("node", "string"),
+        ("level", "integer"),
+        ("label", "integer"),
+        ("size", "integer"),
+        ("statement_count", "integer"),
+        ("paper_count", "integer"),
+        ("keywords", "json"),
+        ("handle", "string"),
+        # Member ids nearest the centroid, nearest first.
+        ("central_members", "json"),
+        # The centroid on the 2-D map.
+        ("x", "double"),
+        ("y", "double"),
+        # Level 0: the merged term this cluster belongs to, and the cosine
+        # similarity of their centroids.
+        ("term", "string"),
+        ("term_similarity", "double"),
+        ("parent", "string"),
+        # Above level 0: the level-0 clusters under this node.
+        ("children", "json"),
+        # "domain" | "methodological" | "measurement", from word lists.
+        ("kind", "string"),
+        ("method_share", "double"),
+        ("measurement_share", "double"),
+        # Share of the members that the other seeds put in one cluster too.
+        ("stability", "double"),
+    ),
+    primary_key=("run_id", "variant", "node"),
+)
+
+# One row per clustered point: a distinct half, or a whole statement. The
+# cluster is NULL for noise.
+TERM_CLUSTER_MEMBERS = _spec(
+    "term_cluster_members",
+    (
+        ("run_id", "string"),
+        ("variant", "string"),
+        # A half's id (``identity.term_half_id``) or a statement's item id.
+        ("member_id", "string"),
+        ("text", "string"),
+        ("cluster", "string"),
+        ("probability", "double"),
+        ("x", "double"),
+        ("y", "double"),
+        ("as_antecedent", "integer"),
+        ("as_consequent", "integer"),
+        ("statement_count", "integer"),
+        ("paper_count", "integer"),
+        # The item ids and paper ids behind the member.
+        ("statement_ids", "json"),
+        ("paper_ids", "json"),
+        # How many of the run's seeds put the member in a cluster.
+        ("seeds_clustered", "integer"),
+    ),
+    primary_key=("run_id", "variant", "member_id"),
+)
+
+# Statements as edges from the antecedent's cluster to the consequent's, for
+# the "halves" variant. Ranked by papers, then statements.
+TERM_CLUSTER_RELATIONS = _spec(
+    "term_cluster_relations",
+    (
+        ("run_id", "string"),
+        ("source", "string"),
+        ("target", "string"),
+        ("rank", "integer"),
+        ("statement_count", "integer"),
+        ("paper_count", "integer"),
+        ("self_loop", "boolean"),
+        ("statement_ids", "json"),
+    ),
+    primary_key=("run_id", "source", "target"),
+)
+
 DATASETS: tuple[DatasetSpec, ...] = (
     SOURCE_MANIFESTS,
     INPUT_COLLECTIONS,
@@ -376,4 +490,8 @@ DATASETS: tuple[DatasetSpec, ...] = (
     APP_USERS,
     COLLECTION_SCHEDULES,
     COLLECTION_SCHEDULE_STATES,
+    TERM_CLUSTER_RUNS,
+    TERM_CLUSTERS,
+    TERM_CLUSTER_MEMBERS,
+    TERM_CLUSTER_RELATIONS,
 )
