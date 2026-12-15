@@ -161,6 +161,48 @@ Each file has its `_test.py`. `make test-terms` runs them.
 
 ## Results
 
+### Solitude collection (2026-12-15)
+
+Run `terms_fa7e3d7078cd6600` in production, status succeeded: collection
+`aacfc69f-e1c9-4362-901b-d8af57cdccf8` (its one member is the PubMed query
+`0144c4b9-1e28-432c-af95-7ff51fdeb829`), model `openai/gpt-4.1-mini`, prompt
+`conditional_statement_06c299d1b873`, DuckLake snapshot 217591, default
+parameters. 256 papers in the collection, 255 with statements: 35,589
+statements from 5,069 chunks, 1 not in the form; 63,582 distinct halves
+(29,305 used as antecedents, 34,301 as consequents).
+
+Embedding the halves cost USD 0.11 (876,195 tokens). The sweep below embedded
+them, so the run row records USD 0.00. The run took 25 minutes (4 CPUs, one
+thread for each UMAP fit). A second run with the same inputs wrote no row and
+embedded nothing.
+
+**`min_cluster_size` 40**, chosen from this sweep of the halves (seed 42):
+
+| min_cluster_size | clusters | clustered | papers per cluster: 1 / 2 / 3-5 / 6+ | largest three |
+|---|---|---|---|---|
+| 25 | 397 | 72% | 42 / 39 / 94 / 222 | 1,186 / 730 / 696 |
+| 40 | 278 | 73% | 21 / 21 / 65 / 171 | 1,244 / 1,186 / 800 |
+| 60 | 199 | 74% | 12 / 10 / 37 / 140 | 4,592 / 1,186 / 917 |
+| 100 | 130 | 78% | 6 / 4 / 20 / 100 | 4,394 / 3,141 / 1,842 |
+| 150 | 98 | 72% | 2 / 3 / 15 / 78 | 4,426 / 1,680 / 1,506 |
+
+From 25 to 40 the single-paper clusters fell from 42 to 21 and the clustered
+share stayed at 73%. From 60 up, HDBSCAN selected parent clusters: one blob
+of more than 4,000 halves took in many topics. This is the same pattern as on
+the full corpus, so the default stays 40.
+
+| variant | points | clusters | clustered | papers per cluster: 1 / 2 / 3-5 / 6+ | in every seed | ARI (42-1, 42-2, 1-2) |
+|---|---|---|---|---|---|---|
+| sentences | 35,588 | 216 | 82% | 29 / 27 / 51 / 109 | 77% | 0.97, 0.98, 0.97 |
+| halves | 63,582 | 278 | 73% | 21 / 21 / 65 / 171 | 67% | 0.87, 0.97, 0.83 |
+
+Halves: cluster sizes 40 to 1,244 (median 118). The flags gave 264 domain, 8
+methodological and 6 measurement clusters. Merges at 0.90 absorbed 3 clusters
+(275 terms). The tree had 40 level-1 and 45 level-2 parents. The majority
+mapping between seeds was 94 to 99%. Of the 35,588 statements in the form,
+21,305 had both halves clustered. They gave 2,411 edges (273 self-loops):
+383 edges had 2 or more papers, and 154 had 3 or more.
+
 ### Earlier results, from the offline scripts (#738)
 
 **Full corpus (2026-11-12).** 46,426 conditionals of the current prompt
