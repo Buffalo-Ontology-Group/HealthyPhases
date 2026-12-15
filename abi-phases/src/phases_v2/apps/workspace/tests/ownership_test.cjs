@@ -285,7 +285,9 @@ async function runs(pipelines = PIPELINES) {
   return { dom, section, parse, calls, $: dom.$, a: section.actions };
 }
 
-const requestUrls = (calls) => calls.filter((c) => /\/requests\?/.test(c.url)).map((c) => c.url.replace(/^.*\/requests/, ''));
+const requestUrls = (calls) => calls.filter((c) => /\/api\/requests\?/.test(c.url)).map((c) => c.url.replace(/^.*\/requests/, ''));
+// The term clustering runs of Runs follow the same owner choice.
+const termRequestUrls = (calls) => calls.filter((c) => /\/terms\/requests\?/.test(c.url)).map((c) => c.url.replace(/^.*\/requests/, ''));
 
 test('Requests asks for your runs first, and everyone’s on request, with who requested each', async () => {
   const { $, a, calls } = await runs();
@@ -297,6 +299,7 @@ test('Requests asks for your runs first, and everyone’s on request, with who r
 
   await a.chooseOwner('all');
   assert.deepEqual(requestUrls(calls).at(-1), '?limit=100&owner=all');
+  assert.deepEqual(termRequestUrls(calls), ['?limit=20&owner=mine', '?limit=20&owner=all']);
   assert.deepEqual($('run-requests').children.map((row) => row.innerHTML.match(/<td>([^<]*)<\/td>$/)[1]), ['You', 'Bea Example', '—']);
 });
 
