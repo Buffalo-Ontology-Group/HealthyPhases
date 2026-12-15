@@ -127,7 +127,7 @@ def test_no_module_calls_fetch_except_the_api_client():
 
 
 def test_every_section_exposes_refresh():
-    for name in ("overview", "library", "collections", "prompts", "runs", "search"):
+    for name in ("overview", "library", "collections", "prompts", "runs", "search", "terms"):
         text = (APP / "js" / "sections" / f"{name}.js").read_text()
         assert "export function create(root, ctx)" in text, name
         assert re.search(r"\brefresh\b", text.split("return {")[-1]), name

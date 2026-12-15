@@ -18,6 +18,7 @@ from phases_v2.app.paper_results import PaperResults
 from phases_v2.app.papers_catalog import PapersCatalog
 from phases_v2.app.pipeline_management import ManagementUnavailable, PipelineManagement
 from phases_v2.app.prompt_versions import PromptVersions
+from phases_v2.app.term_clusters import TermClusters
 from phases_v2.chunking.chunkers import DECLARED_CHUNKERS
 from phases_v2.collection_schedules.adapters.secondary.AppSchedulePorts import (
     AppCollections,
@@ -106,6 +107,10 @@ class PipelineAppService:
         )
         self.papers = PapersCatalog(rows)
         self.paper_results = PaperResults(rows)
+        #: Term clustering runs, for the Terms section; read-only.
+        self.terms = TermClusters(
+            rows, users=self.users, collections=self.resources, papers=self.papers
+        )
         self.versions = PromptVersions(rows)
         #: Each collection's schedules; see ``phases_v2.collection_schedules``.
         self.schedules = AppSchedules(

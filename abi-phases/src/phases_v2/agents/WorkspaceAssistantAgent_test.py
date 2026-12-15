@@ -294,7 +294,7 @@ def arrow_paths():
 
 def test_the_instructions_name_every_sidebar_section_help_included():
     assert "Help" in SECTIONS
-    assert len(SECTIONS) == 8
+    assert len(SECTIONS) == 9
     for section in SECTIONS:
         assert f"- {section}:" in INSTRUCTIONS, section
 
@@ -322,7 +322,7 @@ def test_a_label_counts_only_as_a_whole_ui_string():
 
 def test_help_paths_name_help_pages_not_their_entries():
     titles = help_topic_titles()
-    assert len(titles) == 11, titles
+    assert len(titles) == 12, titles
     assert {"Getting started", "FAQ", "Glossary", "Collections"} <= titles
     assert "Members" not in titles
 
