@@ -20,6 +20,7 @@ from phases_v2.app.term_clusters import (
     MAX_STATEMENT_PAGE,
     STATEMENT_PAGE,
     TermClusters,
+    TermQueryInvalid,
     TermRunNotFound,
 )
 from phases_v2.ownership import Actor
@@ -39,9 +40,9 @@ def build_router(terms: TermClusters, caller: Callable[..., Any]) -> APIRouter:
         except TermRunNotFound as missing:
             detail = missing.args[0] if missing.args else "Not found."
             raise HTTPException(status_code=404, detail=str(detail)) from missing
-        except ValueError as invalid:
+        except TermQueryInvalid as invalid:
             raise HTTPException(status_code=422, detail=str(invalid)) from invalid
-        except Exception as failure:
+        except Exception as failure:  # a bad stored value too: logged, not shown
             logging.getLogger(__name__).exception("Reading term clusters failed")
             raise HTTPException(
                 status_code=503,

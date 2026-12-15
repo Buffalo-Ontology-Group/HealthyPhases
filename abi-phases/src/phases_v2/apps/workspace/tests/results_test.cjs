@@ -425,6 +425,20 @@ test('a link that names a chunk and an item opens the group there, marked', asyn
   assert.doesNotMatch(ctx.replaced.at(-1), /chunk=/);
 });
 
+test('a link to a chunk that the group no longer holds still opens the paper', async () => {
+  const { $, dom, section, parse } = await mount();
+  const { document } = dom;
+  // As a browser does: no element for an id that the page did not draw.
+  const lookup = document.getElementById.bind(document);
+  document.getElementById = (id) => (id === 'res-chunk-current' && !/res-chunk-current/.test(lookup('res-group-body').innerHTML) ? null : lookup(id));
+  const group = encodeURIComponent(`${V1}|model-a`);
+  await section.show(parse(`#/results/${SHA('a')}?group=${group}&chunk=gone&item=i2`));
+
+  assert.doesNotMatch($('res-paper-head').innerHTML, /Paper unavailable/);
+  assert.doesNotMatch($('res-group-body').innerHTML, /current/);
+  assert.match($('res-group-body').innerHTML, /Chunk #0/);
+});
+
 test('a chunk past the first items opens with every item drawn', async () => {
   const { view } = await mount();
   const { ITEM_LIMIT } = await load('sections/results.js');

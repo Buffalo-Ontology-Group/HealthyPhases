@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 from collections import Counter
+from collections.abc import Iterable
 from datetime import datetime
 from typing import Any
 
@@ -44,6 +45,12 @@ _CLUSTER_COLUMNS = (
 
 class TermRunNotFound(KeyError):
     """No run, cluster or member with that id."""
+
+
+class TermQueryInvalid(Exception):
+    """A request value that the reader does not accept, such as an unknown
+    variant. Only this error is the caller's fault: a bad stored value is a
+    fault of the data and goes up as itself."""
 
 
 class TermClusters:
@@ -137,7 +144,7 @@ class TermClusters:
                 )
             )
         }
-        leaves = _leaves(cluster)
+        leaves = _leaves(cluster, everything.values())
         members, member_total = self._members(run_id, variant, leaves)
         central_texts = self._member_texts(run_id, variant, cluster["central_members"])
         papers = self._cluster_papers(run_id, variant, leaves)
@@ -160,7 +167,16 @@ class TermClusters:
             ),
             "papers": papers,
             "chunk_count": sum(p["chunk_count"] for p in papers),
-            "statements": self.statements(run_id, node, variant),
+            "statements": self._statement_page(
+                run_id,
+                variant,
+                self._cluster_source(run_id, variant, leaves),
+                set(leaves) if variant == HALVES else set(),
+                "",
+                STATEMENT_PAGE,
+                0,
+            ),
+            "leaves": leaves,
             "relations": self._cluster_relations(run_id, leaves, everything)
             if variant == HALVES
             else [],
@@ -173,9 +189,7 @@ class TermClusters:
                 and c["node"] != node
             ],
             "parents": _parents(cluster, everything),
-            "children": [
-                _brief(everything[c]) for c in cluster["children"] if c in everything
-            ],
+            "children": [_brief(everything[c]) for c in leaves if cluster["level"] > 0],
             "model_id": run.get("model_id"),
             "prompt_id": run.get("prompt_id"),
         }
@@ -195,14 +209,39 @@ class TermClusters:
         self._run_row(run_id)
         variant = _variant(variant)
         cluster = self._cluster_row(run_id, variant, node)
-        source = (
+        leaves = self._leaf_nodes(run_id, variant, cluster)
+        # A sentence cluster is no half cluster, even when the names match.
+        here = set(leaves) if variant == HALVES else set()
+        return self._statement_page(
+            run_id,
+            variant,
+            self._cluster_source(run_id, variant, leaves),
+            here,
+            paper_id,
+            limit,
+            offset,
+        )
+
+    @staticmethod
+    def _cluster_source(run_id: str, variant: str, leaves: list[str]) -> str:
+        return (
             "SELECT DISTINCT unnest(from_json(statement_ids, '[\"VARCHAR\"]')) AS item_id "  # nosec B608
             f"FROM term_cluster_members WHERE run_id = {literal(run_id)} "
-            f"AND variant = {literal(variant)} AND cluster IN {in_list(_leaves(cluster))}"
+            f"AND variant = {literal(variant)} AND cluster IN {in_list(leaves)}"
         )
-        return self._statement_page(
-            run_id, variant, source, set(_leaves(cluster)), paper_id, limit, offset
+
+    def _leaf_nodes(
+        self, run_id: str, variant: str, cluster: dict[str, Any]
+    ) -> list[str]:
+        """The level-0 clusters under a node, read only for a tree parent."""
+        if cluster["level"] == 0:
+            return [cluster["node"]]
+        rows = self._query(
+            "SELECT node, level, term FROM term_clusters "  # nosec B608
+            f"WHERE run_id = {literal(run_id)} AND variant = {literal(variant)} "
+            "AND level = 0"
         )
+        return _leaves(cluster, rows)
 
     # -- members ------------------------------------------------------------
 
@@ -231,12 +270,22 @@ class TermClusters:
             f"FROM term_cluster_members WHERE run_id = {literal(run_id)} "
             f"AND variant = {literal(variant)} AND member_id = {literal(member_id)}"
         )
-        nodes = {member["cluster"]} if member["cluster"] else set()
+        # Only a half belongs to a half cluster; a statement of the baseline
+        # marks no half as here.
+        halves = variant == HALVES
+        nodes = {member["cluster"]} if halves and member["cluster"] else set()
         return member | {
             "run_id": run_id,
             "variant": variant,
             "statements": self._statement_page(
-                run_id, variant, source, nodes, "", limit, offset, member_id=member_id
+                run_id,
+                variant,
+                source,
+                nodes,
+                "",
+                limit,
+                offset,
+                member_id=member_id if halves else None,
             ),
         }
 
@@ -641,7 +690,7 @@ class TermClusters:
 
 def _variant(variant: str) -> str:
     if variant not in VARIANTS:
-        raise ValueError(f"variant is one of: {', '.join(VARIANTS)}.")
+        raise TermQueryInvalid(f"variant is one of: {', '.join(VARIANTS)}.")
     return variant
 
 
@@ -692,9 +741,28 @@ def _brief(cluster: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _leaves(cluster: dict[str, Any]) -> list[str]:
-    """The level-0 clusters whose members a node holds."""
-    return [cluster["node"]] if cluster["level"] == 0 else list(cluster["children"])
+def _leaves(cluster: dict[str, Any], clusters: Iterable[dict[str, Any]]) -> list[str]:
+    """The level-0 clusters whose members a node holds.
+
+    A tree parent names only the merged terms as its children; the clusters
+    merged into a term keep their own name on their members, so they are
+    leaves too: every level-0 cluster whose term is a child."""
+    if cluster["level"] == 0:
+        return [cluster["node"]]
+    children = set(cluster["children"])
+    leaves = {
+        c["node"]
+        for c in clusters
+        if int(c.get("level") or 0) == 0
+        and (c["node"] in children or c.get("term") in children)
+    }
+    return sorted(leaves, key=_node_order)
+
+
+def _node_order(node: str) -> tuple[int, str]:
+    """C2 before C10: by the number after the last letter or colon."""
+    tail = node.rsplit(":", 1)[-1].lstrip("CL")
+    return (int(tail), node) if tail.isdigit() else (1 << 30, node)
 
 
 def _parents(

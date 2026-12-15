@@ -171,13 +171,22 @@ function table(headers, rows, summary) {
 
 export const SORTS = {
   papers: (c) => c.paper_count, size: (c) => c.size, statements: (c) => c.statement_count,
-  stability: (c) => c.stability ?? -1, node: (c) => c.label ?? Number(String(c.node).replace(/\D+/g, '')),
+  stability: (c) => c.stability ?? -1, node: (c) => nodeIndex(c),
 };
+
+// The number of a node: 12 for C12 and for L2:12.
+function nodeIndex(c) {
+  if (c.label !== null && c.label !== undefined) return Number(c.label);
+  const tail = String(c.node).split(':').pop().replace(/^\D+/, '');
+  return /^\d+$/.test(tail) ? Number(tail) : Number.MAX_SAFE_INTEGER;
+}
 
 export function sortClusters(clusters, key = 'papers', descending = true) {
   const value = SORTS[key] || SORTS.papers;
   const sign = descending ? -1 : 1;
-  return [...clusters].sort((a, b) => sign * (value(a) - value(b)) || String(a.node).localeCompare(String(b.node), undefined, { numeric: true }));
+  // By number, the tree parents come after the clusters, level by level.
+  const level = key === 'node' ? (a, b) => (a.level || 0) - (b.level || 0) : () => 0;
+  return [...clusters].sort((a, b) => level(a, b) || sign * (value(a) - value(b)) || String(a.node).localeCompare(String(b.node), undefined, { numeric: true }));
 }
 
 export function filterClusters(clusters, { q = '', kind = '', level = '0' } = {}) {
