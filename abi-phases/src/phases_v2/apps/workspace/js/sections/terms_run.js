@@ -21,7 +21,11 @@ export const DEFAULT_SIZE = 40;
 export const SIZE_RANGE = [2, 1000];
 const ACTIVE = ['pending', 'running'];
 const gb = (bytes) => `${(Number(bytes || 0) / 1e9).toFixed(1)} GB`;
-const usd = (value) => `USD ${Number(value || 0).toFixed(2)}`;
+// A price above zero but under a cent is not shown as USD 0.00.
+export const usd = (value) => {
+  const amount = Number(value || 0);
+  return amount > 0 && amount < 0.005 ? 'under USD 0.01' : `USD ${amount.toFixed(2)}`;
+};
 
 // The button for the run picker's row.
 export const startButtonHtml = () => '<button id="terms-start" type="button" aria-controls="terms-start-card" aria-expanded="false">Start a clustering run</button>';
@@ -149,7 +153,7 @@ export function createStartPanel(ctx, { onDone = () => {}, collection = () => ''
     } else if (e.refusal) {
       message('terms-start-message', e.refusal, 'bad');
     } else {
-      message('terms-start-message', `Ready to start: about ${usd(e.usd)}.`, 'ok');
+      message('terms-start-message', `Ready to start. Cost: ${usd(e.usd)}.`, 'ok');
       $('terms-start-submit').disabled = false;
     }
   }

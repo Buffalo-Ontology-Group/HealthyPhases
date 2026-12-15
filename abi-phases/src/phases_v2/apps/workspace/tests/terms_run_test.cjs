@@ -56,7 +56,7 @@ test('the estimate shows the counts, the cost and the room before the start', as
   assert.match(summary, /<dt>Cost<\/dt><dd>USD 0.11 \(limit USD 20.00\)<\/dd>/);
   assert.match(summary, /<dt>Memory<\/dt><dd>4.4 GB needed, 9.8 GB free<\/dd>/);
   assert.match(summary, /<dt>Disk<\/dt><dd>2.2 GB needed, 12.0 GB free<\/dd>/);
-  assert.equal($('terms-start-message').textContent, 'Ready to start: about USD 0.11.');
+  assert.equal($('terms-start-message').textContent, 'Ready to start. Cost: USD 0.11.');
   assert.equal($('terms-start-submit').disabled, false);
 });
 
@@ -270,4 +270,13 @@ test('Runs shows the clustering requests under its owner filter', async () => {
   globalThis.fetch = routeFetch({ '/phases_v2/api/terms/requests': response({ detail: 'down' }, { ok: false, status: 503 }) });
   assert.equal(await loadTermRequests(href, 'all'), null);
   assert.equal(dom.$('run-terms-message').textContent, 'Could not load the term clustering runs: down');
+});
+
+test('a price under a cent is not shown as zero', async () => {
+  install();
+  const { usd } = await load('sections/terms_run.js');
+  assert.equal(usd(0.0012), 'under USD 0.01');
+  assert.equal(usd(0), 'USD 0.00');
+  assert.equal(usd(0.11), 'USD 0.11');
+  assert.equal(usd(25.5), 'USD 25.50');
 });
