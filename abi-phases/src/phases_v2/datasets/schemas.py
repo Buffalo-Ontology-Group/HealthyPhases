@@ -472,6 +472,38 @@ TERM_CLUSTER_RELATIONS = _spec(
     primary_key=("run_id", "source", "target"),
 )
 
+# A clustering run that a member asked for in the app. Kept apart from
+# ``run_requests``: those rows are extraction runs, which prompt history,
+# coverage and collection schedules read.
+TERM_CLUSTER_REQUESTS = _spec(
+    "term_cluster_requests",
+    (
+        ("request_id", "string"),
+        # "pending" | "running" | "succeeded" | "failed"
+        ("status", "string"),
+        ("collection_id", "string"),
+        ("model_id", "string"),
+        ("prompt_id", "string"),
+        ("chunker_id", "string"),
+        ("min_cluster_size", "integer"),
+        ("max_cost_usd", "double"),
+        # The DuckLake snapshot of the estimate; the job reads at it.
+        ("snapshot_id", "bigint"),
+        # The run id of the estimate, and the one the job wrote.
+        ("planned_run_id", "string"),
+        ("run_id", "string"),
+        ("dagster_run_id", "string"),
+        # Counts, cost and resources shown before the start.
+        ("estimate", "json"),
+        ("requested_by", "string"),
+        ("requested_at", "timestamp"),
+        ("started_at", "timestamp"),
+        ("finished_at", "timestamp"),
+        ("error", "string"),
+    ),
+    primary_key=("request_id",),
+)
+
 DATASETS: tuple[DatasetSpec, ...] = (
     SOURCE_MANIFESTS,
     INPUT_COLLECTIONS,
@@ -497,4 +529,5 @@ DATASETS: tuple[DatasetSpec, ...] = (
     TERM_CLUSTERS,
     TERM_CLUSTER_MEMBERS,
     TERM_CLUSTER_RELATIONS,
+    TERM_CLUSTER_REQUESTS,
 )

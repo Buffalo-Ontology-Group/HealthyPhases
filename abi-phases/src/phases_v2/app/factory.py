@@ -39,6 +39,8 @@ def app_service(engine, papers_root: str = "phases_v2") -> PipelineAppService:
     from phases_v2.sources.adapters.secondary.phases_v2_pubmed_catalog import (
         PubmedCatalog,
     )
+    from phases_v2.term_clustering.factory import launcher as term_launcher
+    from phases_v2.term_clustering.factory import request_store as term_request_store
 
     pubmed = PubmedCatalog(engine.services.dataset)
     rows = DatasetRowStore(engine.services.dataset)
@@ -57,6 +59,8 @@ def app_service(engine, papers_root: str = "phases_v2") -> PipelineAppService:
             engine, model_id, output_key
         ),
         schedule_searches=schedule_searches(engine),
+        term_launcher=term_launcher(engine),
+        term_requests=term_request_store(engine),
     )
 
 

@@ -8,10 +8,12 @@ and relations first, through ``datasets.store.delete_rows``.
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from typing import Any
 
 from phases_v2.ports import RowStore
 from phases_v2.sql import literal
+from phases_v2.term_clustering.interfaces import RUNNING
 
 RUNS = "term_cluster_runs"
 CLUSTERS = "term_clusters"
@@ -32,7 +34,14 @@ class DatasetResultStore:
         found = self._rows.query(
             f"SELECT * FROM {RUNS} WHERE run_id = {literal(run_id)}"  # nosec B608 - values go through sql.literal
         )
-        return dict(found[0]) if found else None
+        return _with_times(found[0]) if found else None
+
+    def running(self) -> list[dict[str, Any]]:
+        found = self._rows.query(
+            f"SELECT * FROM {RUNS} WHERE status = {literal(RUNNING)} "  # nosec B608 - values go through sql.literal
+            "ORDER BY started_at"
+        )
+        return [_with_times(row) for row in found]
 
     def write_run(self, row: dict[str, Any]) -> None:
         self._rows.write_rows(RUNS, [row])
@@ -55,3 +64,21 @@ class DatasetResultStore:
     def _write(self, name: str, rows: list[dict[str, Any]]) -> None:
         for start in range(0, len(rows), WRITE_BATCH):
             self._rows.write_rows(name, rows[start : start + WRITE_BATCH])
+
+
+def _with_times(row: dict[str, Any]) -> dict[str, Any]:
+    """The row with its times as ``datetime`` in UTC: the dataset gives them
+    as ISO text without a zone, and the running guard compares them."""
+    found = dict(row)
+    for name in ("started_at", "finished_at"):
+        found[name] = parse_time(found.get(name))
+    return found
+
+
+def parse_time(value: Any) -> datetime | None:
+    """A stored time, always with its time zone (UTC when the store drops it)."""
+    if value is None or value == "":
+        return None
+    if isinstance(value, str):
+        value = datetime.fromisoformat(value)
+    return value if value.tzinfo else value.replace(tzinfo=UTC)

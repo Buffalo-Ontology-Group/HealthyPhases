@@ -113,6 +113,7 @@ Namespace `phases_v2`. Every one is keyed and written only with `mode="upsert"`.
 | `term_clusters` | cluster or tree parent of a run | `run_id` + `variant` + `node` |
 | `term_cluster_members` | distinct half or statement of a run, with its cluster and map position | `run_id` + `variant` + `member_id` |
 | `term_cluster_relations` | edge between two clusters of halves | `run_id` + `source` + `target` |
+| `term_cluster_requests` | term clustering run a member started from the app, with its estimate and status | `request_id` |
 
 `prompts`, `paper_collections` and `pipelines` carry an `owner_id`, and `run_requests` a
 `requested_by`: see [Owners](#owners).
@@ -244,7 +245,9 @@ phases_v2_term_clustering
 ```
 
 `phases_v2_term_clustering` clusters one collection's conditional statements
-into candidate terms; the queue starts one at a time. See
+into candidate terms; the queue starts one at a time. A member starts it from
+the Terms section: the app records a `term_cluster_requests` row, and the
+sensor `phases_v2_term_clustering_request_sensor` starts the job for it. See
 `term_clustering/README.md`.
 
 ### Configuration

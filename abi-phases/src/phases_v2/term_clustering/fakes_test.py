@@ -9,6 +9,8 @@ from phases_v2.projection.interfaces import VectorDoc
 from phases_v2.term_clustering.fakes import (
     FakeClusterer,
     FakeEmbedder,
+    FakeHostResources,
+    FakeRequestStore,
     FakeResultStore,
     FakeStatementSource,
     FakeTokenCounter,
@@ -114,3 +116,48 @@ def test_the_result_store_clears_one_run_and_keeps_its_run_row():
     assert store.run("r") is not None
     with pytest.raises(KeyError):
         store.rows.delete_rows("term_clusters", "surprise", ["r"])
+
+
+def test_the_request_store_keeps_the_dataset_s_order_and_can_break():
+    from datetime import UTC, datetime
+
+    from phases_v2.term_clustering.interfaces import (
+        ClusteringRequest,
+        RequestNotFound,
+    )
+
+    def request(request_id, minute, status="pending", run_id=None):
+        return ClusteringRequest(
+            request_id,
+            status,
+            "c",
+            "m",
+            "p",
+            "k",
+            40,
+            20.0,
+            1,
+            "terms_a",
+            requested_at=datetime(2026, 12, 15, 12, minute, tzinfo=UTC),
+            run_id=run_id,
+        )
+
+    store = FakeRequestStore()
+    store.save(request("b", 2))
+    store.save(request("a", 1, "running"))
+    store.save(request("c", 3, "succeeded", "terms_b"))
+
+    assert [r.request_id for r in store.pending()] == ["b"]
+    assert [r.request_id for r in store.active()] == ["a", "b"]
+    assert [r.request_id for r in store.recent(2)] == ["c", "b"]
+    assert [r.request_id for r in store.for_run("terms_b")] == ["c"]
+    with pytest.raises(RequestNotFound):
+        store.get("nope")
+    with pytest.raises(RuntimeError):
+        FakeRequestStore(broken=True).save(request("x", 1))
+
+
+def test_the_host_resources_are_what_the_test_sets():
+    host = FakeHostResources(memory=5, disk=6)
+
+    assert (host.free_memory(), host.free_disk()) == (5, 6)

@@ -518,6 +518,8 @@ def refresh_vector_metadata_job():
 #: ``.deploy/docker/dagster/dagster.yaml``): a clustering run holds a few GB
 #: and uses a CPU for most of an hour.
 TERM_CLUSTERING_TAG = "phases_v2/term_clustering"
+#: The ``term_cluster_requests`` row a clustering run was started for.
+TERM_REQUEST_TAG = "phases_v2/term_clustering_request"
 
 
 class TermClusteringConfig(dg.Config):
@@ -532,25 +534,42 @@ class TermClusteringConfig(dg.Config):
     snapshot: int | None = None
     max_cost_usd: float = 20.0
     requested_by: str = ""
+    #: The app's request this run is for; empty for a run started by hand.
+    request_id: str = ""
 
 
 @dg.op
 def term_clustering_op(
     context: dg.OpExecutionContext, config: TermClusteringConfig
 ) -> dict:
-    from phases_v2.term_clustering.factory import run, run_inputs
+    """Make the run. For a request of the app, move the request to running
+    first, then to succeeded with the run id written, or to failed with the
+    error."""
+    from phases_v2.term_clustering import factory, launch
 
-    inputs = run_inputs(
-        config.collection_id,
-        model_id=config.model_id or None,
-        prompt_id=config.prompt_id or None,
-        min_cluster_size=config.min_cluster_size,
-        snapshot=config.snapshot,
-        max_cost_usd=config.max_cost_usd,
-        requested_by=config.requested_by or None,
-        chunker_id=config.chunker_id or None,
-    )
-    report = run(_engine(), inputs, log=context.log.info)
+    engine = _engine()
+    requests = factory.request_store(engine) if config.request_id else None
+    if requests is not None:
+        # Outside the try: a request another job took is not this job's to fail.
+        launch.start(requests, config.request_id, dagster_run_id=context.run_id)
+    try:
+        inputs = factory.run_inputs(
+            config.collection_id,
+            model_id=config.model_id or None,
+            prompt_id=config.prompt_id or None,
+            min_cluster_size=config.min_cluster_size,
+            snapshot=config.snapshot,
+            max_cost_usd=config.max_cost_usd,
+            requested_by=config.requested_by or None,
+            chunker_id=config.chunker_id or None,
+        )
+        report = factory.run(engine, inputs, log=context.log.info)
+    except Exception as error:
+        if requests is not None:
+            record_term_failure(requests, config.request_id, failure_message(error))
+        raise
+    if requests is not None:
+        launch.finish(requests, config.request_id, run_id=report.run_id)
     context.add_output_metadata(
         {
             "run_id": report.run_id,
@@ -565,6 +584,106 @@ def term_clustering_op(
 @dg.job(name="phases_v2_term_clustering", tags={TERM_CLUSTERING_TAG: "run"})
 def term_clustering_job():
     term_clustering_op()
+
+
+def failure_message(error: Exception) -> str:
+    """What a failed request shows. The refusals of a run explain
+    themselves; any other error keeps its type."""
+    from phases_v2.term_clustering.interfaces import (
+        CostAboveLimit,
+        RunInProgress,
+        SelectionError,
+    )
+
+    if isinstance(error, (CostAboveLimit, RunInProgress, SelectionError)):
+        return str(error)
+    return f"{type(error).__name__}: {error}"
+
+
+def record_term_failure(store, request_id: str, error: str) -> bool:
+    """Mark the clustering request failed. False when it had already ended."""
+    from phases_v2.term_clustering.interfaces import InvalidTransition
+    from phases_v2.term_clustering.launch import mark_failed
+
+    try:
+        mark_failed(store, request_id, error)
+    except InvalidTransition:
+        return False
+    return True
+
+
+def build_term_clustering_run_requests(pending) -> list[dg.RunRequest]:
+    """One clustering job per pending request; the request id is the run key,
+    so a request seen two times starts one run."""
+    return [
+        dg.RunRequest(
+            run_key=request.request_id,
+            tags={TERM_REQUEST_TAG: request.request_id},
+            run_config={
+                "ops": {
+                    "term_clustering_op": {
+                        "config": {
+                            "collection_id": request.collection_id,
+                            "model_id": request.model_id,
+                            "prompt_id": request.prompt_id,
+                            "chunker_id": request.chunker_id,
+                            "min_cluster_size": request.min_cluster_size,
+                            # The run reads what the estimate read.
+                            "snapshot": request.snapshot,
+                            "max_cost_usd": request.max_cost_usd,
+                            "requested_by": request.requested_by or "",
+                            "request_id": request.request_id,
+                        }
+                    }
+                }
+            },
+        )
+        for request in pending
+    ]
+
+
+@dg.sensor(
+    name="phases_v2_term_clustering_request_sensor",
+    job=term_clustering_job,
+    minimum_interval_seconds=SENSOR_INTERVAL_SECONDS,
+    # On by default, like the run request sensor: it acts only on runs a
+    # member started from the Terms section.
+    default_status=dg.DefaultSensorStatus.RUNNING,
+)
+def term_clustering_request_sensor(context: dg.SensorEvaluationContext):
+    from phases_v2.term_clustering.factory import request_store
+
+    engine = _engine()
+    if not engine.services.dataset_available():
+        return dg.SkipReason("no dataset service is configured")
+    pending = request_store(engine).pending()
+    if not pending:
+        return dg.SkipReason("no pending term clustering requests")
+    context.log.info(f"{len(pending)} pending term clustering request(s)")
+    return build_term_clustering_run_requests(pending)
+
+
+@dg.run_failure_sensor(
+    name="phases_v2_term_clustering_failure_sensor",
+    monitored_jobs=[term_clustering_job],
+    default_status=dg.DefaultSensorStatus.RUNNING,
+)
+def term_clustering_failure_sensor(context: dg.RunFailureSensorContext):
+    """Mark a clustering request failed when its run fails outside the op
+    (the op marks the failures it sees itself)."""
+    request_id = dict(context.dagster_run.tags).get(TERM_REQUEST_TAG)
+    if not request_id:
+        return
+    from phases_v2.term_clustering.factory import request_store
+
+    engine = _engine()
+    if not engine.services.dataset_available():
+        return
+    record_term_failure(
+        request_store(engine),
+        request_id,
+        context.failure_event.message or "the run failed",
+    )
 
 
 class PhasesV2Orchestration(DagsterOrchestration):
@@ -588,6 +707,8 @@ class PhasesV2Orchestration(DagsterOrchestration):
                     run_request_sensor,
                     run_failure_sensor,
                     collection_schedule_sensor,
+                    term_clustering_request_sensor,
+                    term_clustering_failure_sensor,
                 ],
             )
         )

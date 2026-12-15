@@ -19,6 +19,7 @@ from phases_v2.app.papers_catalog import PapersCatalog
 from phases_v2.app.pipeline_management import ManagementUnavailable, PipelineManagement
 from phases_v2.app.prompt_versions import PromptVersions
 from phases_v2.app.term_clusters import TermClusters
+from phases_v2.app.term_runs import TermRuns
 from phases_v2.chunking.chunkers import DECLARED_CHUNKERS
 from phases_v2.collection_schedules.adapters.secondary.AppSchedulePorts import (
     AppCollections,
@@ -65,6 +66,8 @@ class PipelineAppService:
         model_factory=None,
         try_timeout_seconds: float = 90.0,
         schedule_searches=None,
+        term_launcher=None,
+        term_requests=None,
     ):
         self._pubmed = pubmed_catalog
         #: Builds a model for a prompt try: ``(model_id, output_key) -> model``.
@@ -125,6 +128,10 @@ class PipelineAppService:
                 AppProcessCheck(self.management),
             ),
             users=self.users,
+        )
+        #: Term clustering runs started from the app; see ``term_runs``.
+        self.term_runs = TermRuns(
+            term_launcher, term_requests, rows, self.resources, self.users
         )
 
     def pubmed_queries(self):
