@@ -411,3 +411,25 @@ test('requests on a collection are named by it, even once it is archived, and li
   assert.equal($('run-detail-collection').hidden, false);
   assert.equal($('run-detail-collection').href, '#/collections/c1');
 });
+
+test('a late answer for everyone’s clustering runs does not land under Mine', async () => {
+  const { a, $ } = await runs();
+  const waiting = [];
+  globalThis.fetch = (url) => new Promise((resolve) => { waiting.push({ url: String(url), resolve }); });
+  const everyone = a.chooseOwner('all');
+  await settle();
+  const mine = a.chooseOwner('mine');
+  await settle();
+  const answer = (owner, requests) => {
+    for (const w of waiting.filter((x) => x.url.includes(`owner=${owner}`))) {
+      w.resolve(response({ requests: w.url.includes('/terms/requests') ? requests : [] }));
+    }
+  };
+  answer('mine', [{ request_id: 'r-ada', status: 'pending', collection_name: 'Ada set', min_cluster_size: 40, estimate: {}, requested_by_name: 'You' }]);
+  await mine;
+  answer('all', [{ request_id: 'r-bea', status: 'running', collection_name: 'Bea set', min_cluster_size: 40, estimate: {}, requested_by_name: 'Bea' }]);
+  await everyone;
+  await settle();
+  assert.match($('run-terms').innerHTML, /Ada set/);
+  assert.doesNotMatch($('run-terms').innerHTML, /Bea set/);
+});

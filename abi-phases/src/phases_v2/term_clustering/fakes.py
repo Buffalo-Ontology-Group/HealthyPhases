@@ -252,8 +252,11 @@ class FakeRequestStore:
             r for r in self.requests.values() if r.status in (PENDING, RUNNING)
         )
 
-    def recent(self, limit: int = 50) -> list[ClusteringRequest]:
-        return self._sorted(self.requests.values(), newest_first=True)[:limit]
+    def recent(self, limit: int = 50, requested_by=None) -> list[ClusteringRequest]:
+        found = list(self.requests.values())
+        if requested_by is not None:
+            found = [r for r in found if r.requested_by in set(requested_by)]
+        return self._sorted(found, newest_first=True)[:limit]
 
     def for_run(self, run_id: str) -> list[ClusteringRequest]:
         return self._sorted(

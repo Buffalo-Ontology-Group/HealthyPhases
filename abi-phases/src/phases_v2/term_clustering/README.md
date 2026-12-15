@@ -130,7 +130,10 @@ made again; the halves embed nothing again.
 `domain.plan_run` (the script's `--estimate`) gives the id, the counts and the
 estimate before anything is written, for a caller that must show the cost
 first. The estimate also counts the halves that the ledger holds but Qdrant
-lost, because the run embeds them again.
+lost, because the run embeds them again. The plan keeps the cost of the
+missing halves apart (`Plan.missing_estimate`): the run pays for those first,
+then for the lost ones within what the limit leaves, so it counts each half
+one time.
 
 ## Start a run from the app
 
@@ -151,9 +154,18 @@ A member starts a run in HealthyPhases → Terms → **Start a clustering run**
 3. The sensor `phases_v2_term_clustering_request_sensor` starts
    `phases_v2_term_clustering` for each pending request (the request id is the
    run key), at the request's snapshot. The op moves the request to running,
-   then to succeeded with the run id it wrote, or to failed with the error;
-   `phases_v2_term_clustering_failure_sensor` marks a request failed when its
-   run fails outside the op.
+   then to succeeded with the run id it wrote, or to failed with the error.
+4. A job that ends outside the op: `phases_v2_term_clustering_failure_sensor`
+   (failed) and `phases_v2_term_clustering_cancel_sensor` (cancelled) call
+   `launch.settle`. It ends only the job's own request: a pending one, or a
+   running one whose `dagster_run_id` is the job's (a re-execute copies the
+   tags, and fails at the start). When the request's run row has succeeded
+   (the job failed after it wrote it), the request is marked succeeded.
+5. A deploy stops a job with no end status, and no sensor sees it. At each
+   tick the request sensor marks a request pending or running for more than
+   2 hours failed, with "stopped without an end status"
+   (`launch.expire_stale`); if its job then ends well, it is marked
+   succeeded.
 
 Refusals, before any row is written:
 
@@ -170,18 +182,19 @@ each); disk 2 GiB plus 3 times the new vectors. For Solitude that is about
 4.5 GB of memory. Free memory is `MemAvailable` (or the room under a cgroup
 limit), free disk is that of the API's working folder: in production the API
 and Dagster containers share the host's memory and disk. A pending or running
-request older than 2 hours does not block a new one, as for run rows: a
-deploy stops a job without an end status.
+request older than 2 hours does not block a new one, as for run rows.
 
 The same inputs give the same run id. A second start of a run that is queued
 or running gives that request (200, `created: false`); a start of a run that
 has succeeded gives the run and records nothing. A failed request is never
-started again; a new start is a new request. Two starts within seconds of
-each other can both be recorded: the Dagster tag limit then runs them one
-after the other, and a second run with the same id writes nothing.
+started again; a new start is a new request. `Launcher.submit` holds a lock
+from the checks to the save, so two starts at the same time record one
+request. The lock is per process; the API is one process in production, and
+with more the Dagster tag limit still runs the jobs one after the other.
 
-The estimate at a pinned snapshot is kept for 10 minutes (`launch.PlanCache`),
-so the start after an estimate does not read the collection again.
+The estimate at a pinned snapshot is kept for 10 minutes from when the plan
+was made (`launch.PlanCache`), so the start after an estimate does not read
+the collection again.
 
 ## Datasets
 

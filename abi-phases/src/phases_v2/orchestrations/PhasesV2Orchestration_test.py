@@ -212,6 +212,7 @@ def test_the_failure_sensor_is_registered():
         "phases_v2_collection_schedule_sensor",
         "phases_v2_term_clustering_request_sensor",
         "phases_v2_term_clustering_failure_sensor",
+        "phases_v2_term_clustering_cancel_sensor",
     }
 
 
@@ -725,3 +726,116 @@ def test_the_clustering_failure_sensor_accepts_a_request_that_already_ended():
     assert record_term_failure(store, "lost", "the run failed") is True
     assert store.get("lost").status == FAILED
     assert failure_message(KeyError("x")) == "KeyError: 'x'"
+
+
+class _ClusteringEngine:
+    """An engine whose dataset service is there; the stores are patched."""
+
+    services = SimpleNamespace(dataset_available=lambda: True)
+
+
+def _patch_term_stores(monkeypatch, requests, runs):
+    from phases_v2.term_clustering import factory
+
+    monkeypatch.setattr(factory, "request_store", lambda engine: requests)
+    monkeypatch.setattr(factory, "result_store", lambda engine: runs)
+
+
+def test_a_failed_or_cancelled_clustering_job_ends_only_its_own_request(
+    monkeypatch,
+):
+    from phases_v2.orchestrations.PhasesV2Orchestration import (
+        TERM_REQUEST_TAG,
+        settle_term_request,
+    )
+    from phases_v2.term_clustering.fakes import FakeRequestStore, FakeResultStore
+    from phases_v2.term_clustering.interfaces import FAILED, RUNNING
+    from phases_v2.term_clustering.launch import CANCELED_MESSAGE
+
+    requests, runs = FakeRequestStore(), FakeResultStore()
+    requests.save(_clustering_request(status=RUNNING, dagster_run_id="dg-1"))
+    _patch_term_stores(monkeypatch, requests, runs)
+    engine = _ClusteringEngine()
+
+    def job(run_id):
+        return SimpleNamespace(run_id=run_id, tags={TERM_REQUEST_TAG: "req-1"})
+
+    # A re-executed job (same tags) failed at start: the first job's request
+    # stays running.
+    assert settle_term_request(job("dg-2"), "taken", engine=engine) == "ignored"
+    assert requests.get("req-1").status == RUNNING
+    # Its own job is cancelled: the request says so.
+    assert settle_term_request(job("dg-1"), CANCELED_MESSAGE, engine=engine) == (
+        "failed"
+    )
+    request = requests.get("req-1")
+    assert request.status == FAILED and request.error == CANCELED_MESSAGE
+    # A job of no request is not looked at.
+    other = SimpleNamespace(run_id="dg-3", tags={})
+    assert settle_term_request(other, "x", engine=engine) == "ignored"
+
+
+def test_a_clustering_job_that_failed_after_its_run_succeeded_ends_succeeded(
+    monkeypatch,
+):
+    from phases_v2.orchestrations.PhasesV2Orchestration import (
+        TERM_REQUEST_TAG,
+        settle_term_request,
+    )
+    from phases_v2.term_clustering.fakes import FakeRequestStore, FakeResultStore
+    from phases_v2.term_clustering.interfaces import RUNNING, SUCCEEDED
+
+    requests, runs = FakeRequestStore(), FakeResultStore()
+    requests.save(_clustering_request(status=RUNNING, dagster_run_id="dg-1"))
+    runs.write_run({"run_id": "terms_planned", "status": SUCCEEDED})
+    _patch_term_stores(monkeypatch, requests, runs)
+    job = SimpleNamespace(run_id="dg-1", tags={TERM_REQUEST_TAG: "req-1"})
+
+    assert settle_term_request(job, "IO", engine=_ClusteringEngine()) == "succeeded"
+    request = requests.get("req-1")
+    assert request.status == SUCCEEDED and request.run_id == "terms_planned"
+
+
+def test_the_cancel_sensor_watches_cancelled_clustering_runs():
+    from dagster import DagsterRunStatus
+
+    from phases_v2.orchestrations.PhasesV2Orchestration import (
+        term_clustering_cancel_sensor,
+    )
+
+    # Dagster gives the watched status only as a private field; the sensor's
+    # work is tested above through settle_term_request.
+    assert term_clustering_cancel_sensor._run_status == DagsterRunStatus.CANCELED
+    assert [j.name for j in term_clustering_cancel_sensor._monitored_jobs] == [
+        "phases_v2_term_clustering"
+    ]
+    assert term_clustering_cancel_sensor.name == (
+        "phases_v2_term_clustering_cancel_sensor"
+    )
+
+
+def test_the_request_sensor_marks_stale_requests_stopped(monkeypatch):
+    import dagster as dg
+
+    from phases_v2.orchestrations import PhasesV2Orchestration as orchestration
+    from phases_v2.term_clustering.fakes import FakeRequestStore, FakeResultStore
+    from phases_v2.term_clustering.interfaces import FAILED, RUNNING
+    from phases_v2.term_clustering.launch import STOPPED_MESSAGE
+
+    requests, runs = FakeRequestStore(), FakeResultStore()
+    # Started long ago, with no end status: a deploy stopped its job.
+    requests.save(
+        _clustering_request(
+            status=RUNNING,
+            dagster_run_id="dg-1",
+            started_at=datetime(2026, 1, 1, tzinfo=UTC),
+        )
+    )
+    _patch_term_stores(monkeypatch, requests, runs)
+    monkeypatch.setattr(orchestration, "_engine", lambda: _ClusteringEngine())
+
+    result = orchestration.term_clustering_request_sensor(dg.build_sensor_context())
+
+    assert isinstance(result, dg.SkipReason)
+    request = requests.get("req-1")
+    assert request.status == FAILED and request.error == STOPPED_MESSAGE

@@ -844,6 +844,92 @@ def test_halves_lost_after_the_plan_are_embedded_again_within_the_limit():
     assert len(failed) == 1 and "CostAboveLimit" in failed[0]["error"]
 
 
+class _CostlyCounter(FakeTokenCounter):
+    """100,000 tokens per word: USD 0.013 a word, so the costs do not round
+    to zero."""
+
+    def count(self, texts):
+        return super().count(texts) * 100_000
+
+
+def test_missing_and_lost_halves_are_each_paid_for_one_time():
+    world = World(statements_list=statements()[:6])
+    world.counter = _CostlyCounter()
+    world.run()
+    # New statements give halves the ledger lacks; Qdrant loses some others.
+    world.source.statements = statements()
+    world.vectors.lose(
+        HALVES_COLLECTION, list(world.vectors.collections[HALVES_COLLECTION])[:4]
+    )
+    inputs = _other(world)
+    plan = domain.plan_run(
+        inputs,
+        source=world.source,
+        counter=world.counter,
+        ledger=world.ledger,
+        reader=world.vectors,
+        store=world.store,
+    )
+    missing = plan.missing_estimate
+    lost_usd = plan.estimate.usd - missing.usd
+    assert plan.halves_lost == 4 and missing.to_embed > 0 and lost_usd > 0
+    assert plan.estimate.to_embed == missing.to_embed + 4
+    # The limit is above the whole estimate, but below it plus the lost
+    # halves a second time: counting them two times stops the run.
+    limit = plan.estimate.usd + lost_usd / 2
+    inputs = RunInputs(
+        inputs.collection_id,
+        inputs.model_id,
+        inputs.prompt_id,
+        inputs.parameters,
+        max_cost_usd=limit,
+    )
+
+    report = world.run(inputs)
+
+    assert report.status == SUCCEEDED
+    run = next(
+        r for r in world.rows("term_cluster_runs") if r["run_id"] == report.run_id
+    )
+    assert run["embedding"]["embedded_again"] == 4
+    assert run["embedding"]["tokens"] == plan.estimate.tokens
+    assert run["embedding"]["usd"] == pytest.approx(plan.estimate.usd)
+    assert run["cost_usd"] == pytest.approx(plan.estimate.usd)
+
+
+def test_the_sweep_pays_for_missing_and_lost_halves_one_time():
+    world = World(statements_list=statements()[:6])
+    world.counter = _CostlyCounter()
+    world.run()
+    world.source.statements = statements()
+    world.vectors.lose(
+        HALVES_COLLECTION, list(world.vectors.collections[HALVES_COLLECTION])[:4]
+    )
+    plan = domain.plan_run(
+        world.inputs,
+        source=world.source,
+        counter=world.counter,
+        ledger=world.ledger,
+        reader=world.vectors,
+        store=world.store,
+    )
+    lost_usd = plan.estimate.usd - plan.missing_estimate.usd
+    inputs = RunInputs(
+        world.inputs.collection_id,
+        world.inputs.model_id,
+        world.inputs.prompt_id,
+        world.inputs.parameters,
+        max_cost_usd=plan.estimate.usd + lost_usd / 2,
+    )
+    ports = world.ports()
+    del ports["log"]
+
+    _plan, rows = domain.sweep(inputs, [2, 3], **ports)
+
+    assert [r["min_cluster_size"] for r in rows] == [2, 3]
+    assert world.vectors.count(HALVES_COLLECTION) == plan.halves
+
+
 def test_a_baseline_with_too_few_vectors_is_skipped_and_the_halves_succeed():
     world = World()
     world.vectors.collections[SENTENCES_COLLECTION] = {}

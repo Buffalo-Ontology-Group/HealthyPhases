@@ -331,6 +331,9 @@ def test_a_collection_without_statements_is_a_422(env):
         ({"min_cluster_size": 1001}, 422, "from 2 to 1000"),
         ({"min_cluster_size": "forty"}, 422, "whole number"),
         ({"min_cluster_size": True}, 422, "whole number"),
+        ({"min_cluster_size": "--5"}, 422, "whole number"),
+        ({"min_cluster_size": "\u00b2"}, 422, "whole number"),
+        ({"min_cluster_size": "4\u0662"}, 422, "whole number"),
         ({"snapshot": -1}, 422, "0 or more"),
         ({"max_cost_usd": 100}, 422, "Unknown field(s): max_cost_usd"),
     ],
@@ -389,6 +392,31 @@ def test_the_requests_are_listed_and_followed(env):
     assert own["requests"] == []
     one = answer(env.bea.get(f"{URL}/requests/{mine['request_id']}"), 200)
     assert one["status"] == "pending" and one["run_id"] == mine["planned_run_id"]
+
+
+def test_mine_is_the_member_s_latest_not_theirs_among_everyone_s_latest(env):
+    mine = answer(env.ada.post(f"{URL}/requests", json=body(env)), 201)["request"]
+    # Bea starts more runs after Ada's than the list holds.
+    for size in (50, 60, 70):
+        stored = env.requests.get(mine["request_id"])
+        env.requests.save(
+            replace(
+                stored,
+                request_id=f"bea-{size}",
+                min_cluster_size=size,
+                requested_by=BEA.user_id,
+                requested_at=env.clock.now + timedelta(minutes=size),
+            )
+        )
+
+    everyone = answer(env.ada.get(f"{URL}/requests", params={"limit": 2}), 200)
+    own = answer(
+        env.ada.get(f"{URL}/requests", params={"limit": 2, "owner": "mine"}), 200
+    )
+
+    assert [r["request_id"] for r in everyone["requests"]] == ["bea-70", "bea-60"]
+    assert [r["request_id"] for r in own["requests"]] == [mine["request_id"]]
+    assert own["requests"][0]["requested_by_you"] is True
 
 
 def test_an_unknown_request_is_a_404(env):

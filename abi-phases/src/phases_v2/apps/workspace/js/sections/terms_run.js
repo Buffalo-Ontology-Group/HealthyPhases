@@ -186,11 +186,17 @@ export function createStartPanel(ctx, { onDone = () => {}, collection = () => ''
     try {
       const now = await phases(`/terms/requests/${encodeURIComponent(request.request_id)}`);
       if (state.request?.request_id !== request.request_id) return;
-      state.request = now;
       if (now.status === 'succeeded') {
-        if (state.open) showDone(now.run_id, 'The run has ended. Open it.');
+        // The run list is read again first: if that fails, the request stays
+        // active and the next poll tries again, so the picker gets the run.
         await onDone(now.run_id);
-      } else if (now.status === 'failed') {
+        if (state.request?.request_id !== request.request_id) return;
+        state.request = now;
+        if (state.open) showDone(now.run_id, 'The run has ended. Open it.');
+        return;
+      }
+      state.request = now;
+      if (now.status === 'failed') {
         message('terms-start-message', `The run failed: ${now.error || 'no reason was recorded'}. See Runs.`, 'bad');
       }
     } catch (_error) {
@@ -246,14 +252,22 @@ export function termRequestRows(requests, href) {
 }
 
 // Fills the card; `owner` is Runs' Mine or Everyone's.
-export async function loadTermRequests(href, owner) {
+// Reads only: the caller shows the answer with showTermRequests, if it is
+// still the latest one (an answer for Everyone's must not land under Mine).
+export async function loadTermRequests(owner) {
   try {
     const { requests } = await phases(`/terms/requests?limit=20&owner=${encodeURIComponent(owner)}`);
-    $('run-terms').innerHTML = termRequestRows(requests, href);
-    message('run-terms-message');
-    return requests;
+    return { requests };
   } catch (error) {
-    message('run-terms-message', `Could not load the term clustering runs: ${error.message}`, 'bad');
-    return null;
+    return { error };
   }
+}
+
+export function showTermRequests({ requests, error }, href) {
+  if (error) {
+    message('run-terms-message', `Could not load the term clustering runs: ${error.message}`, 'bad');
+    return;
+  }
+  $('run-terms').innerHTML = termRequestRows(requests, href);
+  message('run-terms-message');
 }

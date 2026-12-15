@@ -47,6 +47,7 @@ from phases_v2.term_clustering.interfaces import (
     InvalidTransition,
     NothingToCluster,
     Parameters,
+    RequestNotFound,
     RequestStore,
     ResourcesTooLow,
     ResultStore,
@@ -128,6 +129,8 @@ class PlanCache:
             plan = self._planner(inputs)
         finally:
             self._planning.release()
+        # A plan is kept from when it was made, not from when it was asked.
+        now = self._clock()
         pinned = replace(key, snapshot=plan.snapshot)
         with self._lock:
             self._kept = {
@@ -236,6 +239,7 @@ class Launcher:
         self._runs = runs
         self._resources = resources
         self._now = now
+        self._submitting = threading.Lock()
 
     def preview(self, inputs: RunInputs) -> Preview:
         """The estimate, and why a start would be refused now. Writes nothing.
@@ -270,7 +274,16 @@ class Launcher:
     def submit(self, inputs: RunInputs) -> Submitted:
         """Record a pending request for the run, or give the existing one.
 
-        Raises the refusal of :meth:`preview` as its exception."""
+        Raises the refusal of :meth:`preview` as its exception. One submit at
+        a time in this process: two starts in the same second (two members,
+        or two tabs) cannot both pass the checks before either is saved. The
+        API is one process; in more than one, the Dagster tag limit still
+        runs the jobs one at a time.
+        """
+        with self._submitting:
+            return self._submit(inputs)
+
+    def _submit(self, inputs: RunInputs) -> Submitted:
         preview = self.preview(inputs)
         if preview.existing is not None:
             return Submitted(preview, preview.existing, created=False)
@@ -427,8 +440,14 @@ def finish(
     run_id: str,
     now: datetime | None = None,
 ) -> ClusteringRequest:
-    """Mark the request succeeded with the run id the job wrote."""
-    request = _unfinished(store, request_id)
+    """Mark the request succeeded with the run id the job wrote.
+
+    A request marked stopped (:func:`expire_stale`) whose job then ends well
+    is marked succeeded too: the run is there.
+    """
+    request = store.get(request_id)
+    if not (request.status == FAILED and request.error == STOPPED_MESSAGE):
+        request = _unfinished(store, request_id)
     updated = replace(
         request,
         status=SUCCEEDED,
@@ -457,6 +476,84 @@ def mark_failed(
     )
     store.save(updated)
     return updated
+
+
+#: What a request shows when its job stopped with no end status.
+STOPPED_MESSAGE = (
+    "This run stopped without an end status, probably because the server was "
+    "redeployed while it ran. Start it again."
+)
+#: What a request shows when its job was cancelled in Dagster.
+CANCELED_MESSAGE = "This run was cancelled in Dagster. Start it again."
+
+#: What :func:`settle` did.
+SETTLED_FAILED = "failed"
+SETTLED_SUCCEEDED = "succeeded"
+SETTLED_IGNORED = "ignored"
+
+
+def settle(
+    store: RequestStore,
+    runs: ResultStore,
+    request_id: str,
+    *,
+    dagster_run_id: str,
+    error: str,
+    now: datetime | None = None,
+) -> str:
+    """Record the end of a job that failed or was cancelled outside the op.
+
+    Only the request's own job may end it: a pending request (its job did not
+    get to start it), or a running one that this job started. A second job
+    for one request (a re-execute copies the tags) fails at :func:`start`;
+    its failure leaves the first job's request alone. When the run row of the
+    request is there and succeeded (the job failed after it wrote it), the
+    request is marked succeeded, not failed.
+    """
+    try:
+        request = store.get(request_id)
+    except RequestNotFound:
+        return SETTLED_IGNORED
+    if request.status not in (PENDING, RUNNING):
+        return SETTLED_IGNORED
+    if request.status == RUNNING and request.dagster_run_id != dagster_run_id:
+        return SETTLED_IGNORED
+    return _close(store, runs, request, error, now)
+
+
+def expire_stale(
+    store: RequestStore,
+    runs: ResultStore,
+    *,
+    now: datetime | None = None,
+) -> list[str]:
+    """End the requests pending or running for longer than
+    :data:`RUNNING_TIMEOUT`: a deploy stops a job with no end status, and
+    no sensor sees it. Returns the ids of the requests it ended."""
+    moment = now or datetime.now(UTC)
+    ended = []
+    for request in store.active():
+        if _fresh(request, moment):
+            continue
+        _close(store, runs, request, STOPPED_MESSAGE, moment)
+        ended.append(request.request_id)
+    return ended
+
+
+def _close(
+    store: RequestStore,
+    runs: ResultStore,
+    request: ClusteringRequest,
+    error: str,
+    now: datetime | None,
+) -> str:
+    run_id = request.planned_run_id
+    row = runs.run(run_id) if run_id else None
+    if row is not None and row.get("status") == SUCCEEDED:
+        finish(store, request.request_id, run_id=run_id, now=now)
+        return SETTLED_SUCCEEDED
+    mark_failed(store, request.request_id, error, now=now)
+    return SETTLED_FAILED
 
 
 def _unfinished(store: RequestStore, request_id: str) -> ClusteringRequest:

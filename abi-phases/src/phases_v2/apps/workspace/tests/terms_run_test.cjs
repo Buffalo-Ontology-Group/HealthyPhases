@@ -230,6 +230,27 @@ test('when the run ends, Terms is told its run id', async () => {
   assert.deepEqual(done, ['terms_written'], 'an ended run is not asked for again');
 });
 
+test('when the run list cannot be read after the run ends, the next poll tries again', async () => {
+  let fail = true;
+  const { $, start, done } = await panel({
+    '/phases_v2/api/terms/estimate': ESTIMATE,
+    'POST /phases_v2/api/terms/requests': { created: true, run_id: 'terms_a', request: REQUEST },
+    '/phases_v2/api/terms/requests/r1': { ...REQUEST, status: 'succeeded', run_id: 'terms_written' },
+  }, () => { if (fail) { fail = false; throw new Error('runs down'); } });
+  await start.estimate();
+  await start.submit();
+  await start.poll();
+  assert.deepEqual(done, ['terms_written']);
+  assert.equal(start.state.request.status, 'pending', 'still followed');
+  assert.equal($('terms-start-open').hidden, true);
+  await start.poll();
+  assert.deepEqual(done, ['terms_written', 'terms_written']);
+  assert.equal(start.state.request.status, 'succeeded');
+  assert.equal($('terms-start-open').href, '#/terms/terms_written');
+  await start.poll();
+  assert.equal(done.length, 2, 'then it stops');
+});
+
 test('a failed run says why', async () => {
   const { $, start } = await panel({
     '/phases_v2/api/terms/estimate': ESTIMATE,
@@ -263,13 +284,18 @@ test('Runs shows the clustering requests under its owner filter', async () => {
   const { href } = await load('router.js');
   const calls = [];
   globalThis.fetch = routeFetch({ '/phases_v2/api/terms/requests': { requests: [REQUEST] } }, calls);
-  const { loadTermRequests } = await load('sections/terms_run.js');
-  await loadTermRequests(href, 'mine');
+  const { loadTermRequests, showTermRequests } = await load('sections/terms_run.js');
+  const mine = await loadTermRequests('mine');
   assert.match(calls[0].url, /\/terms\/requests\?limit=20&owner=mine$/);
+  assert.equal(dom.$('run-terms').innerHTML, '', 'loading alone shows nothing');
+  showTermRequests(mine, href);
   assert.match(dom.$('run-terms').innerHTML, /Cats/);
   globalThis.fetch = routeFetch({ '/phases_v2/api/terms/requests': response({ detail: 'down' }, { ok: false, status: 503 }) });
-  assert.equal(await loadTermRequests(href, 'all'), null);
+  const failed = await loadTermRequests('all');
+  assert.equal(failed.error.message, 'down');
+  showTermRequests(failed, href);
   assert.equal(dom.$('run-terms-message').textContent, 'Could not load the term clustering runs: down');
+  assert.match(dom.$('run-terms').innerHTML, /Cats/, 'the rows shown stay');
 });
 
 test('a price under a cent is not shown as zero', async () => {

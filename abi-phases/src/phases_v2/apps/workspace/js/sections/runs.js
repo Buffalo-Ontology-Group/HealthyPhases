@@ -15,7 +15,7 @@ import {
   requesterLabel, selected, selectValues, shownFor, statusPill, tableHtml,
 } from '../ui.js';
 import { promptLabel } from './prompts.js';
-import { loadTermRequests, termRequestsCardHtml } from './terms_run.js';
+import { loadTermRequests, showTermRequests, termRequestsCardHtml } from './terms_run.js';
 
 const STATUSES = ['pending', 'running', 'succeeded', 'failed'];
 const PUBMED_LOCATION = 'dataset:pubmed:';
@@ -450,12 +450,15 @@ export function create(root, ctx) {
     const latestLoad = () => version === state.requestsVersion;
     state.requestsLoading = true;
     try {
-      const [requests] = await Promise.all([
-        phases(`/requests?limit=100&owner=${state.owner}`).then((answer) => answer.requests),
+      const [runs, terms] = await Promise.all([
+        phases(`/requests?limit=100&owner=${state.owner}`).then((answer) => ({ requests: answer.requests }), (error) => ({ error })),
         // Term clustering requests are a list of their own; a failure shows in their card.
-        loadTermRequests(ctx.href, state.owner),
+        loadTermRequests(state.owner),
       ]);
       if (!latestLoad()) return;
+      showTermRequests(terms, ctx.href);
+      if (runs.error) throw runs.error;
+      const { requests } = runs;
       state.requests = requests;
       renderRequests();
       message('run-requests-message');

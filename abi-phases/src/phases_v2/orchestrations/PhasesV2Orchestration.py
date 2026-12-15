@@ -651,12 +651,21 @@ def build_term_clustering_run_requests(pending) -> list[dg.RunRequest]:
     default_status=dg.DefaultSensorStatus.RUNNING,
 )
 def term_clustering_request_sensor(context: dg.SensorEvaluationContext):
-    from phases_v2.term_clustering.factory import request_store
+    from phases_v2.term_clustering.factory import request_store, result_store
+    from phases_v2.term_clustering.launch import expire_stale
 
     engine = _engine()
     if not engine.services.dataset_available():
         return dg.SkipReason("no dataset service is configured")
-    pending = request_store(engine).pending()
+    requests = request_store(engine)
+    # A deploy stops a job with no end status, and no sensor sees it: end
+    # its request here, so Runs and the Terms form stop showing it running.
+    for request_id in expire_stale(requests, result_store(engine)):
+        context.log.warning(
+            f"term clustering request {request_id} had no end status after "
+            "the timeout; marked stopped"
+        )
+    pending = requests.pending()
     if not pending:
         return dg.SkipReason("no pending term clustering requests")
     context.log.info(f"{len(pending)} pending term clustering request(s)")
@@ -671,19 +680,50 @@ def term_clustering_request_sensor(context: dg.SensorEvaluationContext):
 def term_clustering_failure_sensor(context: dg.RunFailureSensorContext):
     """Mark a clustering request failed when its run fails outside the op
     (the op marks the failures it sees itself)."""
-    request_id = dict(context.dagster_run.tags).get(TERM_REQUEST_TAG)
-    if not request_id:
-        return
-    from phases_v2.term_clustering.factory import request_store
-
-    engine = _engine()
-    if not engine.services.dataset_available():
-        return
-    record_term_failure(
-        request_store(engine),
-        request_id,
+    settle_term_request(
+        context.dagster_run,
         context.failure_event.message or "the run failed",
+        context.log,
     )
+
+
+@dg.run_status_sensor(
+    name="phases_v2_term_clustering_cancel_sensor",
+    run_status=dg.DagsterRunStatus.CANCELED,
+    monitored_jobs=[term_clustering_job],
+    default_status=dg.DefaultSensorStatus.RUNNING,
+)
+def term_clustering_cancel_sensor(context: dg.RunStatusSensorContext):
+    """Mark a clustering request failed when its run is cancelled: the op
+    does not get to record it."""
+    from phases_v2.term_clustering.launch import CANCELED_MESSAGE
+
+    settle_term_request(context.dagster_run, CANCELED_MESSAGE, context.log)
+
+
+def settle_term_request(dagster_run, error: str, log=None, engine=None) -> str:
+    """End the request of a clustering job that failed or was cancelled, if
+    it is that job's request (see ``launch.settle``)."""
+    from phases_v2.term_clustering.launch import SETTLED_IGNORED, settle
+
+    request_id = dict(dagster_run.tags).get(TERM_REQUEST_TAG)
+    if not request_id:
+        return SETTLED_IGNORED
+    from phases_v2.term_clustering.factory import request_store, result_store
+
+    engine = engine or _engine()
+    if not engine.services.dataset_available():
+        return SETTLED_IGNORED
+    done = settle(
+        request_store(engine),
+        result_store(engine),
+        request_id,
+        dagster_run_id=dagster_run.run_id,
+        error=error,
+    )
+    if log is not None:
+        log.info(f"term clustering request {request_id}: {done}")
+    return done
 
 
 class PhasesV2Orchestration(DagsterOrchestration):
@@ -709,6 +749,7 @@ class PhasesV2Orchestration(DagsterOrchestration):
                     collection_schedule_sensor,
                     term_clustering_request_sensor,
                     term_clustering_failure_sensor,
+                    term_clustering_cancel_sensor,
                 ],
             )
         )

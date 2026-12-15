@@ -6,10 +6,11 @@ Every write is an upsert on ``request_id`` through ``RowStore.write_rows``.
 from __future__ import annotations
 
 import json
+from collections.abc import Collection
 from typing import Any
 
 from phases_v2.ports import RowStore
-from phases_v2.sql import literal
+from phases_v2.sql import in_list, literal
 from phases_v2.term_clustering.adapters.secondary.DatasetResultStore import (
     parse_time,
 )
@@ -69,9 +70,21 @@ class DatasetRequestStore:
             "ORDER BY requested_at"
         )
 
-    def recent(self, limit: int = 50) -> list[ClusteringRequest]:
+    def recent(
+        self, limit: int = 50, requested_by: Collection[str | None] | None = None
+    ) -> list[ClusteringRequest]:
+        where = ""
+        if requested_by is not None:
+            # Filter before the limit: "mine" is the caller's latest, not the
+            # caller's among everyone's latest.
+            named = sorted(v for v in requested_by if v is not None)
+            conditions = [f"requested_by IN {in_list(named)}"] if named else []
+            if None in requested_by:
+                conditions.append("requested_by IS NULL")
+            where = "WHERE " + (" OR ".join(conditions) or "FALSE") + " "
         return self._select(
-            f"ORDER BY requested_at DESC NULLS LAST, request_id LIMIT {int(limit)}"
+            f"{where}ORDER BY requested_at DESC NULLS LAST, request_id "
+            f"LIMIT {int(limit)}"
         )
 
     def for_run(self, run_id: str) -> list[ClusteringRequest]:
