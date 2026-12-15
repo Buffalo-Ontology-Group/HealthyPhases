@@ -4,14 +4,19 @@
 // view of a run (overview, map, clusters, relations, noise, baseline, about),
 // and #/terms/<run_id>/clusters/<node>?variant=sentences opens one cluster.
 // From a cluster, each statement links to its paper at its chunk in Results.
+// On a half cluster's page, an expert records a decision (terms_decisions.js);
+// the cluster table shows and filters the decisions, and exports them as CSV.
 //
 // A run's rows never change once it has succeeded, so what was read for a run
 // is kept while the app is open.
 
 import { phases } from '../api.js';
 import {
-  $, emptyRow, esc, fill, formatDate, formatNumber, helpHref, latest, learnMore, message, statusPill,
+  $, action, emptyRow, esc, fill, formatDate, formatNumber, helpHref, latest, learnMore, message, statusPill,
 } from '../ui.js';
+import {
+  DECISION_FILTERS, createDecisionPanel, decisionCardHtml, downloadDecisions,
+} from './terms_decisions.js';
 import { createMap } from './terms_map.js';
 import { createStartPanel, startButtonHtml, startCardHtml } from './terms_run.js';
 import {
@@ -66,14 +71,16 @@ const template = () => `
       <div class="terms-map-wrap"><canvas id="terms-map" tabindex="0" aria-label="Map of the clusters. Use the Clusters tab for the same clusters as a table."></canvas><div id="terms-map-tip" class="viz-tip" hidden></div></div>
       <p id="terms-map-message" class="msg" role="status"></p></section>`)}
   ${view('clusters', `
-    <section class="card"><div class="card-head"><h2>Clusters</h2>${learnMore('terms', 'clusters', 'the cluster table')}</div>
+    <section class="card"><div class="card-head"><h2>Clusters</h2><div class="row">${learnMore('terms', 'clusters', 'the cluster table')}<button id="terms-decisions-export" type="button" class="small">Download decisions (CSV)</button></div></div>
       <form id="terms-cluster-filters" class="row" role="search">
         <label for="terms-q" class="sr-only">Find clusters</label><input id="terms-q" type="search" class="grow" maxlength="200" placeholder="Words, keywords or cluster number">
         <label for="terms-kind" class="inline">Kind</label><select id="terms-kind" class="auto"><option value="">All kinds</option>${Object.entries(KIND_TITLES).map(([k, t]) => `<option value="${k}">${t}</option>`).join('')}</select>
         <label for="terms-level" class="inline">Show</label><select id="terms-level" class="auto"><option value="0">Clusters</option><option value="1">Tree parents, level 1</option><option value="2">Tree parents, level 2</option><option value="all">Clusters and tree parents</option></select>
+        <label for="terms-decision-filter" class="inline">Decision</label><select id="terms-decision-filter" class="auto">${DECISION_FILTERS.map(([value, title]) => `<option value="${value}">${esc(title)}</option>`).join('')}</select>
       </form>
       <p id="terms-clusters-summary" class="msg" role="status"></p>
-      <div class="table-wrap wide-table"><table><caption class="sr-only">Clusters of this run</caption><thead><tr>${sortHead('node', 'Cluster')}${sortHead('size', 'Size')}${sortHead('statements', 'Statements')}${sortHead('papers', 'Papers')}<th scope="col">Kind</th>${sortHead('stability', 'Stability')}<th scope="col">Merged or parent</th></tr></thead><tbody id="terms-clusters"></tbody></table></div>
+      <p id="terms-decisions-message" class="msg" role="status"></p>
+      <div class="table-wrap wide-table"><table><caption class="sr-only">Clusters of this run</caption><thead><tr>${sortHead('node', 'Cluster')}${sortHead('size', 'Size')}${sortHead('statements', 'Statements')}${sortHead('papers', 'Papers')}<th scope="col">Kind</th>${sortHead('stability', 'Stability')}<th scope="col">Merged or parent</th><th scope="col">Decision</th></tr></thead><tbody id="terms-clusters"></tbody></table></div>
     </section>`)}
   ${view('relations', `
     <section class="card"><div class="card-head"><div><h2>Relations</h2><p class="hint">Each statement links the cluster of its X to the cluster of its Y. Strongest first: papers, then statements.</p></div>${learnMore('terms', 'relations', 'relations')}</div>
@@ -107,6 +114,7 @@ const template = () => `
   ${view('cluster', `
     <p><a id="terms-back" href="#/terms">Back to the clusters</a></p>
     <section class="card"><div id="terms-cluster-head"></div><p id="terms-cluster-message" class="msg" role="status"></p></section>
+    ${decisionCardHtml()}
     <div class="grid">
       <section class="card"><h2>Central members</h2><p class="hint">Nearest the centre of the cluster: the best examples of what it means.</p><ol id="terms-central" class="term-central"></ol></section>
       <section class="card"><h2>Relations</h2><div id="terms-cluster-relations"></div></section>
@@ -129,7 +137,7 @@ export function create(root, ctx) {
   const state = {
     active: false, runs: [], latest: null, runId: '', view: 'overview', node: '', variant: 'halves',
     sort: 'papers', descending: true, mapVariant: 'halves', noiseVariant: 'halves', noiseSample: 0,
-    cluster: null, showAllMembers: false, showAllPapers: false, showAllRelations: false, statements: { paperId: '', offset: 0 }, relation: null,
+    cluster: null, decisions: null, showAllMembers: false, showAllPapers: false, showAllRelations: false, statements: { paperId: '', offset: 0 }, relation: null,
   };
   const cache = new Map();
   const guard = latest();
@@ -157,6 +165,11 @@ export function create(root, ctx) {
   const viewHref = (name) => ctx.href('terms', [state.runId, name === 'overview' ? '' : name]);
   const clusterHref = (node, variant = 'halves') => ctx.href('terms', [state.runId, 'clusters', node], variant === 'sentences' ? { variant } : {});
   const halvesLink = (node) => clusterHref(node);
+  const decisionPanel = createDecisionPanel({
+    runPath, clusters: () => get(runPath('/clusters')), link: (node) => clusterHref(node),
+    // The table reads the decisions again after a save.
+    onSaved: () => { state.decisions = null; },
+  });
   const paperHref = (run) => (s) => ctx.href('results', [s.paper_id], { group: `${run.prompt_id}|${run.model_id || ''}`, chunk: s.chunk_id, item: s.item_id });
 
   // ---- Runs ----
@@ -240,17 +253,33 @@ export function create(root, ctx) {
   }
 
   function clusterFilters() {
-    return { q: $('terms-q').value, kind: $('terms-kind').value, level: $('terms-level').value || '0' };
+    return { q: $('terms-q').value, kind: $('terms-kind').value, level: $('terms-level').value || '0', decision: $('terms-decision-filter').value };
   }
 
-  async function renderClusters() {
-    const data = await get(runPath('/clusters'));
-    const shown = sortClusters(filterClusters(data.clusters, clusterFilters()), state.sort, state.descending);
+  // The decisions of the open run, by cluster. They change as experts decide,
+  // so they are read again each time the table is opened and after a save.
+  async function runDecisions(fresh) {
+    const runId = state.runId;
+    if (fresh || !state.decisions || state.decisions.runId !== runId) {
+      try {
+        const data = await phases(runPath('/decisions'));
+        state.decisions = { runId, clusters: data.clusters || {}, error: '' };
+      } catch (error) {
+        state.decisions = { runId, clusters: {}, error: error.message };
+      }
+    }
+    message('terms-decisions-message', state.decisions.error ? `Could not load the decisions: ${state.decisions.error}` : '', 'bad');
+    return state.decisions.clusters;
+  }
+
+  async function renderClusters(fresh = false) {
+    const [data, decisions] = await Promise.all([get(runPath('/clusters')), runDecisions(fresh)]);
+    const shown = sortClusters(filterClusters(data.clusters, clusterFilters(), decisions), state.sort, state.descending);
     const level0 = data.clusters.filter((c) => c.level === 0).length;
     message('terms-clusters-summary', `${count(shown.length, 'row')} shown of ${count(level0, 'cluster')} and ${count(data.clusters.length - level0, 'tree parent')}.`);
     $('terms-clusters').innerHTML = shown.length
-      ? clusterRows(shown, (node) => clusterHref(node)).join('')
-      : emptyRow(7, 'No cluster matches these filters.');
+      ? clusterRows(shown, (node) => clusterHref(node), decisions).join('')
+      : emptyRow(8, 'No cluster matches these filters.');
     for (const key of ['node', 'size', 'statements', 'papers', 'stability']) {
       const head = $(`terms-th-${key}`);
       if (key === state.sort) head.setAttribute('aria-sort', state.descending ? 'descending' : 'ascending');
@@ -447,6 +476,7 @@ export function create(root, ctx) {
     $('terms-back').textContent = variant === 'sentences' ? 'Back to the baseline' : 'Back to the clusters';
     $('terms-cluster-head').innerHTML = '<p class="muted">Loading the cluster...</p>';
     for (const id of ['terms-central', 'terms-cluster-relations', 'terms-members', 'terms-papers', 'terms-statements', 'terms-member-statements']) $(id).replaceChildren();
+    decisionPanel.show(null);
     message('terms-cluster-message');
     try {
       const c = await phases(runPath(`/clusters/${encodeURIComponent(node)}`, { variant: variant === 'halves' ? '' : variant }));
@@ -462,9 +492,11 @@ export function create(root, ctx) {
       renderPapers();
       renderStatements(c.statements);
       $('terms-cluster-title').focus();
+      decisionPanel.show(c);
     } catch (error) {
       if (!guard.is(token)) return;
       state.cluster = null;
+      decisionPanel.show(null);
       $('terms-cluster-head').innerHTML = '<h2 id="terms-cluster-title" tabindex="-1">Cluster unavailable</h2>';
       message('terms-cluster-message', error.status === 404 ? 'This cluster is not in this run. Choose one in Clusters.' : `Could not load this cluster: ${error.message}`, 'bad');
     }
@@ -488,7 +520,7 @@ export function create(root, ctx) {
       return;
     }
     const views = {
-      overview: () => renderOverview(run), map: renderMap, clusters: renderClusters, relations: renderRelations,
+      overview: () => renderOverview(run), map: renderMap, clusters: () => renderClusters(true), relations: renderRelations,
       noise: renderNoise, baseline: renderBaseline, about: () => renderAbout(run),
     };
     await views[state.view]();
@@ -559,9 +591,13 @@ export function create(root, ctx) {
   $('terms-map-variant').addEventListener('change', () => { state.mapVariant = $('terms-map-variant').value; renderMap().catch(report('terms-map-message')); });
   $('terms-map-reset').addEventListener('click', () => map.reset());
   $('terms-cluster-filters').addEventListener('submit', (event) => { event.preventDefault(); renderClusters().catch(report('terms-clusters-summary')); });
-  for (const id of ['terms-q', 'terms-kind', 'terms-level']) {
+  for (const id of ['terms-q', 'terms-kind', 'terms-level', 'terms-decision-filter']) {
     $(id).addEventListener(id === 'terms-q' ? 'input' : 'change', () => renderClusters().catch(report('terms-clusters-summary')));
   }
+  $('terms-decisions-export').addEventListener('click', () => action($('terms-decisions-export'), 'terms-decisions-message', async () => {
+    await downloadDecisions(runPath, state.runId);
+    message('terms-decisions-message', 'The current decisions of this run are downloaded.', 'ok');
+  }));
   $(`terms-view-clusters`).addEventListener('click', (event) => {
     const button = event.target?.closest?.('[data-sort]');
     if (!button) return;
@@ -621,6 +657,6 @@ export function create(root, ctx) {
 
   return {
     show, hide() { state.active = false; }, refresh, state,
-    actions: { loadRuns, renderClusters, renderRelations, renderNoise, renderBaseline, renderMap, showRelation, showMember, loadStatements },
+    actions: { loadRuns, renderClusters, decisionPanel, renderRelations, renderNoise, renderBaseline, renderMap, showRelation, showMember, loadStatements },
   };
 }

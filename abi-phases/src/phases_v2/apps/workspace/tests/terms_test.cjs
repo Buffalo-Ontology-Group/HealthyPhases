@@ -84,6 +84,8 @@ async function terms(routes = {}) {
     [`${BASE}/clusters?variant=sentences`]: { run_id: RUN, variant: 'sentences', clusters: [cluster('C0', { size: 3 })] },
     [`${BASE}/clusters/C0`]: CLUSTER_PAGE,
     [`${BASE}/relations`]: RELATIONS,
+    [`${BASE}/decisions`]: { run_id: RUN, decisions: [], clusters: {} },
+    [`${BASE}/clusters/C0/decisions`]: { run_id: RUN, node: 'C0', current: [], yours: null, summary: null, history: [] },
     ...routes,
   }, calls);
   const { create } = await load('sections/terms.js');
@@ -440,4 +442,172 @@ test('Start a clustering run offers the open run’s collection, and an ended ru
   assert.ok($('terms-run').options.some((o) => o.value === 'terms_new'), 'the new run is offered');
   assert.equal($('terms-run').value, RUN, 'the open run stays open');
   assert.equal(calls.filter((c) => c.url.endsWith('/terms/runs')).length, 2);
+});
+
+// ---- Decisions ----
+
+const DECISION = {
+  decision_id: 'd1', run_id: RUN, node: 'C0', decision: 'term', merge_into: null, merge_into_handle: null,
+  label: 'short <sleep>', definition: 'Less than six hours.', comment: 'Same as <C2>?', decided_at: '2026-12-15T12:00:00+00:00',
+  decided_by_name: 'Ada Expert', decided_by_you: true,
+};
+const BEA = { ...DECISION, decision_id: 'd2', decision: 'merge', merge_into: 'C2', merge_into_handle: 'C2 handle', label: '', definition: '', comment: '', decided_by_name: 'Bea <Expert>', decided_by_you: false };
+const clusterDecisions = (current, history = current) => ({
+  run_id: RUN, node: 'C0', current, yours: current.find((d) => d.decided_by_you) || null, summary: null, history,
+});
+
+test('an expert sees the current decisions on a cluster, with the form filled from their own', async () => {
+  const { $, section, parse } = await terms({
+    [`${BASE}/clusters/C0/decisions`]: clusterDecisions([DECISION, BEA], [DECISION, BEA, { ...DECISION, decision_id: 'd0', decision: 'unsure' }]),
+  });
+  await section.show(parse(`#/terms/${RUN}/clusters/C0`));
+  await settle();
+
+  assert.equal($('terms-decision-card').hidden, false);
+  const current = $('terms-decisions-current').innerHTML;
+  assert.match(current, /<span class="pill ok">Term<\/span> <strong>short &lt;sleep&gt;<\/strong> <span class="muted">· You ·/);
+  assert.match(current, /<span class="term-side">Comment<\/span> Same as &lt;C2&gt;\?/);
+  assert.match(current, /<span class="pill progress">Merge<\/span> into <a href="#\/terms\/terms_a\/clusters\/C2">C2 · C2 handle<\/a> <span class="muted">· Bea &lt;Expert&gt; ·/);
+  assert.equal($('terms-decisions-history-summary').textContent, 'History (3 decisions)');
+  assert.match($('terms-decisions-history').innerHTML, /pill warn">Unsure/);
+  assert.equal($('terms-decision-term').checked, true);
+  assert.equal($('terms-decision-merge').checked, false);
+  assert.notEqual($('terms-decision-merge'), $('terms-decision-merge-into'));
+  assert.equal($('terms-decision-label').value, 'short <sleep>');
+  assert.equal($('terms-decision-definition').value, 'Less than six hours.');
+  assert.equal($('terms-decision-merge-row').hidden, true);
+  // Merge candidates come first, then the other clusters; never the cluster itself.
+  const choices = $('terms-decision-merge-into').innerHTML;
+  assert.ok(choices.indexOf('value="C2"') < choices.indexOf('value="C1"'));
+  assert.match(choices, /C2 · C2 &lt;b&gt;handle&lt;\/b&gt; \(merge candidate\)/);
+  assert.doesNotMatch(choices, /value="C0"|value="L1:0"/);
+});
+
+test('saving a decision sends it and shows it; the table reads the decisions again', async () => {
+  const { $, section, parse, calls } = await terms({
+    [`POST ${BASE}/clusters/C0/decisions`]: () => clusterDecisions([{ ...DECISION, decision: 'merge', merge_into: 'C2', label: 'sleep loss' }]),
+  });
+  await section.show(parse(`#/terms/${RUN}/clusters`));
+  assert.equal(asked(calls, `${RUN}/decisions`).length, 1);
+  await section.show(parse(`#/terms/${RUN}/clusters/C0`));
+  await settle();
+
+  $('terms-decision-merge').checked = true;
+  await fire($('terms-decision-merge'), 'change');
+  assert.equal($('terms-decision-merge-row').hidden, false);
+  $('terms-decision-merge-into').value = 'C2';
+  $('terms-decision-label').value = 'sleep loss';
+  await fire($('terms-decision-form'), 'submit');
+
+  const posted = calls.filter((c) => c.method === 'POST');
+  assert.equal(posted.length, 1);
+  assert.match(posted[0].url, /\/terms\/runs\/terms_a\/clusters\/C0\/decisions$/);
+  assert.deepEqual(posted[0].body, { decision: 'merge', label: 'sleep loss', definition: '', comment: '', merge_into: 'C2' });
+  assert.equal($('terms-decision-message').textContent, 'Decision saved.');
+  assert.match($('terms-decisions-current').innerHTML, /<strong>sleep loss<\/strong>/);
+  assert.equal(section.state.decisions, null);
+  await section.show(parse(`#/terms/${RUN}/clusters`));
+  assert.equal(asked(calls, `${RUN}/decisions`).length, 2);
+});
+
+test('a decision needs a value, and a merge needs its cluster', async () => {
+  const { $, section, parse, calls } = await terms();
+  await section.show(parse(`#/terms/${RUN}/clusters/C0`));
+  await settle();
+
+  await fire($('terms-decision-form'), 'submit');
+  assert.match($('terms-decision-message').textContent, /^Choose a decision/);
+  $('terms-decision-merge').checked = true;
+  $('terms-decision-merge-into').value = '';
+  await fire($('terms-decision-form'), 'submit');
+  assert.equal($('terms-decision-message').textContent, 'Choose the cluster to merge this cluster into.');
+  assert.equal(calls.filter((c) => c.method === 'POST').length, 0);
+  assert.match($('terms-decisions-current').innerHTML, /No expert has decided on this cluster yet/);
+});
+
+test('a refused decision shows the reason from the server', async () => {
+  const { $, section, parse } = await terms({
+    [`POST ${BASE}/clusters/C0/decisions`]: response({ detail: 'label has 201 characters; it takes 200 at most.' }, { ok: false, status: 422 }),
+  });
+  await section.show(parse(`#/terms/${RUN}/clusters/C0`));
+  await settle();
+  $('terms-decision-unsure').checked = true;
+  await fire($('terms-decision-form'), 'submit');
+  assert.equal($('terms-decision-message').textContent, 'label has 201 characters; it takes 200 at most.');
+  assert.equal($('terms-decision-save').disabled, false);
+});
+
+test('a baseline cluster takes no decision', async () => {
+  const { $, section, parse, calls } = await terms({ [`${BASE}/clusters/C0?variant=sentences`]: { ...CLUSTER_PAGE, variant: 'sentences', relations: [] } });
+  await section.show(parse(`#/terms/${RUN}/clusters/C0?variant=sentences`));
+  await settle();
+  assert.equal($('terms-decision-card').hidden, true);
+  assert.equal(asked(calls, '/decisions').length, 0);
+});
+
+test('the cluster table shows each cluster’s decisions and filters by them', async () => {
+  const { $, section, parse } = await terms({
+    [`${BASE}/decisions`]: {
+      run_id: RUN,
+      decisions: [],
+      clusters: {
+        C0: { counts: { term: 2 }, summary: 'term', merge_into: [], yours: 'term' },
+        C1: { counts: { merge: 1, unsure: 1 }, summary: 'mixed', merge_into: ['C0'], yours: 'unsure' },
+      },
+    },
+  });
+  await section.show(parse(`#/terms/${RUN}/clusters`));
+  const rows = () => $('terms-clusters').innerHTML;
+  assert.match(rows(), /<td><span class="pill ok">Term \(2\)<\/span><small>You: Term<\/small><\/td><\/tr>/);
+  assert.match(rows(), /<span class="pill progress">Merge<\/span> into <a href="#\/terms\/terms_a\/clusters\/C0">C0<\/a> <span class="pill warn">Unsure<\/span><small>You: Unsure<\/small>/);
+  assert.match(rows(), /<td><span class="muted">—<\/span><\/td><\/tr>/);
+
+  const filter = async (value) => { $('terms-decision-filter').value = value; await fire($('terms-decision-filter'), 'change'); return rows(); };
+  assert.doesNotMatch(await filter('term'), /C1 ·|C2 ·/);
+  assert.match(rows(), /C0 ·/);
+  assert.match(await filter('unsure'), /C1 ·/);
+  assert.doesNotMatch(rows(), /C0 ·/);
+  assert.match(await filter('mixed'), /^<tr><td><a class="row-link" href="[^"]+">C1 ·/);
+  assert.match(await filter('none'), /C2 ·/);
+  assert.doesNotMatch(rows(), /C0 ·|C1 ·/);
+  assert.match($('terms-clusters-summary').textContent, /^1 row shown/);
+  await filter('not_merge_value');
+  assert.match(rows(), /No cluster matches these filters/);
+});
+
+test('the table still shows when the decisions cannot be read', async () => {
+  const { $, section, parse } = await terms({ [`${BASE}/decisions`]: response({ detail: 'Decisions cannot be read or saved now. Please retry.' }, { ok: false, status: 503 }) });
+  await section.show(parse(`#/terms/${RUN}/clusters`));
+  assert.match($('terms-clusters').innerHTML, /C0 ·/);
+  assert.equal($('terms-decisions-message').textContent, 'Could not load the decisions: Decisions cannot be read or saved now. Please retry.');
+});
+
+test('the decisions of a run download as CSV', async () => {
+  const saved = [];
+  const { $, section, parse, calls } = await terms({
+    [`${BASE}/decisions/export`]: () => response('run_id,cluster\n', { type: 'text/csv; charset=utf-8' }),
+  });
+  globalThis.URL.createObjectURL = () => 'blob:x';
+  globalThis.URL.revokeObjectURL = () => {};
+  globalThis.document.createElement = ((original) => (tag) => { const el = original(tag); if (tag === 'a') saved.push(el); return el; })(globalThis.document.createElement);
+  await section.show(parse(`#/terms/${RUN}/clusters`));
+  await fire($('terms-decisions-export'), 'click');
+
+  assert.equal(asked(calls, '/decisions/export').length, 1);
+  assert.equal(saved.at(-1).download, `healthyphases-term-decisions-${RUN}.csv`);
+  assert.equal($('terms-decisions-message').textContent, 'The current decisions of this run are downloaded.');
+});
+
+test('the decision renderers escape user text and match the filters', async () => {
+  const { decisionCell, matchesDecision, decisionHtml } = await load('sections/terms_decisions.js');
+  assert.equal(matchesDecision(undefined, ''), true);
+  assert.equal(matchesDecision(undefined, 'none'), true);
+  assert.equal(matchesDecision({ counts: { term: 1 }, yours: null }, 'not_mine'), true);
+  assert.equal(matchesDecision({ counts: { term: 1 }, yours: 'term' }, 'not_mine'), false);
+  assert.equal(matchesDecision({ counts: { term: 1 } }, 'unsure'), false);
+  assert.equal(decisionCell(undefined, (n) => n), '<span class="muted">—</span>');
+  const html = decisionHtml({ ...BEA, decided_by_name: null, merge_into: '<x>', merge_into_handle: null, comment: '<script>' }, (n) => `#${n}`);
+  assert.match(html, /into <a href="#&lt;x&gt;">&lt;x&gt;<\/a>/);
+  assert.match(html, /· A member ·/);
+  assert.match(html, /&lt;script&gt;/);
 });

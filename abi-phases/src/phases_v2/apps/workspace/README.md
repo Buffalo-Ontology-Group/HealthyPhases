@@ -25,7 +25,8 @@ workspace/
 │                         # (+ search_render; prompt_try and prompt_versions for Prompts;
 │                         # paper_view for Results; collection_schedules for Collections;
 │                         # terms_render and terms_map, the canvas map, for Terms;
-│                         # terms_run, the start of a clustering run, for Terms and Runs)
+│                         # terms_run, the start of a clustering run, for Terms and Runs;
+│                         # terms_decisions, the experts' decisions and their CSV, for Terms)
 ├── tests/                # node --test suites (*.cjs) and their small DOM stand-in
 ├── manifest_test.py      # catalog, serving and packaging checks
 └── package.json          # marks js/ as ES modules for Node; not used by the browser

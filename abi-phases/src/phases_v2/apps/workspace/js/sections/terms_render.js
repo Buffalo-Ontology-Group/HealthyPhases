@@ -6,6 +6,7 @@
 // page through esc() only.
 
 import { esc, formatNumber, plural } from '../ui.js';
+import { decisionCell, matchesDecision } from './terms_decisions.js';
 
 export const VIEWS = ['overview', 'map', 'clusters', 'relations', 'noise', 'baseline', 'about'];
 export const VIEW_TITLES = {
@@ -189,19 +190,25 @@ export function sortClusters(clusters, key = 'papers', descending = true) {
   return [...clusters].sort((a, b) => level(a, b) || sign * (value(a) - value(b)) || String(a.node).localeCompare(String(b.node), undefined, { numeric: true }));
 }
 
-export function filterClusters(clusters, { q = '', kind = '', level = '0' } = {}) {
+// `decisions` maps a node to its decisions (GET /decisions); `decision` keeps
+// the clusters that match it (see matchesDecision).
+export function filterClusters(clusters, { q = '', kind = '', level = '0', decision = '' } = {}, decisions = {}) {
   const words = q.trim().toLowerCase();
   return clusters.filter((c) => (level === 'all' || String(c.level) === level)
     && (!kind || c.kind === kind)
+    && matchesDecision(decisions[c.node], decision)
     && (!words || [c.node, c.handle, ...(c.keywords || []), c.example || ''].join(' ').toLowerCase().includes(words)));
 }
 
-export function clusterRows(clusters, link) {
+// With `decisions` (a node's decisions, as for filterClusters), each row ends
+// with its Decision cell.
+export function clusterRows(clusters, link, decisions) {
   return clusters.map((c) => `<tr><td><a class="row-link" href="${esc(link(c.node))}">${esc(clusterName(c))}</a>`
     + `${c.example ? `<small>${esc(c.example)}</small>` : ''}</td>`
     + `<td class="num">${formatNumber(c.size)}</td><td class="num">${formatNumber(c.statement_count)}</td><td class="num">${formatNumber(c.paper_count)}</td>`
     + `<td class="nowrap">${esc(KIND_TITLES[c.kind] || c.kind || '—')}</td><td class="num">${esc(percent(c.stability))}</td>`
-    + `<td>${c.level === 0 && c.term && c.term !== c.node ? `merged into <a href="${esc(link(c.term))}">${esc(c.term)}</a>` : (c.level > 0 ? `${plural(c.children.length, 'cluster')}` : '—')}</td></tr>`);
+    + `<td>${c.level === 0 && c.term && c.term !== c.node ? `merged into <a href="${esc(link(c.term))}">${esc(c.term)}</a>` : (c.level > 0 ? `${plural(c.children.length, 'cluster')}` : '—')}</td>`
+    + `${decisions ? `<td>${decisionCell(decisions[c.node], link)}</td>` : ''}</tr>`);
 }
 
 // ---- Relations ----

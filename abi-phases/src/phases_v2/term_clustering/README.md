@@ -196,6 +196,34 @@ The estimate at a pinned snapshot is kept for 10 minutes from when the plan
 was made (`launch.PlanCache`), so the start after an estimate does not read
 the collection again.
 
+## Expert decisions
+
+On a half cluster's page in Terms, an expert records whether the cluster must
+become an ontology term (`decisions.py`, `app/term_decisions.py`, routes in
+`app/adapters/primary/TermDecisionsAPI.py`):
+
+- `POST /phases_v2/api/terms/runs/<run_id>/clusters/<node>/decisions` with
+  `decision` (`term`, `not_term`, `merge` or `unsure`), `merge_into` (with
+  `merge` only: another half cluster or tree parent of the run), `label` (200
+  characters at most), `definition` and `comment` (4,000 each). Any other
+  field is refused (422). The expert is the signed-in member; the ABI API key
+  is no person and records nothing (403). An unknown run or cluster is a 404.
+- `GET …/clusters/<node>/decisions`: the current decision of each expert,
+  the caller's own (`yours`) and the history, newest first.
+- `GET /phases_v2/api/terms/runs/<run_id>/decisions`: the current decisions
+  of the run and, per cluster, the count of each value, the summary (one
+  value, or `mixed`) and the caller's own value, for the cluster table.
+- `GET …/runs/<run_id>/decisions/export`: CSV, one row per current decision,
+  with the cluster's handle, keywords and central members. A cell that a
+  spreadsheet would read as a formula starts with `'`.
+
+Each save adds a row to `term_cluster_decisions`: the latest row of each
+expert on a cluster is the current decision, the earlier rows are its
+history. Decisions name their run and are never copied: a new run has new
+clusters and no decisions. A run that is cleared and made again
+(`ResultStore.clear`) keeps its decisions. Decisions are not sent to
+OntoChimp. The clusters of the baseline (`sentences`) take no decision.
+
 ## Datasets
 
 All in namespace `phases_v2`, written only by upsert (`store.write_rows`).
@@ -207,6 +235,7 @@ All in namespace `phases_v2`, written only by upsert (`store.write_rows`).
 | `term_cluster_members` | distinct half or whole statement, with its cluster (NULL: noise), map x/y, statements and papers | `run_id` + `variant` + `member_id` |
 | `term_cluster_relations` | edge between two half clusters, with its rank, statements and papers | `run_id` + `source` + `target` |
 | `term_cluster_requests` | run started from the app: inputs, snapshot, estimate, planned and written run id, status | `request_id` |
+| `term_cluster_decisions` | saved decision of an expert on a half cluster: value, merge target, label, definition, comment, time | `decision_id` |
 
 `variant` is `halves` or `sentences` (the baseline). A half's `member_id` is
 `identity.term_half_id` of its key; a statement's is its item id. From a
@@ -242,11 +271,13 @@ term_clustering/
 ├── fakes.py           # in-memory ports for the tests
 ├── factory.py         # the real adapters, from the engine's services
 ├── launch.py          # a start from the app: estimate, refusals, requests
+├── decisions.py       # an expert's decision: the checks, the current one per expert
 ├── run.py             # the hand-run script
 └── adapters/secondary/
     ├── DatasetStatementSource.py  # the collection's statements at a pinned snapshot
     ├── DatasetResultStore.py      # the four datasets
     ├── DatasetRequestStore.py     # term_cluster_requests
+    ├── DatasetDecisionStore.py    # term_cluster_decisions
     ├── ProcHostResources.py       # free memory and disk, from Linux
     ├── QdrantVectorReader.py      # vectors back from Qdrant, in batches
     ├── TiktokenCounter.py         # tokens for the estimate
