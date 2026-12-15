@@ -521,13 +521,14 @@ TERM_CLUSTERING_TAG = "phases_v2/term_clustering"
 
 
 class TermClusteringConfig(dg.Config):
-    """One clustering run. Empty fields take the defaults of
+    """One clustering run. Empty or None fields take the defaults of
     ``phases_v2.term_clustering.factory.run_inputs``."""
 
     collection_id: str
     model_id: str = ""
     prompt_id: str = ""
-    min_cluster_size: int = 0
+    chunker_id: str = ""
+    min_cluster_size: int | None = None
     snapshot: int | None = None
     max_cost_usd: float = 20.0
     requested_by: str = ""
@@ -543,10 +544,11 @@ def term_clustering_op(
         config.collection_id,
         model_id=config.model_id or None,
         prompt_id=config.prompt_id or None,
-        min_cluster_size=config.min_cluster_size or None,
+        min_cluster_size=config.min_cluster_size,
         snapshot=config.snapshot,
         max_cost_usd=config.max_cost_usd,
         requested_by=config.requested_by or None,
+        chunker_id=config.chunker_id or None,
     )
     report = run(_engine(), inputs, log=context.log.info)
     context.add_output_metadata(

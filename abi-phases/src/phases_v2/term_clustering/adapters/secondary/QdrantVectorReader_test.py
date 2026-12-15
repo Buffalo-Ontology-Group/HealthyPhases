@@ -65,6 +65,18 @@ def test_vectors_of_another_dimension_are_refused(client):
         QdrantVectorReader(client).read(COLLECTION, ["a"], 4)
 
 
+def test_present_says_which_ids_have_a_vector_without_reading_them(client, monkeypatch):
+    monkeypatch.setattr(module, "PRESENT_BATCH", 1)
+
+    found = QdrantVectorReader(client).present(COLLECTION, ["b", "missing", "a"])
+
+    assert found.tolist() == [True, False, True]
+    assert QdrantVectorReader(client).present("phases_v2_nothing", ["a"]).tolist() == [
+        False
+    ]
+    assert QdrantVectorReader(client).present(COLLECTION, []).shape == (0,)
+
+
 class FlakyClient:
     def __init__(self, errors):
         self.errors = list(errors)
@@ -75,6 +87,7 @@ class FlakyClient:
 
     def retrieve(self, collection_name, ids, with_vectors, with_payload):
         self.calls += 1
+        self.with_vectors = with_vectors
         if self.errors:
             raise self.errors.pop(0)
         return [
@@ -103,3 +116,19 @@ def test_a_read_that_keeps_failing_or_fails_otherwise_raises():
     with pytest.raises(RuntimeError, match="bad request"):
         QdrantVectorReader(client, sleep=lambda s: None).read("c", ["x"], 2)
     assert client.calls == 1
+
+
+def test_a_presence_check_that_got_no_response_is_sent_again_and_reads_no_vector():
+    client = FlakyClient([ResponseHandlingException(OSError("closed"))])
+
+    found = QdrantVectorReader(client, sleep=lambda s: None).present("c", ["x"])
+
+    assert client.calls == 2 and client.with_vectors is False
+    assert found.tolist() == [True]
+
+
+def test_a_presence_check_that_fails_otherwise_raises():
+    client = FlakyClient([RuntimeError("bad request")])
+
+    with pytest.raises(RuntimeError, match="bad request"):
+        QdrantVectorReader(client, sleep=lambda s: None).present("c", ["x"])

@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any
 from phases_v2.term_clustering import domain
 from phases_v2.term_clustering.interfaces import (
     CONDITIONAL_PROMPT,
+    DEFAULT_CHUNKER,
     DEFAULT_MAX_COST_USD,
     Parameters,
     RunInputs,
@@ -40,17 +41,20 @@ def run_inputs(
     snapshot: int | None = None,
     max_cost_usd: float | None = None,
     requested_by: str | None = None,
+    chunker_id: str | None = None,
 ) -> RunInputs:
-    """A run's inputs; what is not given takes the default: the coverage
-    default model, the current conditional prompt, the default parameters."""
+    """A run's inputs; what is not given (None or empty) takes the default:
+    the coverage default model, the current conditional prompt, the declared
+    chunker, the default parameters. A given ``min_cluster_size`` is checked,
+    even 0."""
     from phases_v2.coverage.interfaces import DEFAULT_MODEL
 
     if not collection_id:
         raise ValueError("Give the collection to cluster.")
     parameters = (
-        Parameters(min_cluster_size=min_cluster_size)
-        if min_cluster_size
-        else Parameters()
+        Parameters()
+        if min_cluster_size is None
+        else Parameters(min_cluster_size=min_cluster_size)
     )
     return RunInputs(
         collection_id=collection_id,
@@ -60,11 +64,25 @@ def run_inputs(
         snapshot=snapshot,
         max_cost_usd=DEFAULT_MAX_COST_USD if max_cost_usd is None else max_cost_usd,
         requested_by=requested_by or None,
+        chunker_id=chunker_id or DEFAULT_CHUNKER,
     )
 
 
+def _vector_store(engine) -> Any:
+    from naas_abi_core.services.vector_store.adapters.QdrantAdapter import (
+        QdrantAdapter,
+    )
+
+    vector_store = engine.services.vector_store
+    if not isinstance(vector_store.adapter, QdrantAdapter):
+        raise TypeError("Term clustering reads its vectors back from Qdrant.")
+    vector_store.initialize()
+    return vector_store
+
+
 def _reading_ports(engine) -> dict[str, Any]:
-    """What a plan needs: no vector store and no embedding."""
+    """What a plan needs: it reads which statements have a vector, but
+    embeds nothing and writes nothing."""
     from phases_v2.coverage.adapters.secondary.DatasetCoverageReader import (
         PinnedDataset,
     )
@@ -79,10 +97,14 @@ def _reading_ports(engine) -> dict[str, Any]:
     from phases_v2.term_clustering.adapters.secondary.DatasetStatementSource import (
         DatasetStatementSource,
     )
+    from phases_v2.term_clustering.adapters.secondary.QdrantVectorReader import (
+        QdrantVectorReader,
+    )
     from phases_v2.term_clustering.adapters.secondary.TiktokenCounter import (
         TiktokenCounter,
     )
 
+    vector_store = _vector_store(engine)
     dataset = engine.services.dataset
     live = DatasetRowStore(dataset)
     return dict(
@@ -95,38 +117,28 @@ def _reading_ports(engine) -> dict[str, Any]:
         counter=TiktokenCounter(),
         # The ledger records the present, so it is not pinned.
         ledger=DatasetProjectionLedger(live),
-        store=DatasetResultStore(live),
+        store=DatasetResultStore(live, dataset),
+        reader=QdrantVectorReader(vector_store.adapter.client),
     )
 
 
 def _ports(engine, configuration=None) -> dict[str, Any]:
-    from naas_abi_core.services.vector_store.adapters.QdrantAdapter import (
-        QdrantAdapter,
-    )
-
     from phases_v2.projection.adapters.secondary.VectorStoreSink import (
         VectorStoreSink,
     )
     from phases_v2.projection.embedding_factory import embedder_for
-    from phases_v2.term_clustering.adapters.secondary.QdrantVectorReader import (
-        QdrantVectorReader,
-    )
     from phases_v2.term_clustering.adapters.secondary.UmapHdbscan import UmapHdbscan
 
-    vector_store = engine.services.vector_store
-    if not isinstance(vector_store.adapter, QdrantAdapter):
-        raise TypeError("Term clustering reads its vectors back from Qdrant.")
-    vector_store.initialize()
     return _reading_ports(engine) | dict(
         embedder=embedder_for(engine, configuration=configuration),
-        sink=VectorStoreSink(vector_store),
-        reader=QdrantVectorReader(vector_store.adapter.client),
+        sink=VectorStoreSink(_vector_store(engine)),
         clusterer=UmapHdbscan(),
     )
 
 
 def plan(engine, inputs: RunInputs) -> domain.Plan:
-    """What a run would read and cost. Writes nothing and calls no provider."""
+    """What a run would read and cost. Writes nothing and calls no provider;
+    it reads from Qdrant which statements have a vector."""
     return domain.plan_run(inputs, **_reading_ports(engine))
 
 

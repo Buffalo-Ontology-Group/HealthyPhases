@@ -383,6 +383,9 @@ TERM_CLUSTER_RUNS = _spec(
         # Halves embedded by this run, their tokens and their price.
         ("embedding", "json"),
         ("cost_usd", "double"),
+        # Only statements of chunks cut by this chunker are read. Added after
+        # the table existed: see ``store.ADDED_COLUMNS``.
+        ("chunker_id", "string"),
     ),
     primary_key=("run_id",),
 )

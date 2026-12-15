@@ -8,7 +8,8 @@ storage, which has no snapshot.
 
 The resolved documents map to this module's papers by content hash; their
 statements are the items of succeeded extractions with the model and prompt
-version asked for. Nothing here writes: the store is pinned, which refuses
+version asked for, from chunks cut by the chunker asked for: a paper chunked a
+second way and extracted again would otherwise count two times. Nothing here writes: the store is pinned, which refuses
 writes.
 """
 
@@ -44,6 +45,7 @@ class DatasetStatementSource:
         collection_id: str,
         model_id: str,
         prompt_id: str,
+        chunker_id: str,
         snapshot: int | None,
     ) -> Selection:
         from phases_v2.app.app_resources import AppResources, ResourceNotFound
@@ -86,12 +88,15 @@ class DatasetStatementSource:
             }
         )
         paper_ids = self._paper_ids(pinned, hashes)
-        statements = self._statements(pinned, paper_ids, model_id, prompt_id)
+        statements = self._statements(
+            pinned, paper_ids, model_id, prompt_id, chunker_id
+        )
         return Selection(
             snapshot=snapshot,
             collection_id=collection_id,
             model_id=model_id,
             prompt_id=prompt_id,
+            chunker_id=chunker_id,
             collection_papers=len(resolution.papers),
             ingested_papers=len(paper_ids),
             statements=statements,
@@ -112,7 +117,11 @@ class DatasetStatementSource:
 
     @staticmethod
     def _statements(
-        rows: RowStore, paper_ids: list[str], model_id: str, prompt_id: str
+        rows: RowStore,
+        paper_ids: list[str],
+        model_id: str,
+        prompt_id: str,
+        chunker_id: str,
     ) -> list[Statement]:
         out: list[Statement] = []
         for batch in batches(paper_ids):
@@ -122,6 +131,8 @@ class DatasetStatementSource:
                     "SELECT ei.item_id, ei.paper_id, ei.chunk_id, ei.text "  # nosec B608 - values go through sql.literal
                     "FROM extracted_items ei JOIN extractions e "
                     "ON e.extraction_id = ei.extraction_id AND e.status = 'succeeded' "
+                    "JOIN chunks c ON c.chunk_id = ei.chunk_id "
+                    f"AND c.chunker_id = {literal(chunker_id)} "
                     f"WHERE ei.prompt_id = {literal(prompt_id)} "
                     f"AND e.model_id = {literal(model_id)} "
                     f"AND ei.paper_id IN {in_list(list(batch))}"

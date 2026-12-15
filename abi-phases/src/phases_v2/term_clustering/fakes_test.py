@@ -22,8 +22,8 @@ def test_the_source_reads_at_the_snapshot_asked_or_the_current_one():
         [Statement("i2", "p1", "c", "b"), Statement("i1", "p2", "c", "a")], snapshot=5
     )
 
-    assert source.select("c", "m", "p", None).snapshot == 5
-    selection = source.select("c", "m", "p", 3)
+    assert source.select("c", "m", "p", "k", None).snapshot == 5
+    selection = source.select("c", "m", "p", "k", 3)
     assert selection.snapshot == 3
     assert [s.item_id for s in selection.statements] == ["i1", "i2"]
     assert selection.ingested_papers == 2
@@ -31,7 +31,7 @@ def test_the_source_reads_at_the_snapshot_asked_or_the_current_one():
 
 def test_the_source_can_refuse():
     with pytest.raises(SelectionError):
-        FakeStatementSource([], error="nope").select("c", "m", "p", None)
+        FakeStatementSource([], error="nope").select("c", "m", "p", "k", None)
 
 
 def test_the_counter_counts_words():
@@ -87,3 +87,30 @@ def test_the_result_store_upserts_on_the_real_keys():
     assert store.rows.count("term_cluster_runs") == 1
     with pytest.raises(KeyError):
         store.write_members([{"run_id": "r", "surprise": 1}])
+
+
+def test_the_vector_store_says_which_ids_it_holds_and_can_lose_them():
+    store = FakeVectorStore()
+    store.put("c", {"x": [1.0], "y": [2.0]})
+
+    assert store.present("c", ["x", "y", "z"]).tolist() == [True, True, False]
+    store.lose("c", ["x"])
+    assert store.present("c", ["x", "y"]).tolist() == [False, True]
+    assert store.present("missing", ["x"]).tolist() == [False]
+
+
+def test_the_result_store_clears_one_run_and_keeps_its_run_row():
+    store = FakeResultStore()
+    store.write_run({"run_id": "r", "status": "running"})
+    for run_id in ("r", "s"):
+        store.write_clusters([{"run_id": run_id, "variant": "halves", "node": "C0"}])
+        store.write_members([{"run_id": run_id, "variant": "halves", "member_id": "h"}])
+        store.write_relations([{"run_id": run_id, "source": "C0", "target": "C1"}])
+
+    store.clear("r")
+
+    for name in ("term_clusters", "term_cluster_members", "term_cluster_relations"):
+        assert [row["run_id"] for row in store.rows.rows(name)] == ["s"]
+    assert store.run("r") is not None
+    with pytest.raises(KeyError):
+        store.rows.delete_rows("term_clusters", "surprise", ["r"])

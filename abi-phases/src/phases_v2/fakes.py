@@ -11,9 +11,7 @@ from typing import Any
 
 from phases_v2.datasets.schemas import DATASETS
 
-_KEYS: dict[str, tuple[str, ...]] = {
-    spec.name: spec.primary_key for spec in DATASETS
-}
+_KEYS: dict[str, tuple[str, ...]] = {spec.name: spec.primary_key for spec in DATASETS}
 _COLUMNS: dict[str, tuple[str, ...]] = {
     spec.name: tuple(column.name for column in spec.columns) for spec in DATASETS
 }
@@ -68,6 +66,20 @@ class InMemoryRowStore:
 
     def rows(self, name: str) -> list[dict[str, Any]]:
         return list(self._tables[name].values())
+
+    def delete_rows(self, name: str, column: str, values: list[Any]) -> int:
+        """Like ``datasets.store.delete_rows``: drop the rows whose ``column``
+        is one of ``values``. Returns how many went."""
+        if column not in _COLUMNS[name]:
+            raise KeyError(f"{name} has no column {column!r}")
+        table = self._tables[name]
+        gone = [key for key, row in table.items() if row[column] in set(values)]
+        for key in gone:
+            del table[key]
+        if gone:
+            self.writes.append(name)
+            self._version += 1
+        return len(gone)
 
     def count(self, name: str) -> int:
         return len(self._tables[name])

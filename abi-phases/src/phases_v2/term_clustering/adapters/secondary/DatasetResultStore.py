@@ -1,7 +1,9 @@
 """The term clustering datasets, as the run's :class:`ResultStore`.
 
 Every write goes through ``RowStore.write_rows``, so it is an upsert on the
-dataset's primary key: a run written again writes over its own rows.
+dataset's primary key. An upsert cannot remove the rows of an earlier attempt
+that the new one does not write again, so a run clears its clusters, members
+and relations first, through ``datasets.store.delete_rows``.
 """
 
 from __future__ import annotations
@@ -20,8 +22,11 @@ WRITE_BATCH = 20_000
 
 
 class DatasetResultStore:
-    def __init__(self, rows: RowStore):
+    def __init__(self, rows: RowStore, dataset: Any):
+        """``rows`` reads and writes; ``dataset`` is the dataset service that
+        ``rows`` writes to, which deletes."""
         self._rows = rows
+        self._dataset = dataset
 
     def run(self, run_id: str) -> dict[str, Any] | None:
         found = self._rows.query(
@@ -31,6 +36,12 @@ class DatasetResultStore:
 
     def write_run(self, row: dict[str, Any]) -> None:
         self._rows.write_rows(RUNS, [row])
+
+    def clear(self, run_id: str) -> None:
+        from phases_v2.datasets.store import delete_rows
+
+        for name in (CLUSTERS, MEMBERS, RELATIONS):
+            delete_rows(self._dataset, name, "run_id", [run_id])
 
     def write_clusters(self, rows: list[dict[str, Any]]) -> None:
         self._write(CLUSTERS, rows)

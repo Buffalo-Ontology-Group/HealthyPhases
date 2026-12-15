@@ -101,17 +101,22 @@ def test_a_half_is_named_by_its_text_only():
 
 
 def test_a_clustering_run_changes_with_any_input():
-    base = ("c1", "m1", "p1", {"min_cluster_size": 40}, "s1")
+    base = ("c1", "m1", "p1", "k1", {"min_cluster_size": 40}, "s1", "b1")
     run = identity.term_clustering_run_id(*base)
 
     assert run == identity.term_clustering_run_id(*base)
     assert run.startswith("terms_")
-    for index, other in enumerate(("c2", "m2", "p2", {"min_cluster_size": 25}, "s2")):
+    others = ("c2", "m2", "p2", "k2", {"min_cluster_size": 25}, "s2", "b2")
+    for index, other in enumerate(others):
         changed = list(base)
         changed[index] = other
         assert identity.term_clustering_run_id(*changed) != run
 
 
 def test_a_clustering_run_does_not_depend_on_parameter_order():
-    one = identity.term_clustering_run_id("c", "m", "p", {"a": 1, "b": 2}, "s")
-    assert one == identity.term_clustering_run_id("c", "m", "p", {"b": 2, "a": 1}, "s")
+    one = identity.term_clustering_run_id(
+        "c", "m", "p", "k", {"a": 1, "b": 2}, "s", "b"
+    )
+    assert one == identity.term_clustering_run_id(
+        "c", "m", "p", "k", {"b": 2, "a": 1}, "s", "b"
+    )

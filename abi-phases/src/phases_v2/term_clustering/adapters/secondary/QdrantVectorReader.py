@@ -25,6 +25,8 @@ from phases_v2.projection.adapters.secondary.VectorStoreSink import (
 logger = logging.getLogger(__name__)
 
 READ_BATCH = 256
+#: Ids per existence check: no vector comes back, so a batch can be larger.
+PRESENT_BATCH = 2048
 READ_ATTEMPTS = 3
 
 
@@ -59,13 +61,27 @@ class QdrantVectorReader:
                 found[row] = True
         return matrix, found
 
-    def _retrieve(self, collection: str, points: list[str]) -> list[Any]:
+    def present(self, collection: str, ids: list[str]) -> np.ndarray:
+        found = np.zeros(len(ids), dtype=bool)
+        if not ids or not self._client.collection_exists(collection):
+            return found
+        row_of = {point_id(collection, doc_id): i for i, doc_id in enumerate(ids)}
+        points = list(row_of)
+        for start in range(0, len(points), PRESENT_BATCH):
+            batch = points[start : start + PRESENT_BATCH]
+            for point in self._retrieve(collection, batch, with_vectors=False):
+                found[row_of[str(point.id)]] = True
+        return found
+
+    def _retrieve(
+        self, collection: str, points: list[str], *, with_vectors: bool = True
+    ) -> list[Any]:
         for attempt in range(1, READ_ATTEMPTS + 1):
             try:
                 return self._client.retrieve(
                     collection_name=collection,
                     ids=points,
-                    with_vectors=True,
+                    with_vectors=with_vectors,
                     with_payload=False,
                 )
             except Exception as error:

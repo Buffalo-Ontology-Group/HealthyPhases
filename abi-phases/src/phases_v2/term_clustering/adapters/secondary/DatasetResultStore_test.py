@@ -86,7 +86,7 @@ RELATION = {
 
 
 @pytest.fixture
-def rows(tmp_path):
+def dataset(tmp_path):
     dataset = DatasetService(
         adapter=DatasetSecondaryAdapterDuckLake(
             catalog=f"sqlite:{tmp_path / 'catalog.sqlite'}",
@@ -94,6 +94,11 @@ def rows(tmp_path):
         )
     )
     ensure_datasets(dataset)
+    return dataset
+
+
+@pytest.fixture
+def rows(dataset):
     return DatasetRowStore(dataset)
 
 
@@ -101,8 +106,8 @@ def _count(rows, name):
     return rows.query(f"SELECT count(*) AS n FROM {name}")[0]["n"]  # nosec B608
 
 
-def test_a_run_is_written_and_read_back(rows):
-    store = DatasetResultStore(rows)
+def test_a_run_is_written_and_read_back(rows, dataset):
+    store = DatasetResultStore(rows, dataset)
 
     assert store.run("terms_1") is None
     store.write_run(RUN)
@@ -118,9 +123,9 @@ def test_a_run_is_written_and_read_back(rows):
     assert _count(rows, "term_cluster_runs") == 1
 
 
-def test_results_written_two_times_are_one_set_of_rows(rows, monkeypatch):
+def test_results_written_two_times_are_one_set_of_rows(rows, dataset, monkeypatch):
     monkeypatch.setattr(module, "WRITE_BATCH", 2)
-    store = DatasetResultStore(rows)
+    store = DatasetResultStore(rows, dataset)
     members = [_member(i) for i in range(5)]
 
     for _ in range(2):
@@ -146,12 +151,39 @@ def test_results_written_two_times_are_one_set_of_rows(rows, monkeypatch):
     assert relation["statement_ids"] == ["i1", "i2"] and relation["self_loop"] is False
 
 
-def test_a_row_with_an_unknown_column_is_refused(rows):
+def test_a_row_with_an_unknown_column_is_refused(rows, dataset):
     with pytest.raises(KeyError, match="no column"):
-        DatasetResultStore(rows).write_members([_member(1) | {"surprise": 1}])
+        DatasetResultStore(rows, dataset).write_members([_member(1) | {"surprise": 1}])
     assert _count(rows, "term_cluster_members") == 0
 
 
-def test_nothing_to_write_writes_nothing(rows):
-    DatasetResultStore(rows).write_relations([])
+def test_nothing_to_write_writes_nothing(rows, dataset):
+    DatasetResultStore(rows, dataset).write_relations([])
     assert _count(rows, "term_cluster_relations") == 0
+
+
+def test_clear_deletes_one_run_and_keeps_the_others_and_the_run_row(rows, dataset):
+    store = DatasetResultStore(rows, dataset)
+    other = {"run_id": "terms_2"}
+    store.write_run(RUN)
+    store.write_clusters([CLUSTER, CLUSTER | other])
+    store.write_members([_member(1), _member(1) | other])
+    store.write_relations([RELATION, RELATION | other])
+
+    store.clear("terms_1")
+    store.clear("terms_unknown")
+
+    for name in ("term_clusters", "term_cluster_members", "term_cluster_relations"):
+        assert [r["run_id"] for r in rows.query(f"SELECT run_id FROM {name}")] == [  # nosec B608
+            "terms_2"
+        ]
+    assert store.run("terms_1")["status"] == "running"
+
+
+def test_clear_through_a_dataset_that_fails_raises(rows, dataset):
+    class Broken:
+        def query(self, *args, **kwargs):
+            raise RuntimeError("catalog is gone")
+
+    with pytest.raises(RuntimeError, match="catalog is gone"):
+        DatasetResultStore(rows, Broken()).clear("terms_1")

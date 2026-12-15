@@ -36,8 +36,8 @@ class FakeStatementSource:
         self.error = error
         self.calls: list[tuple] = []
 
-    def select(self, collection_id, model_id, prompt_id, snapshot):
-        self.calls.append((collection_id, model_id, prompt_id, snapshot))
+    def select(self, collection_id, model_id, prompt_id, chunker_id, snapshot):
+        self.calls.append((collection_id, model_id, prompt_id, chunker_id, snapshot))
         if self.error:
             raise SelectionError(self.error)
         papers = len({s.paper_id for s in self.statements})
@@ -46,6 +46,7 @@ class FakeStatementSource:
             collection_id=collection_id,
             model_id=model_id,
             prompt_id=prompt_id,
+            chunker_id=chunker_id,
             collection_papers=self.collection_papers or papers,
             ingested_papers=papers,
             statements=sorted(self.statements, key=lambda s: s.item_id),
@@ -118,6 +119,15 @@ class FakeVectorStore:
                 found[i] = True
         return matrix, found
 
+    def present(self, collection, ids):
+        stored = self.collections.get(collection, {})
+        return np.array([doc_id in stored for doc_id in ids], dtype=bool)
+
+    def lose(self, name: str, ids) -> None:
+        """Forget stored vectors, as a lost or restored collection would."""
+        for doc_id in ids:
+            self.collections.get(name, {}).pop(doc_id, None)
+
     def count(self, name: str) -> int:
         return len(self.collections.get(name, {}))
 
@@ -184,6 +194,10 @@ class FakeResultStore:
 
     def write_run(self, row: dict[str, Any]) -> None:
         self.rows.write_rows("term_cluster_runs", [row])
+
+    def clear(self, run_id: str) -> None:
+        for name in ("term_clusters", "term_cluster_members", "term_cluster_relations"):
+            self.rows.delete_rows(name, "run_id", [run_id])
 
     def write_clusters(self, rows: list[dict[str, Any]]) -> None:
         self.rows.write_rows("term_clusters", rows)

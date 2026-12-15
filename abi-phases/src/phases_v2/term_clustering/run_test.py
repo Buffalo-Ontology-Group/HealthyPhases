@@ -4,11 +4,15 @@ from __future__ import annotations
 
 import io
 import json
+from datetime import UTC, datetime
+
+import pytest
 
 from phases_v2.term_clustering import domain, run
 from phases_v2.term_clustering.interfaces import (
     CostAboveLimit,
     Estimate,
+    RunInProgress,
     RunInputs,
     SelectionError,
 )
@@ -24,6 +28,8 @@ class Factory:
 
     def run_inputs(self, collection_id, **given):
         self.calls.append(("inputs", collection_id, given))
+        if given["min_cluster_size"] == 0:
+            raise ValueError("min_cluster_size must be 2 or more")
         return RunInputs(
             collection_id, given["model_id"] or "m", given["prompt_id"] or "p"
         )
@@ -70,7 +76,7 @@ def test_flags_reach_the_inputs():
         [
             "--collection", "c", "--min-cluster-size", "25", "--snapshot", "9",
             "--model", "m2", "--prompt-id", "p2", "--max-cost", "1.5",
-            "--requested-by", "u", "--estimate",
+            "--requested-by", "u", "--chunker", "k2", "--estimate",
         ],
         factory,
     )  # fmt: skip
@@ -84,6 +90,7 @@ def test_flags_reach_the_inputs():
         "snapshot": 9,
         "max_cost_usd": 1.5,
         "requested_by": "u",
+        "chunker_id": "k2",
     }
 
 
@@ -132,3 +139,21 @@ def test_the_module_configuration_reaches_the_run_and_the_sweep():
         "config",
         "config",
     ]
+
+
+def test_a_bad_flag_exits_2_but_an_error_of_the_run_is_raised():
+    factory = Factory(ValueError("the embedder gives 4 dimensions"))
+
+    code, _, err = _main(["--collection", "c", "--min-cluster-size", "0"], factory)
+    assert code == 2 and "2 or more" in err
+
+    with pytest.raises(ValueError, match="4 dimensions"):
+        _main(["--collection", "c"], factory)
+
+
+def test_a_run_still_in_progress_exits_4():
+    running = RunInProgress("terms_x", datetime(2026, 12, 15, 11, 0, tzinfo=UTC))
+
+    code, _, err = _main(["--collection", "c"], Factory(running))
+
+    assert code == 4 and "terms_x" in err and "Wait for it" in err
