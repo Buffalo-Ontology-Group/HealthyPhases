@@ -1,0 +1,115 @@
+"""The hand-run script, on a fake factory."""
+
+from __future__ import annotations
+
+import io
+import json
+
+from phases_v2.term_clustering import domain, run
+from phases_v2.term_clustering.interfaces import (
+    CostAboveLimit,
+    Estimate,
+    RunInputs,
+    SelectionError,
+)
+
+ESTIMATE = Estimate(10, 4, 6, 60, 0.0001, 20.0)
+PLAN = domain.Plan("terms_x", 7, 3, 3, 12, 1, 3, 5, 10, ESTIMATE, None)
+
+
+class Factory:
+    def __init__(self, error=None):
+        self.error = error
+        self.calls = []
+
+    def run_inputs(self, collection_id, **given):
+        self.calls.append(("inputs", collection_id, given))
+        return RunInputs(
+            collection_id, given["model_id"] or "m", given["prompt_id"] or "p"
+        )
+
+    def plan(self, engine, inputs):
+        self.calls.append(("plan", engine))
+        if self.error:
+            raise self.error
+        return PLAN
+
+    def sweep(self, engine, inputs, sizes, log):
+        self.calls.append(("sweep", sizes))
+        log("sweeping")
+        return PLAN, [{"min_cluster_size": s, "clusters": 1} for s in sizes]
+
+    def run(self, engine, inputs, log):
+        self.calls.append(("run", inputs))
+        if self.error:
+            raise self.error
+        return domain.RunReport("terms_x", "succeeded", True, PLAN, {"halves": 10}, 6)
+
+
+def _main(argv, factory):
+    out, err = io.StringIO(), io.StringIO()
+    code = run.main(argv, engine="engine", factory=factory, out=out, err=err)
+    return code, out.getvalue(), err.getvalue()
+
+
+def test_the_estimate_prints_the_plan_and_runs_nothing():
+    factory = Factory()
+
+    code, out, _ = _main(["--", "--collection", "solitude", "--estimate"], factory)
+
+    assert code == 0
+    assert "run terms_x at snapshot 7" in out
+    assert "to embed 6 halves, 60 tokens" in out
+    assert [c[0] for c in factory.calls] == ["inputs", "plan"]
+
+
+def test_flags_reach_the_inputs():
+    factory = Factory()
+
+    _main(
+        [
+            "--collection", "c", "--min-cluster-size", "25", "--snapshot", "9",
+            "--model", "m2", "--prompt-id", "p2", "--max-cost", "1.5",
+            "--requested-by", "u", "--estimate",
+        ],
+        factory,
+    )  # fmt: skip
+
+    _, collection, given = factory.calls[0]
+    assert collection == "c"
+    assert given == {
+        "model_id": "m2",
+        "prompt_id": "p2",
+        "min_cluster_size": 25,
+        "snapshot": 9,
+        "max_cost_usd": 1.5,
+        "requested_by": "u",
+    }
+
+
+def test_a_sweep_prints_each_size_as_json():
+    code, out, err = _main(
+        ["--collection", "c", "--sweep", "25", "40", "--json"], Factory()
+    )
+
+    assert code == 0 and "sweeping" in err
+    result = json.loads(out)
+    assert [r["min_cluster_size"] for r in result["sweep"]] == [25, 40]
+    assert result["plan"]["run_id"] == "terms_x"
+
+
+def test_a_run_prints_its_status_and_counts():
+    code, out, _ = _main(["--collection", "c"], Factory())
+
+    assert code == 0
+    assert "status succeeded; written: True; embedded 6" in out
+    assert '"halves": 10' in out
+
+
+def test_a_refused_selection_exits_2_and_a_cost_above_the_limit_exits_3():
+    code, _, err = _main(["--collection", "c"], Factory(SelectionError("not found")))
+    assert code == 2 and "not found" in err
+
+    above = CostAboveLimit(Estimate(10, 0, 10, 10**9, 130.0, 20.0))
+    code, _, err = _main(["--collection", "c"], Factory(above))
+    assert code == 3 and "USD 130.00" in err

@@ -1,0 +1,142 @@
+"""Wiring for term clustering: the real adapters, from the engine's services.
+
+Statements are read at one pinned snapshot; the embedder, the vector sink and
+the ledger are the projection's own; results go to the module's datasets.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Iterable
+from typing import Any
+
+from phases_v2.term_clustering import domain
+from phases_v2.term_clustering.interfaces import (
+    CONDITIONAL_PROMPT,
+    DEFAULT_MAX_COST_USD,
+    Parameters,
+    RunInputs,
+)
+
+
+def current_conditional_prompt() -> str:
+    """The prompt id a new conditional statement extraction uses."""
+    from phases_v2.prompts.templates import current_prompts
+
+    for prompt in current_prompts():
+        if prompt.name == CONDITIONAL_PROMPT:
+            return prompt.prompt_id
+    raise LookupError(f"No prompt named {CONDITIONAL_PROMPT!r} is declared.")
+
+
+def run_inputs(
+    collection_id: str,
+    *,
+    model_id: str | None = None,
+    prompt_id: str | None = None,
+    min_cluster_size: int | None = None,
+    snapshot: int | None = None,
+    max_cost_usd: float | None = None,
+    requested_by: str | None = None,
+) -> RunInputs:
+    """A run's inputs; what is not given takes the default: the coverage
+    default model, the current conditional prompt, the default parameters."""
+    from phases_v2.coverage.interfaces import DEFAULT_MODEL
+
+    if not collection_id:
+        raise ValueError("Give the collection to cluster.")
+    parameters = (
+        Parameters(min_cluster_size=min_cluster_size)
+        if min_cluster_size
+        else Parameters()
+    )
+    return RunInputs(
+        collection_id=collection_id,
+        model_id=model_id or DEFAULT_MODEL,
+        prompt_id=prompt_id or current_conditional_prompt(),
+        parameters=parameters,
+        snapshot=snapshot,
+        max_cost_usd=DEFAULT_MAX_COST_USD if max_cost_usd is None else max_cost_usd,
+        requested_by=requested_by or None,
+    )
+
+
+def _reading_ports(engine) -> dict[str, Any]:
+    """What a plan needs: no vector store and no embedding."""
+    from phases_v2.coverage.adapters.secondary.DatasetCoverageReader import (
+        PinnedDataset,
+    )
+    from phases_v2.datasets.row_store import DatasetRowStore
+    from phases_v2.papers.adapters.secondary.PdfTextRenderer import PdfTextRenderer
+    from phases_v2.projection.adapters.secondary.DatasetProjectionLedger import (
+        DatasetProjectionLedger,
+    )
+    from phases_v2.term_clustering.adapters.secondary.DatasetResultStore import (
+        DatasetResultStore,
+    )
+    from phases_v2.term_clustering.adapters.secondary.DatasetStatementSource import (
+        DatasetStatementSource,
+    )
+    from phases_v2.term_clustering.adapters.secondary.TiktokenCounter import (
+        TiktokenCounter,
+    )
+
+    dataset = engine.services.dataset
+    live = DatasetRowStore(dataset)
+    return dict(
+        source=DatasetStatementSource(
+            live,
+            pinned_dataset=lambda snapshot: PinnedDataset(dataset, snapshot),
+            storage=engine.services.object_storage,
+            supported=PdfTextRenderer().handles,
+        ),
+        counter=TiktokenCounter(),
+        # The ledger records the present, so it is not pinned.
+        ledger=DatasetProjectionLedger(live),
+        store=DatasetResultStore(live),
+    )
+
+
+def _ports(engine) -> dict[str, Any]:
+    from naas_abi_core.services.vector_store.adapters.QdrantAdapter import (
+        QdrantAdapter,
+    )
+
+    from phases_v2.projection.adapters.secondary.VectorStoreSink import (
+        VectorStoreSink,
+    )
+    from phases_v2.projection.embedding_factory import embedder_for
+    from phases_v2.term_clustering.adapters.secondary.QdrantVectorReader import (
+        QdrantVectorReader,
+    )
+    from phases_v2.term_clustering.adapters.secondary.UmapHdbscan import UmapHdbscan
+
+    vector_store = engine.services.vector_store
+    if not isinstance(vector_store.adapter, QdrantAdapter):
+        raise TypeError("Term clustering reads its vectors back from Qdrant.")
+    vector_store.initialize()
+    return _reading_ports(engine) | dict(
+        embedder=embedder_for(engine),
+        sink=VectorStoreSink(vector_store),
+        reader=QdrantVectorReader(vector_store.adapter.client),
+        clusterer=UmapHdbscan(),
+    )
+
+
+def plan(engine, inputs: RunInputs) -> domain.Plan:
+    """What a run would read and cost. Writes nothing and calls no provider."""
+    return domain.plan_run(inputs, **_reading_ports(engine))
+
+
+def run(
+    engine, inputs: RunInputs, log: Callable[[str], None] = print
+) -> domain.RunReport:
+    return domain.run_clustering(inputs, log=log, **_ports(engine))
+
+
+def sweep(
+    engine,
+    inputs: RunInputs,
+    sizes: Iterable[int],
+    log: Callable[[str], None] = print,
+) -> tuple[domain.Plan, list[dict[str, Any]]]:
+    return domain.sweep(inputs, sizes, log=log, **_ports(engine))

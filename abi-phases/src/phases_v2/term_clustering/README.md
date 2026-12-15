@@ -1,0 +1,187 @@
+# Term clustering
+
+Question: do the conditional statements of a collection ("If X, then Y.") form
+clusters dense enough to be named as terms, and do those clusters relate to
+each other? This package answers it inside phases_v2 and keeps the answer in
+datasets, for the Terms section of the HealthyPhases app.
+
+It replaces the offline scripts of `scripts/term_clustering/` (#738). Their
+pure logic is in `domain.py` now, and their results are below.
+
+## Method
+
+Every item of the `conditional_statement` prompt has the same form, so the
+phrasing is constant and only the meaning separates the points.
+
+1. **Select.** The succeeded statements of one collection, one model and one
+   prompt version, read at one pinned DuckLake snapshot. The collection
+   resolves to papers as a collection run does (saved PubMed searches, folders,
+   single papers), and the papers map to phases_v2 papers by content hash.
+2. **Split.** Each statement is cut at the last ", then" into its antecedent X
+   and its consequent Y (`domain.split_sentence`). A made-up example: "If
+   people sleep less, then they feel tired." gives X = "people sleep less" and
+   Y = "they feel tired". Statements not in the form are counted and left out.
+3. **Halves.** The halves are made distinct on a normalised key (case, spacing
+   and the final period folded). Each distinct half keeps how often it is an
+   antecedent and a consequent, and its statements and papers.
+4. **Embed.** Each distinct half is embedded one time with
+   `text-embedding-3-large` (3,072 dimensions, the model of the corpus vectors)
+   through the projection's embedder, into the Qdrant collection
+   `phases_v2_term_halves`. The `projections` dataset (target
+   `vector_term_halves`) is the ledger, so a half is never embedded two times,
+   in any run. Before any call the run counts the tokens (tiktoken) and stops
+   when the price is above its limit (USD 20 by default).
+5. **Cluster.** L2-normalise; UMAP to 10 dimensions (cosine, 15 neighbours,
+   `min_dist` 0); HDBSCAN (excess of mass). HDBSCAN does not force a point into
+   a cluster: "no term applies yet" shows as noise, not as a bad cluster. A
+   2-D UMAP (`min_dist` 0.1) gives the map.
+6. **Describe.** Keywords are class-based TF-IDF (one document per cluster, the
+   prompt's hedges removed); the handle is the top keywords. Central members
+   are the members nearest the centroid in the original space.
+7. **Relations.** Halves are nodes and statements are edges: each statement
+   whose two halves are clustered is an edge from the antecedent's cluster to
+   the consequent's. Edges count statements and distinct papers, and rank by
+   papers, then statements. Self-loops (both halves in one cluster) are kept
+   and marked.
+8. **Merges and tree.** Clusters whose centroids are at cosine 0.90 or more are
+   one term (closed under transitivity). Average linkage over the merged
+   centroids, cut at cosine distances 0.25 and 0.40, gives parents that group
+   two or more terms. Both come from geometry only: they are proposals for a
+   reviewer, not is-a judgements.
+9. **Kind.** A cluster is `methodological` when at least half of its members
+   use words about how a study was done (model fit, regression, reliability,
+   interviews), else `measurement` when half use words about instruments and
+   scores, else `domain`. It is a word-list flag for review.
+10. **Stability.** UMAP is random, so the run clusters again with seeds 1 and
+    2. Each pair of seeds is scored on the points both clustered: the majority
+    mapping in both directions and the adjusted Rand index. Each cluster gets
+    the share of its members that the other seeds keep together, and each
+    member the number of seeds that cluster it.
+11. **Baseline.** The whole statements are clustered the same way, with the
+    vectors search already has (`phases_v2_extracted_items`). Statements with
+    no vector yet are counted and left out.
+
+Cluster size counts paraphrases and repeated phrasings; the distinct papers
+are the real support. Consequents often keep a pronoun subject ("they ..."), so
+consequent clusters group by predicate and the subject is in the antecedent.
+
+## Run it
+
+The script, on the deployment, from `abi-phases/`:
+
+```sh
+# What the run reads and costs; writes nothing.
+uv run abi run script src/phases_v2/term_clustering/run.py -- \
+    --collection <collection id> --estimate
+
+# Choose min_cluster_size: embed what is missing, cluster at each size,
+# print the counts. Writes no result.
+uv run abi run script src/phases_v2/term_clustering/run.py -- \
+    --collection <collection id> --sweep 25 40 60 100
+
+# The run. --snapshot pins the read (default: the current snapshot).
+uv run abi run script src/phases_v2/term_clustering/run.py -- \
+    --collection <collection id> --min-cluster-size 40
+```
+
+Add `--json` for JSON, `--model` and `--prompt-id` for another selection (the
+defaults are the coverage default model and the current conditional prompt
+version), and `--max-cost` for another limit. Exit codes: 0 done, 2 a bad flag
+or a collection that cannot be read, 3 above the cost limit.
+
+The Dagster job `phases_v2_term_clustering` does the same run, with the
+`TermClusteringConfig` fields (`collection_id`, and optionally `model_id`,
+`prompt_id`, `min_cluster_size`, `snapshot`, `max_cost_usd`,
+`requested_by`). Its tag `phases_v2/term_clustering` has a limit of 1 in
+`.deploy/docker/dagster/dagster.yaml`, so the queue starts one clustering run
+at a time.
+
+## One run, one id
+
+A run's id comes from the collection, the model, the prompt version, the
+parameters and the sha256 of the statements it read (item id and text). The
+snapshot fixes what is read; a later snapshot that holds the same statements
+gives the same id. When a run with the id has succeeded, a new call writes
+nothing and embeds nothing. A failed run is marked `failed` with its error; a
+new call with the same inputs runs it again and writes over its own rows.
+
+`domain.plan_run` (the script's `--estimate`) gives the id, the counts and the
+estimate before anything is written, for a caller that must show the cost
+first.
+
+## Datasets
+
+All in namespace `phases_v2`, written only by upsert (`store.write_rows`).
+
+| Dataset | One row per | Key |
+|---|---|---|
+| `term_cluster_runs` | run: inputs, snapshot, parameters, status, counts, embedding cost | `run_id` |
+| `term_clusters` | cluster (`C<label>`, level 0) or tree parent (`L<level>:<n>`) of a variant | `run_id` + `variant` + `node` |
+| `term_cluster_members` | distinct half or whole statement, with its cluster (NULL: noise), map x/y, statements and papers | `run_id` + `variant` + `member_id` |
+| `term_cluster_relations` | edge between two half clusters, with its rank, statements and papers | `run_id` + `source` + `target` |
+
+`variant` is `halves` or `sentences` (the baseline). A half's `member_id` is
+`identity.term_half_id` of its key; a statement's is its item id. From a
+member, `statement_ids` lead to `extracted_items` (and so to chunks), and
+`paper_ids` to `papers`. A level-0 cluster names its merged `term` and its tree
+`parent`; a parent lists its level-0 `children`.
+
+`counts` in a run holds the selection (`collection_papers`,
+`ingested_papers`, `statements`, `unparsed`, `papers`, `chunks`, `halves`,
+`antecedents`, `consequents`) and, per variant under `variants`, the clusters,
+the clustered share, the paper spread, the kinds and the stability; for
+`halves` also the relations, the merges and the tree.
+
+## Resources
+
+Measured on 64,000 points of 3,072 dimensions with 4 threads (2026-12-15): one
+UMAP fit takes about 5 minutes (UMAP with a seed runs on one thread), HDBSCAN
+about one minute, and the process stays under 2 GB during UMAP. A run makes 8
+fits (3 seeds and the map, for both variants): about 45 minutes. The halves'
+vectors take about 800 MB in Qdrant.
+
+## Layout
+
+```
+term_clustering/
+├── interfaces.py      # parameters, inputs, value types and the ports
+├── domain.py          # split, halves, keywords, relations, merges, tree, kind, stability; the run
+├── fakes.py           # in-memory ports for the tests
+├── factory.py         # the real adapters, from the engine's services
+├── run.py             # the hand-run script
+└── adapters/secondary/
+    ├── DatasetStatementSource.py  # the collection's statements at a pinned snapshot
+    ├── DatasetResultStore.py      # the four datasets
+    ├── QdrantVectorReader.py      # vectors back from Qdrant, in batches
+    ├── TiktokenCounter.py         # tokens for the estimate
+    └── UmapHdbscan.py             # the numerics
+```
+
+Each file has its `_test.py`. `make test-terms` runs them.
+
+## Results
+
+### Earlier results, from the offline scripts (#738)
+
+**Full corpus (2026-11-12).** 46,426 conditionals of the current prompt
+version and the default model, from 293 papers; 82,072 distinct halves
+(USD 0.15 to embed). `min_cluster_size` 40, chosen from 15, 25, 40, 60 and
+100: from 15 to 40 the single-paper clusters fell from 128 to 19 while the
+clustered share stayed at 68%; from 60 up, HDBSCAN selected parent clusters
+and two blobs of 6,272 and 4,221 halves took in the central topic and most of
+the method talk.
+
+| variant | points | clusters | clustered | papers per cluster: 1 / 2 / 3-5 / 6+ |
+|---|---|---|---|---|
+| sentences | 46,426 | 266 | 77% | 27 / 21 / 68 / 150 |
+| halves | 82,072 | 331 | 68% | 19 / 23 / 62 / 227 |
+
+Merges at 0.90 absorbed 3 clusters (328 terms: 306 domain, 15 methodological,
+7 measurement); the tree had 58 level-1 and 52 level-2 parents; 552 edges
+between two terms had 2 or more papers. Over seeds 42, 1 and 2 the majority
+mapping was 97 to 99% and the adjusted Rand index 0.93 to 0.98; 62% of the
+halves were clustered at every seed.
+
+**26 papers (2026-09-24).** The first study, with two models: 9,414
+conditionals, 162 sentence clusters (76% clustered) and 195 half clusters
+(70%) at `min_cluster_size` 15.
