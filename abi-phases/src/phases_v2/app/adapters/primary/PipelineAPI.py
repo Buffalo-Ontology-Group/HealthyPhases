@@ -31,8 +31,7 @@ from naas_abi_core.apps.api.abi_api_key_auth import (
 )
 from starlette.concurrency import run_in_threadpool
 
-from phases_v2.app.adapters.primary import TermsAPI
-from phases_v2.app.adapters.primary import TermRunsAPI
+from phases_v2.app.adapters.primary import TermRunsAPI, TermsAPI
 from phases_v2.app.adapters.primary.SearchAPI import csv_document
 from phases_v2.app.contracts.pipeline_validation import validate_message
 from phases_v2.app.pipeline_management import MAX_UPLOAD_BYTES, ManagementUnavailable

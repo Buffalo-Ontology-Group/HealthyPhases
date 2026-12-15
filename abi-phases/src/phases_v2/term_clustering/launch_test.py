@@ -36,12 +36,19 @@ from phases_v2.term_clustering.interfaces import (
     Statement,
 )
 from phases_v2.term_clustering.launch import (
+    CANCELED_MESSAGE,
     GIB,
+    SETTLED_FAILED,
+    SETTLED_IGNORED,
+    SETTLED_SUCCEEDED,
+    STOPPED_MESSAGE,
     Launcher,
     PlanCache,
+    expire_stale,
     finish,
     mark_failed,
     needs,
+    settle,
     start,
 )
 
@@ -358,6 +365,24 @@ def test_a_plan_at_the_current_snapshot_is_always_made_again():
     assert len(world.planned) == 2
 
 
+def test_a_plan_is_kept_from_when_it_was_made():
+    world = World()
+    clock = [0.0]
+
+    def slow_planner(inputs):
+        clock[0] += 90.0  # the plan takes 90 s
+        return world.planner(inputs)
+
+    cache = PlanCache(slow_planner, seconds=600, clock=lambda: clock[0])
+    pinned = replace(INPUTS, snapshot=None)
+    cache(pinned)
+    clock[0] = 90.0 + 590.0
+
+    cache(replace(INPUTS, snapshot=7))
+
+    assert len(world.planned) == 1, "kept 600 s from the end of the plan"
+
+
 def test_the_cache_keeps_a_bounded_number_of_plans():
     world = World()
     cache = PlanCache(world.planner, seconds=60, entries=2, clock=lambda: 0.0)
@@ -395,6 +420,188 @@ def test_a_request_is_started_once_and_ends_once():
     with pytest.raises(InvalidTransition):
         finish(world.requests, request.request_id, run_id="terms_a")
     assert world.requests.get(request.request_id).status == FAILED
+
+
+# ---- a job that ends without recording it ----------------------------------
+
+
+def _started(world, dagster_run_id="dg-1"):
+    request = world.launcher.submit(INPUTS).request
+    start(
+        world.requests, request.request_id, dagster_run_id=dagster_run_id, now=world.now
+    )
+    return request.request_id
+
+
+def test_a_failed_job_marks_its_own_request_failed():
+    world = World()
+    request_id = _started(world)
+
+    done = settle(
+        world.requests, world.runs, request_id, dagster_run_id="dg-1", error="OOM"
+    )
+
+    assert done == SETTLED_FAILED
+    request = world.requests.get(request_id)
+    assert request.status == FAILED and request.error == "OOM"
+
+
+def test_a_job_that_failed_before_it_started_its_request_marks_it_failed():
+    world = World()
+    request_id = world.launcher.submit(INPUTS).request.request_id
+
+    done = settle(
+        world.requests, world.runs, request_id, dagster_run_id="dg-1", error="x"
+    )
+
+    assert done == SETTLED_FAILED and world.requests.get(request_id).status == FAILED
+
+
+def test_a_second_job_for_a_request_does_not_fail_the_first_job_s_request():
+    # A re-execute in Dagster copies the tags: the second job fails at start,
+    # while the first one still runs and later ends well.
+    world = World()
+    request_id = _started(world, "dg-1")
+    with pytest.raises(InvalidTransition):
+        start(world.requests, request_id, dagster_run_id="dg-2")
+
+    done = settle(
+        world.requests, world.runs, request_id, dagster_run_id="dg-2", error="taken"
+    )
+
+    assert done == SETTLED_IGNORED
+    assert world.requests.get(request_id).status == RUNNING
+    finished = finish(world.requests, request_id, run_id="terms_a")
+    assert finished.status == SUCCEEDED
+
+
+def test_a_job_that_failed_after_its_run_succeeded_marks_the_request_succeeded():
+    # The run row was written, then the request could not be: the run is
+    # there, so the request is not failed.
+    world = World()
+    request_id = _started(world)
+    world.run_row("terms_a", SUCCEEDED, NOW)
+
+    done = settle(
+        world.requests, world.runs, request_id, dagster_run_id="dg-1", error="IO"
+    )
+
+    assert done == SETTLED_SUCCEEDED
+    request = world.requests.get(request_id)
+    assert request.status == SUCCEEDED and request.run_id == "terms_a"
+    assert request.error is None
+
+
+def test_an_ended_or_unknown_request_is_left_alone():
+    world = World()
+    request_id = _started(world)
+    finish(world.requests, request_id, run_id="terms_a")
+
+    for wanted in (request_id, "nowhere"):
+        done = settle(
+            world.requests, world.runs, wanted, dagster_run_id="dg-1", error="x"
+        )
+        assert done == SETTLED_IGNORED
+    assert world.requests.get(request_id).status == SUCCEEDED
+
+
+def test_a_cancelled_job_says_so():
+    world = World()
+    request_id = _started(world)
+
+    settle(
+        world.requests,
+        world.runs,
+        request_id,
+        dagster_run_id="dg-1",
+        error=CANCELED_MESSAGE,
+    )
+
+    assert world.requests.get(request_id).error == CANCELED_MESSAGE
+
+
+def test_requests_with_no_end_status_after_the_timeout_are_marked_stopped():
+    world = World()
+    running = _started(world)
+    pending = replace(
+        world.requests.get(running),
+        request_id="other",
+        status=PENDING,
+        dagster_run_id=None,
+        started_at=None,
+        requested_at=NOW + timedelta(minutes=1),
+    )
+    world.requests.save(pending)
+    later = NOW + timedelta(hours=2, seconds=30)
+
+    ended = expire_stale(world.requests, world.runs, now=later)
+
+    # The running one started at NOW is stale; the pending one, recorded a
+    # minute later, is not yet.
+    assert ended == [running]
+    request = world.requests.get(running)
+    assert request.status == FAILED and request.error == STOPPED_MESSAGE
+    assert world.requests.get(pending.request_id).status == PENDING
+    assert expire_stale(world.requests, world.runs, now=later) == []
+
+
+def test_a_stale_request_whose_run_succeeded_is_marked_succeeded():
+    world = World()
+    request_id = _started(world)
+    world.run_row("terms_a", SUCCEEDED, NOW)
+
+    expire_stale(world.requests, world.runs, now=NOW + timedelta(hours=3))
+
+    assert world.requests.get(request_id).status == SUCCEEDED
+
+
+def test_a_job_marked_stopped_that_then_ends_well_is_marked_succeeded():
+    world = World()
+    request_id = _started(world)
+    expire_stale(world.requests, world.runs, now=NOW + timedelta(hours=3))
+
+    done = finish(world.requests, request_id, run_id="terms_a")
+
+    assert done.status == SUCCEEDED and done.run_id == "terms_a"
+    # A succeeded request ends there.
+    with pytest.raises(InvalidTransition):
+        mark_failed(world.requests, request_id, "late")
+
+
+def test_two_starts_at_the_same_time_record_one_request():
+    import threading
+
+    world = World()
+    inside, go = threading.Event(), threading.Event()
+    planner = world.launcher._planner
+
+    def slow(inputs):
+        if not inside.is_set():
+            inside.set()
+            assert go.wait(5)
+        return planner(inputs)
+
+    world.launcher._planner = slow
+    results = []
+
+    def submit():
+        results.append(world.launcher.submit(INPUTS))
+
+    first = threading.Thread(target=submit)
+    first.start()
+    assert inside.wait(5)
+    second = threading.Thread(target=submit)
+    second.start()
+    second.join(0.3)
+    # The second start waits for the first to be saved.
+    assert second.is_alive() and len(world.planned) == 0
+    go.set()
+    first.join(5)
+    second.join(5)
+
+    assert sorted(r.created for r in results) == [False, True]
+    assert len(world.requests.requests) == 1
+    assert results[0].request.request_id == results[1].request.request_id
 
 
 def test_one_plan_is_made_at_a_time():

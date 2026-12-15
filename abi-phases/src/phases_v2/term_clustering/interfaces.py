@@ -7,6 +7,7 @@ counts tokens, reduces and clusters points, and keeps the results.
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta
 from typing import Any, Protocol
@@ -320,8 +321,12 @@ class RequestStore(Protocol):
         """Requests that are pending or running, oldest first."""
         ...
 
-    def recent(self, limit: int = 50) -> list[ClusteringRequest]:
-        """The latest requests, newest first."""
+    def recent(
+        self, limit: int = 50, requested_by: Collection[str | None] | None = None
+    ) -> list[ClusteringRequest]:
+        """The latest requests, newest first. With ``requested_by``, only the
+        requests of those requesters (None: no requester), before the
+        limit."""
         ...
 
     def for_run(self, run_id: str) -> list[ClusteringRequest]:

@@ -100,6 +100,23 @@ def test_pending_active_and_recent_keep_their_order(store):
     assert [r.request_id for r in store.recent(1)] == ["new"]
 
 
+def test_recent_keeps_the_requesters_asked_for_before_the_limit(store):
+    for minute in range(5):
+        store.save(_request(f"other{minute}", 10 + minute, requested_by="user-2"))
+    store.save(_request("mine", 0, requested_by="user-1"))
+    store.save(_request("by-email", 1, requested_by="one@example.org"))
+    store.save(_request("by-key", 2, requested_by=None))
+
+    # The caller's own are older than the limit of everyone's latest.
+    assert [r.request_id for r in store.recent(2)] == ["other4", "other3"]
+    mine = store.recent(2, requested_by={"user-1", "one@example.org"})
+    assert [r.request_id for r in mine] == ["by-email", "mine"]
+    assert [r.request_id for r in store.recent(5, requested_by={None})] == ["by-key"]
+    assert store.recent(5, requested_by=set()) == []
+    # A requester is data, not SQL.
+    assert store.recent(5, requested_by={"x' OR '1'='1"}) == []
+
+
 def test_the_requests_of_a_run_are_found_by_planned_or_written_id(store):
     store.save(_request("planned", 0))
     store.save(_request("written", 1, planned_run_id="terms_x", run_id="terms_a"))

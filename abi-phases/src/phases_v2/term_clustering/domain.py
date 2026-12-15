@@ -840,6 +840,18 @@ class Plan:
     sentences_with_vector: int = 0
     #: Halves the ledger holds but Qdrant lost; the estimate counts them.
     halves_lost: int = 0
+    #: The part of the estimate for the halves the ledger lacks, without the
+    #: lost ones; None when no half is lost (it is then the whole estimate).
+    missing: Estimate | None = None
+
+    @property
+    def missing_estimate(self) -> Estimate:
+        """What embedding the halves the ledger lacks costs.
+
+        The run embeds these first; the lost halves come after, with their own
+        estimate, so the run counts each half one time.
+        """
+        return self.missing if self.missing is not None else self.estimate
 
 
 @dataclass
@@ -933,6 +945,13 @@ def _prepare(
         existing_status=existing["status"] if existing else None,
         sentences_with_vector=len(with_vector),
         halves_lost=len(lost),
+        missing=(
+            _estimate(
+                [h.text for h in missing], len(halves), counter, inputs.max_cost_usd
+            )
+            if lost
+            else None
+        ),
     )
     return _Prepared(plan, selection, conditionals, halves, existing, with_vector)
 
@@ -1202,7 +1221,10 @@ def run_clustering(
             dimension=p.embedding_dimension,
         )
         log(f"embedded {embedded} halves")
-        spent = plan.estimate.usd if embedded else 0.0
+        # Only the missing halves were embedded here; the lost ones come
+        # next, with their own estimate, within what the limit leaves.
+        first = plan.missing_estimate
+        spent = first.usd if embedded else 0.0
         points, again = halves_points(
             halves,
             reader=reader,
@@ -1218,7 +1240,7 @@ def run_clustering(
             "halves": plan.halves,
             "embedded": embedded,
             "embedded_again": again.to_embed if again else 0,
-            "tokens": (plan.estimate.tokens if embedded else 0)
+            "tokens": (first.tokens if embedded else 0)
             + (again.tokens if again else 0),
             "usd": round(spent + (again.usd if again else 0.0), 6),
         }
@@ -1326,7 +1348,7 @@ def sweep(
         sink=sink,
         counter=counter,
         dimension=p.embedding_dimension,
-        max_usd=inputs.max_cost_usd - (plan.estimate.usd if embedded else 0.0),
+        max_usd=inputs.max_cost_usd - (plan.missing_estimate.usd if embedded else 0.0),
         log=log,
     )
     unit = normalise(points.vectors)

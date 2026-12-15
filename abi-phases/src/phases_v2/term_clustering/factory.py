@@ -175,23 +175,29 @@ def request_store(engine) -> Any:
     return DatasetRequestStore(DatasetRowStore(engine.services.dataset))
 
 
-def launcher(engine, *, disk_path: str = ".") -> Any:
-    """What the app starts runs with: plans kept for the start after their
-    estimate, the request and run datasets, and this machine's free memory
-    and disk (``disk_path`` is on the disk the datasets and vectors use)."""
+def result_store(engine) -> Any:
+    """The term clustering result datasets, for reads (the run rows)."""
     from phases_v2.datasets.row_store import DatasetRowStore
     from phases_v2.term_clustering.adapters.secondary.DatasetResultStore import (
         DatasetResultStore,
     )
+
+    dataset = engine.services.dataset
+    return DatasetResultStore(DatasetRowStore(dataset), dataset)
+
+
+def launcher(engine, *, disk_path: str = ".") -> Any:
+    """What the app starts runs with: plans kept for the start after their
+    estimate, the request and run datasets, and this machine's free memory
+    and disk (``disk_path`` is on the disk the datasets and vectors use)."""
     from phases_v2.term_clustering.adapters.secondary.ProcHostResources import (
         ProcHostResources,
     )
     from phases_v2.term_clustering.launch import Launcher, PlanCache
 
-    dataset = engine.services.dataset
     return Launcher(
         PlanCache(lambda inputs: plan(engine, inputs)),
         request_store(engine),
-        DatasetResultStore(DatasetRowStore(dataset), dataset),
+        result_store(engine),
         ProcHostResources(disk_path),
     )

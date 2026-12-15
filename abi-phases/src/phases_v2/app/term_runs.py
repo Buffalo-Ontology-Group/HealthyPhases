@@ -13,6 +13,7 @@ requester is always the caller, never a field of the request.
 
 from __future__ import annotations
 
+import re
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
@@ -28,7 +29,6 @@ from phases_v2.ownership import (
     NotAllowed,
     check_filter,
     creation_refusal,
-    is_mine,
     requester_view,
 )
 from phases_v2.ports import RowStore
@@ -174,10 +174,12 @@ class TermRuns:
     ) -> list[dict[str, Any]]:
         """The latest requests, newest first; ``owner="mine"`` keeps the
         caller's own."""
-        mine = check_filter(owner) != EVERYONE
-        found = self._ready_store().recent(limit)
-        if mine:
-            found = [r for r in found if is_mine(actor, r.requested_by)]
+        store = self._ready_store()
+        if check_filter(owner) == EVERYONE:
+            found = store.recent(limit)
+        else:
+            # Filtered in the query, before the limit, as for run requests.
+            found = store.recent(limit, requested_by=actor.identities())
         names = self._collection_names()
         people = self._users.names()
         return [self._json(r, actor, names, people) for r in found]
@@ -249,7 +251,7 @@ def _whole(values: dict[str, Any], name: str) -> int | None:
         raise ValueError(f"{name} must be a whole number.")
     if isinstance(value, int):
         return value
-    if isinstance(value, str) and value.strip().lstrip("-").isdigit():
+    if isinstance(value, str) and re.fullmatch(r"-?[0-9]+", value.strip()):
         return int(value.strip())
     raise ValueError(f"{name} must be a whole number.")
 
