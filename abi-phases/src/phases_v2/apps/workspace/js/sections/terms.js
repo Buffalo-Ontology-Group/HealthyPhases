@@ -131,6 +131,10 @@ export function create(root, ctx) {
   };
   const cache = new Map();
   const guard = latest();
+  // A later click wins: an earlier answer that comes late is dropped.
+  const statementsGuard = latest();
+  const memberGuard = latest();
+  const noiseGuard = latest();
   const map = createMap($('terms-map'), $('terms-map-tip'), {
     onOpen: (node) => ctx.navigate(clusterHref(node, state.mapVariant)),
     describe: (info) => (info
@@ -138,7 +142,8 @@ export function create(root, ctx) {
       : 'Noise: no cluster took this point'),
   });
 
-  // A succeeded run's rows never change: each answer is read one time.
+  // A succeeded run's rows never change: each answer is read one time. The
+  // detail of a run that has not succeeded is read again each time (render).
   function get(path) {
     if (!cache.has(path)) cache.set(path, phases(path).catch((error) => { cache.delete(path); throw error; }));
     return cache.get(path);
@@ -263,9 +268,12 @@ export function create(root, ctx) {
   }
 
   async function renderNoise() {
+    const token = noiseGuard.next();
+    memberGuard.next();
     const variant = state.noiseVariant;
     $('terms-noise-variant').value = variant;
     const data = await phases(runPath('/noise', { variant: variant === 'halves' ? '' : variant, sample: state.noiseSample || '' }));
+    if (!noiseGuard.is(token)) return;
     message('terms-noise-summary', `${count(data.members.length, 'point')} picked from ${formatNumber(data.total)} that no cluster took.`);
     $('terms-noise').innerHTML = data.members.length
       ? memberRows(data.members, { noise: true }).join('')
@@ -333,7 +341,8 @@ export function create(root, ctx) {
     if (c.variant !== 'halves') return '<p class="muted">Relations link half clusters only.</p>';
     if (!c.relations.length) return '<p class="muted">No statement links this cluster to another one.</p>';
     const line = (r) => {
-      const outgoing = r.source === c.node;
+      // A tree parent's relations come from its leaf clusters.
+      const outgoing = new Set(c.leaves || [c.node]).has(r.source);
       const other = outgoing ? r.target_cluster : r.source_cluster;
       const arrow = r.self_loop ? 'within itself' : (outgoing ? 'then →' : '← if');
       return `<li><span class="muted">${esc(arrow)}</span> <a href="${esc(halvesLink(other.node))}">${esc(clusterName(other))}</a> <small>${esc(count(r.paper_count, 'paper'))} · ${esc(count(r.statement_count, 'statement'))}</small></li>`;
@@ -382,26 +391,43 @@ export function create(root, ctx) {
   }
 
   async function loadStatements(offset = 0, paperId = state.statements.paperId) {
+    const token = statementsGuard.next();
     state.statements = { paperId, offset };
     $('terms-statements').innerHTML = '<p class="muted">Loading the statements...</p>';
     const c = state.cluster;
-    const page = await phases(runPath(`/clusters/${encodeURIComponent(c.node)}/statements`, {
-      variant: c.variant === 'halves' ? '' : c.variant, paper_id: paperId, limit: PAGE, offset,
-    }));
-    if (state.cluster !== c) return;
+    let page;
+    try {
+      page = await phases(runPath(`/clusters/${encodeURIComponent(c.node)}/statements`, {
+        variant: c.variant === 'halves' ? '' : c.variant, paper_id: paperId, limit: PAGE, offset,
+      }));
+    } catch (error) {
+      if (statementsGuard.is(token)) throw error;
+      return;
+    }
+    if (!statementsGuard.is(token) || state.cluster !== c) return;
     renderStatements(page);
   }
 
   async function showMember(target, memberId, variant) {
+    const token = memberGuard.next();
     const run = state.cluster ? { prompt_id: state.cluster.prompt_id, model_id: state.cluster.model_id } : (currentRun() || {});
     $(target).innerHTML = '<p class="muted">Loading the statements...</p>';
-    const data = await phases(runPath(`/members/${encodeURIComponent(memberId)}`, { variant: variant === 'halves' ? '' : variant, limit: PAGE }));
+    let data;
+    try {
+      data = await phases(runPath(`/members/${encodeURIComponent(memberId)}`, { variant: variant === 'halves' ? '' : variant, limit: PAGE }));
+    } catch (error) {
+      if (memberGuard.is(token)) throw error;
+      return;
+    }
+    if (!memberGuard.is(token)) return;
     $(target).innerHTML = `<h3>Statements with “${esc(data.text)}”</h3><p class="hint">${esc(pageLabel(data.statements))}</p>`
       + statementsHtml(data.statements, { link: halvesLink, paperHref: paperHref(run) });
   }
 
   async function renderCluster(node, variant) {
     const token = guard.next();
+    statementsGuard.next();
+    memberGuard.next();
     $('terms-back').href = variant === 'sentences' ? viewHref('baseline') : viewHref('clusters');
     $('terms-back').textContent = variant === 'sentences' ? 'Back to the baseline' : 'Back to the clusters';
     $('terms-cluster-head').innerHTML = '<p class="muted">Loading the cluster...</p>';
@@ -433,8 +459,11 @@ export function create(root, ctx) {
 
   async function render() {
     const token = guard.next();
-    const run = await get(runPath());
+    const path = runPath();
+    const run = await get(path);
+    if (run.status !== 'succeeded') cache.delete(path);
     if (!guard.is(token)) return;
+    state.shownStatus = run.status;
     renderSummary(currentRun() || run);
     if (run.status !== 'succeeded' && state.view !== 'about') {
       message('terms-message', run.status === 'failed'
@@ -452,6 +481,8 @@ export function create(root, ctx) {
 
   async function show(route, { entering = false } = {}) {
     state.active = true;
+    state.route = route;
+    state.shownStatus = '';
     message('terms-message');
     try {
       if (!state.runs.length || entering) await loadRuns();
@@ -558,11 +589,16 @@ export function create(root, ctx) {
   $('terms-statements-prev').addEventListener('click', () => loadStatements(Math.max(0, state.statements.offset - PAGE)).catch(report('terms-cluster-message')));
   $('terms-statements-next').addEventListener('click', () => loadStatements(state.statements.offset + PAGE).catch(report('terms-cluster-message')));
 
-  // A new run shows in the picker; what is shown stays as it is.
+  // A new run shows in the picker; what is shown stays as it is, unless it
+  // is a run that was not finished and has changed status since.
   async function refresh() {
     try {
       await loadRuns();
       renderSummary(currentRun());
+      const run = currentRun();
+      if (state.active && state.shownStatus && state.shownStatus !== 'succeeded' && run && run.status !== state.shownStatus) {
+        await show(state.route);
+      }
     } catch (error) {
       message('terms-message', `Could not load the term clustering runs: ${error.message}`, 'bad');
     }

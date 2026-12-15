@@ -166,6 +166,30 @@ def test_storage_that_fails_is_a_503_with_no_detail_of_the_failure(monkeypatch):
     )
 
 
+def test_a_bad_stored_value_is_a_logged_503_not_a_422(rows, monkeypatch, caplog):  # noqa: F811
+    class BadCounts:
+        def query(self, sql):
+            out = rows.query(sql)
+            for row in out:
+                if "counts" in row:
+                    row["counts"] = "{not json"
+            return out
+
+    monkeypatch.setenv("ABI_API_KEY", "test-pipeline-key")
+    client = _client(
+        PipelineAppService(request_store=FakeRequestStore(), rows=BadCounts())
+    )
+
+    with caplog.at_level("ERROR"):
+        response = client.get(
+            f"{TERMS}/runs/{RUN}", headers={"Authorization": "Bearer member-token"}
+        )
+
+    assert response.status_code == 503
+    assert "json" not in response.json()["detail"].lower()
+    assert any("Reading term clusters failed" in r.message for r in caplog.records)
+
+
 def test_without_datasets_a_run_is_not_found(monkeypatch):
     monkeypatch.setenv("ABI_API_KEY", "test-pipeline-key")
     client = _client(PipelineAppService(request_store=FakeRequestStore(), rows=None))

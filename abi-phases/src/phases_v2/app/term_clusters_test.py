@@ -16,7 +16,11 @@ from naas_abi_core.services.dataset.DatasetService import DatasetService
 
 from phases_v2 import identity
 from phases_v2.app.papers_catalog import PapersCatalog
-from phases_v2.app.term_clusters import TermClusters, TermRunNotFound
+from phases_v2.app.term_clusters import (
+    TermClusters,
+    TermQueryInvalid,
+    TermRunNotFound,
+)
 from phases_v2.datasets.row_store import DatasetRowStore
 from phases_v2.datasets.store import ensure_datasets
 from phases_v2.term_clustering.domain import normalize_part
@@ -365,7 +369,7 @@ def test_clusters_come_with_their_most_central_member(terms):
     assert c0["keywords"] == ["sleep"] and c0["parent"] == "L1:0"
     assert listed[3]["children"] == ["C0", "C1"]
     assert [c["node"] for c in terms.clusters(RUN, "sentences")["clusters"]] == ["C0"]
-    with pytest.raises(ValueError, match="variant"):
+    with pytest.raises(TermQueryInvalid, match="variant"):
         terms.clusters(RUN, "words")
 
 
@@ -400,12 +404,39 @@ def test_a_cluster_has_its_members_papers_relations_merges_and_parents(terms):
 
 
 def test_a_tree_parent_holds_the_members_of_its_children(terms):
+    # The tree names the term C0 only; C2 is merged into C0, and its members
+    # keep the name C2. The parent holds them too.
     page = terms.cluster(RUN, "L1:0")
 
-    assert page["member_total"] == 3
-    assert [c["node"] for c in page["children"]] == ["C0", "C1"]
+    assert page["leaves"] == ["C0", "C1", "C2"]
+    assert page["member_total"] == 4
+    assert [c["node"] for c in page["children"]] == ["C0", "C1", "C2"]
+    assert page["seeds"] == {"3": 4}
     assert page["merged_with"] == [] and page["parents"] == []
-    assert page["statements"]["total"] == 3
+    assert page["statements"]["total"] == 4
+    assert terms.statements(RUN, "L1:0")["total"] == 4
+    assert {(r["source"], r["target"]) for r in page["relations"]} >= {("C0", "C1")}
+    here = [
+        s["consequent"]["here"]
+        for s in terms.statements(RUN, "L1:0")["items"]
+        if s["item_id"] == "i4"
+    ]
+    assert here == [True], "a half of an absorbed cluster is here"
+
+
+def test_a_sentence_cluster_marks_no_half_as_here(terms):
+    # The baseline names its clusters C0, C1... like the halves do: the
+    # sentence cluster C0 is not the half cluster C0.
+    for page in (
+        terms.statements(RUN, "C0", "sentences"),
+        terms.cluster(RUN, "C0", "sentences")["statements"],
+        terms.member(RUN, "i1", "sentences")["statements"],
+    ):
+        assert page["items"]
+        for s in page["items"]:
+            assert s["antecedent"]["here"] is False
+            assert s["consequent"]["here"] is False
+    assert terms.statements(RUN, "C0")["items"][0]["antecedent"]["here"] is True
 
 
 def test_an_unknown_cluster_is_not_found(terms):

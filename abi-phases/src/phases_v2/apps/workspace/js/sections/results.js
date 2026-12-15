@@ -303,7 +303,8 @@ export function create(root, ctx) {
       if (!paperGuard.is(token)) return;
       state.detail = detail;
       renderPaper();
-      if (!quiet && state.chunk && findGroup(state.group)) $('res-chunk-current').scrollIntoView({ block: 'center' });
+      // The chunk is not drawn when its group is gone or holds no item of it now.
+      if (!quiet && state.chunk && findGroup(state.group)) $('res-chunk-current')?.scrollIntoView({ block: 'center' });
     } catch (error) {
       if (!paperGuard.is(token)) return;
       state.detail = null;

@@ -122,6 +122,24 @@ test('choosing another run keeps the view', async () => {
   assert.equal(ctx.navigated.at(-1), '#/terms/terms_old/clusters');
 });
 
+test('a run that was not finished shows its views once a refresh finds it succeeded', async () => {
+  let status = 'running';
+  const { $, section, parse } = await terms({
+    '/phases_v2/api/terms/runs': () => ({ latest: status === 'succeeded' ? RUN : null, runs: [{ ...SUMMARY, status }] }),
+    [BASE]: () => ({ ...RUN_DETAIL, status }),
+  });
+  await section.show(parse(`#/terms/${RUN}`));
+  assert.match($('terms-message').textContent, /has not finished yet/);
+  assert.equal($('terms-view-overview').hidden, true);
+
+  status = 'succeeded';
+  await section.refresh();
+  await settle();
+  assert.equal($('terms-message').textContent, '');
+  assert.equal($('terms-view-overview').hidden, false);
+  assert.match($('terms-tiles').innerHTML, /Half clusters/);
+});
+
 test('with no run, Terms says so and links to the FAQ', async () => {
   const { $, section, parse } = await terms({ '/phases_v2/api/terms/runs': { runs: [], latest: null } });
   await section.show(parse('#/terms'));
@@ -205,6 +223,36 @@ test('a cluster page links each statement to its paper at its chunk', async () =
   assert.equal(url.searchParams.get('paper_id'), PAPER);
   assert.equal($('terms-statements-title').textContent, 'Statements from Sleep <study>');
   assert.equal($('terms-statements-all').hidden, false);
+});
+
+test('a tree parent shows each relation of its leaves in its own direction', async () => {
+  const link = (source, target) => ({ source, target, rank: 1, statement_count: 2, paper_count: 2, self_loop: false, source_cluster: { node: source, handle: `${source} handle` }, target_cluster: { node: target, handle: `${target} handle` } });
+  const parent = {
+    ...CLUSTER_PAGE, ...cluster('L1:0', { level: 1, label: null, term: null, parent: null, children: ['C0', 'C1'] }),
+    leaves: ['C0', 'C1', 'C2'], merged_with: [], parents: [],
+    relations: [link('C2', 'C9'), link('C9', 'C0')],
+  };
+  const { $, section, parse } = await terms({ [`${BASE}/clusters/L1%3A0`]: parent });
+  await section.show(parse(`#/terms/${RUN}/clusters/L1:0`));
+  const html = $('terms-cluster-relations').innerHTML;
+  assert.match(html, /then →<\/span> <a href="#\/terms\/terms_a\/clusters\/C9">C9 · C9 handle<\/a>/);
+  assert.match(html, /← if<\/span> <a href="#\/terms\/terms_a\/clusters\/C9">/);
+});
+
+test('a late statement page does not replace the page asked for after it', async () => {
+  const answers = [];
+  const { $, section, parse } = await terms({
+    [`${BASE}/clusters/C0/statements`]: (url) => (url.includes('offset=50') ? new Promise((resolve) => { answers.push(resolve); }) : PAGE([NOISE_STATEMENT], { total: 60 })),
+  });
+  await section.show(parse(`#/terms/${RUN}/clusters/C0`));
+  const slow = section.actions.loadStatements(50);
+  await section.actions.loadStatements(0);
+  answers[0](PAGE([STATEMENT], { total: 60, offset: 50 }));
+  await slow;
+  assert.equal(section.state.statements.offset, 0);
+  assert.equal($('terms-statements-label').textContent, 'Statements 1-1 of 60');
+  assert.match($('terms-statements').innerHTML, /item=i2/);
+  assert.doesNotMatch($('terms-statements').innerHTML, /item=i1/);
 });
 
 test('a half on the cluster page lists the statements that use it', async () => {
@@ -343,6 +391,13 @@ test('the map index finds the nearest point, clustered points first', async () =
   assert.equal(x[found], 10);
   assert.equal(y[found], 5);
   assert.equal(nearest(index, 100, 100, 0.05), -1);
+});
+
+test('by number, the clusters come first and the tree parents after, level by level', async () => {
+  const { sortClusters } = await load('sections/terms_render.js');
+  const nodes = [cluster('C12'), cluster('L2:13', { level: 2, label: null }), cluster('C3'), cluster('L1:3', { level: 1, label: null }), cluster('L1:10', { level: 1, label: null }), cluster('C0')];
+  assert.deepEqual(sortClusters(nodes, 'node', false).map((c) => c.node), ['C0', 'C3', 'C12', 'L1:3', 'L1:10', 'L2:13']);
+  assert.deepEqual(sortClusters(nodes, 'node', true).map((c) => c.node), ['C12', 'C3', 'C0', 'L1:10', 'L1:3', 'L2:13']);
 });
 
 test('the renderers escape paper text and bin paper support', async () => {
