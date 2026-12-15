@@ -879,11 +879,25 @@ Search app; their HTTP APIs are unchanged. Its sections, in the left navigation:
   the user's own, or everyone's, with who requested or saved each.
 - **Search**: semantic, keyword and effects search over extracted items (see
   [Reverse search](#reverse-search)), optionally limited to one collection.
+- **Terms**: the [term clustering](term_clustering/README.md) runs, for an expert to
+  read. **Run** picks a run (the latest succeeded one at first); its tabs are an overview
+  ("Islands, not fog": counts, papers per cluster for halves and statements, the
+  cluster-size long tail), a map of every half on a canvas (coloured by the papers behind
+  its cluster; a click opens the cluster), a sortable cluster table, the relations
+  between clusters, a noise sample, the whole-statement baseline, and the run's source,
+  parameters and limits. A cluster's page has its keywords, kind, stability, merge
+  candidates, tree parents, central members, members, papers and statements; each
+  statement opens its paper in Results at its chunk (`chunk` and `item` in the paper's
+  link). Read-only routes under `/phases_v2/api/terms` (`app/adapters/primary/TermsAPI.py`,
+  `app/term_clusters.py`): `runs`, `runs/<id>`, `runs/<id>/clusters[/<node>[/statements]]`,
+  `runs/<id>/members/<member_id>`, `runs/<id>/relations[/<source>/<target>]`,
+  `runs/<id>/map`, `runs/<id>/noise` and `runs/<id>/baseline`, each for a signed-in
+  caller; an unknown run, cluster, half or relation is a 404.
 - **Help**: Getting started (signing in at Nexus with an emailed code, opening the app,
   the four steps), a page per section above, a glossary, a page on the Assistant and an
   FAQ (a missing sign-in code, papers not ingested, failed or pending runs, papers without
   results, older prompt versions, a prompt that cannot take a new version, uploading
-  PDFs). The section pages, the Glossary (owner, shared, You) and the Assistant's page
+  PDFs, Terms with no run). The section pages, the Glossary (owner, shared, You) and the Assistant's page
   describe who owns what. Pages and their entries are deep links
   (`#/help/faq/run-failed`). Every section's page head has a **Learn more** link to its
   page, and empty states link to the entry that says what to do next. Tests keep the

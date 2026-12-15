@@ -17,12 +17,13 @@ import * as prompts from './sections/prompts.js';
 import * as runs from './sections/runs.js';
 import * as results from './sections/results.js';
 import * as search from './sections/search.js';
+import * as terms from './sections/terms.js';
 import * as help from './sections/help.js';
 
-export const MODULES = { overview, library, collections, prompts, runs, results, search, help };
+export const MODULES = { overview, library, collections, prompts, runs, results, search, terms, help };
 export const TITLES = {
   overview: 'Overview', library: 'Library', collections: 'Collections',
-  prompts: 'Prompts', runs: 'Runs', results: 'Results', search: 'Search', help: 'Help',
+  prompts: 'Prompts', runs: 'Runs', results: 'Results', search: 'Search', terms: 'Terms', help: 'Help',
 };
 
 // Focus and visibility often fire together; one refresh covers both.

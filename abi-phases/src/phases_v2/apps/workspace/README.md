@@ -21,9 +21,10 @@ workspace/
 │   ├── documents.js      # previews of what a run reads (folders, a PubMed search, a collection)
 │   ├── diff.js           # line diff of two prompt texts
 │   ├── help/topics.js    # the help pages: one per section, Getting started, Glossary, The Assistant, FAQ
-│   └── sections/         # overview, library, collections, prompts, runs, results, search, help
+│   └── sections/         # overview, library, collections, prompts, runs, results, search, terms, help
 │                         # (+ search_render; prompt_try and prompt_versions for Prompts;
-│                         # paper_view for Results; collection_schedules for Collections)
+│                         # paper_view for Results; collection_schedules for Collections;
+│                         # terms_render and terms_map, the canvas map, for Terms)
 ├── tests/                # node --test suites (*.cjs) and their small DOM stand-in
 ├── manifest_test.py      # catalog, serving and packaging checks
 └── package.json          # marks js/ as ES modules for Node; not used by the browser
@@ -58,10 +59,12 @@ response sets.
 | `#/runs`, `#/runs/<request_id>` | Run requests, with one opened |
 | `#/runs/new` | The new-run form and saved configurations |
 | `#/results?q=...&collection=...&prompt=...&model=...&has_results=true\|false&request=...&sort=...&page=2` | Ingested papers with their counts, filtered |
-| `#/results/<paper_id>?group=...&a=...&b=...` | One paper: its records, what ran, results by chunk for one prompt version × model (`group`, as `<prompt_id>\|<model_id>`), and two compared side by side (`a`, `b`) |
+| `#/results/<paper_id>?group=...&a=...&b=...&chunk=...&item=...` | One paper: its records, what ran, results by chunk for one prompt version × model (`group`, as `<prompt_id>\|<model_id>`), and two compared side by side (`a`, `b`). `chunk` opens the group scrolled to that chunk, and `item` marks one item in it |
 | `#/search?q=...&mode=semantic\|keyword\|effects&prompt=...&model=...&path=...&collection=...` | Search results |
+| `#/terms`, `#/terms/<run_id>`, `#/terms/<run_id>/map\|clusters\|relations\|noise\|baseline\|about` | Term clustering runs: the latest succeeded one, or one run at one view |
+| `#/terms/<run_id>/clusters/<node>?variant=sentences` | One cluster (`C<n>`) or tree parent (`L<level>:<n>`) of a run; `variant=sentences` for a baseline cluster |
 | `#/help` | Help: Getting started (signing in, opening the app, the four steps), then every help page |
-| `#/help/<topic>` | A help page: `overview`, `library`, `collections`, `prompts`, `runs`, `results`, `search`, `glossary`, `assistant`, `faq` (`getting-started` is the index) |
+| `#/help/<topic>` | A help page: `overview`, `library`, `collections`, `prompts`, `runs`, `results`, `search`, `terms`, `glossary`, `assistant`, `faq` (`getting-started` is the index) |
 | `#/help/<topic>/<entry>` | A help page opened at one entry, scrolled to it with focus on its heading, for example `#/help/collections/schedules` or `#/help/faq/run-failed` |
 
 A paper's page is reached from Results and from the other sections: a search hit's

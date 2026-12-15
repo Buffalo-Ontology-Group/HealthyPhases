@@ -1,0 +1,359 @@
+// Terms: the run picker, the views of a run, a cluster's page and the map's index.
+// The statements are made up.
+const assert = require('node:assert/strict');
+const { test } = require('node:test');
+const { context, fire, install, load, response, routeFetch, settle } = require('./harness.cjs');
+
+const RUN = 'terms_a';
+const PAPER = 'p'.repeat(64);
+const COUNTS = {
+  statements: 4, papers: 2, halves: 6, antecedents: 3, consequents: 3, chunks: 3, collection_papers: 2, ingested_papers: 2, unparsed: 0,
+  variants: {
+    halves: {
+      points: 6, clusters: 2, clustered: 4, noise: 2, clustered_share: 0.6667, size_min: 1, size_median: 1.5, size_max: 2,
+      paper_spread: { 1: 1, 2: 1, '3-5': 0, '6+': 0 }, stability: { clustered_in_every_seed: 0.5, pairs: [{ a: 42, b: 1, ari: 0.91 }] },
+    },
+    sentences: { points: 4, clusters: 1, clustered_share: 0.75, paper_spread: { 1: 0, 2: 1, '3-5': 0, '6+': 0 }, without_vector: 0 },
+  },
+};
+const SUMMARY = {
+  run_id: RUN, collection_id: 'col-1', collection_name: 'Solitude', snapshot_id: 7, model_id: 'model-a', prompt_id: 'conditional_1',
+  status: 'succeeded', started_at: '2026-12-15T13:55:00', finished_at: '2026-12-15T14:20:00', clusters: 2, clustered_share: 0.6667,
+  statements: 4, papers: 2, halves: 6, min_cluster_size: 40, requested_by_name: null, requested_by_you: false,
+};
+const RUNS = {
+  latest: RUN,
+  runs: [
+    { ...SUMMARY, run_id: 'terms_failed', status: 'failed', finished_at: '2026-12-16T10:00:00', clusters: null },
+    SUMMARY,
+    { ...SUMMARY, run_id: 'terms_old', collection_name: null, finished_at: '2026-12-01T10:00:00', clusters: 9 },
+  ],
+};
+const RUN_DETAIL = { ...SUMMARY, counts: COUNTS, parameters: { min_cluster_size: 40, seeds: [42, 1, 2] }, embedding: { embedded: 6, usd: 0.01, model: 'text-embedding-3-large' } };
+const cluster = (node, extra = {}) => ({
+  node, level: 0, label: Number(node.slice(1)) || 0, size: 2, statement_count: 3, paper_count: 2, keywords: ['sleep', 'tired'],
+  handle: `${node} <b>handle</b>`, central_members: ['h1'], x: 0, y: 0, term: node, term_similarity: 1, parent: 'L1:0', children: [],
+  kind: 'domain', method_share: 0, measurement_share: 0.1, stability: 0.9, example: 'people <sleep> less', ...extra,
+});
+const CLUSTERS = {
+  run_id: RUN, variant: 'halves',
+  clusters: [
+    cluster('C0'),
+    cluster('C1', { size: 5, paper_count: 1, kind: 'methodological', handle: 'model fit', example: 'the model fits' }),
+    cluster('C2', { size: 1, paper_count: 1, term: 'C0', term_similarity: 0.93 }),
+    cluster('L1:0', { level: 1, label: null, size: 7, children: ['C0', 'C1'], term: null, parent: null }),
+  ],
+};
+const STATEMENT = {
+  item_id: 'i1', text: 'If people <sleep> less, then they feel tired.', paper_id: PAPER, paper_title: 'Sleep <study>', chunk_id: 'chunk-0', chunk_seq: 3,
+  antecedent: { text: 'people <sleep> less', member_id: 'h1', cluster: 'C0', handle: 'C0 handle', here: true },
+  consequent: { text: 'they feel tired', member_id: 'h3', cluster: 'C1', handle: 'model fit', here: false },
+};
+const NOISE_STATEMENT = { ...STATEMENT, item_id: 'i2', consequent: { text: 'they eat more', member_id: 'h4', cluster: null, handle: null, here: false } };
+const PAGE = (items, extra = {}) => ({ total: items.length, limit: 50, offset: 0, paper_id: null, variant: 'halves', items, ...extra });
+const CLUSTER_PAGE = {
+  ...cluster('C0'), run_id: RUN, variant: 'halves', model_id: 'model-a', prompt_id: 'conditional_1',
+  central: [{ member_id: 'h1', text: 'people <sleep> less' }],
+  members: [{ member_id: 'h1', text: 'people <sleep> less', cluster: 'C0', probability: 1, as_antecedent: 2, as_consequent: 0, statement_count: 2, paper_count: 1, seeds_clustered: 3 }],
+  member_total: 1, member_limit: 500, seeds: { 3: 2 },
+  papers: [{ paper_id: PAPER, title: 'Sleep <study>', pmid: '42', statement_count: 2, chunk_count: 2 }], chunk_count: 2,
+  statements: PAGE([STATEMENT, NOISE_STATEMENT]),
+  relations: [
+    { source: 'C0', target: 'C1', rank: 1, statement_count: 2, paper_count: 2, self_loop: false, source_cluster: { node: 'C0', handle: 'C0 handle' }, target_cluster: { node: 'C1', handle: 'model fit' } },
+    { source: 'C2', target: 'C0', rank: 2, statement_count: 1, paper_count: 1, self_loop: false, source_cluster: { node: 'C2', handle: 'C2 handle' }, target_cluster: { node: 'C0', handle: 'C0 handle' } },
+  ],
+  merged_with: [{ node: 'C2', handle: 'C2 handle', level: 0, size: 1, paper_count: 1, term_similarity: 0.93 }],
+  parents: [{ node: 'L1:0', handle: 'parent handle', level: 1, size: 7, paper_count: 2, children: ['C0', 'C1'] }],
+  children: [],
+};
+const RELATIONS = {
+  run_id: RUN, min_papers: 2, self_loops: false, total_edges: 2, total_self_loops: 1,
+  relations: [CLUSTER_PAGE.relations[0]],
+};
+const BASE = `/phases_v2/api/terms/runs/${RUN}`;
+
+async function terms(routes = {}) {
+  const dom = install();
+  const { href, parse } = await load('router.js');
+  const ctx = context({ href });
+  const calls = [];
+  globalThis.fetch = routeFetch({
+    '/phases_v2/api/terms/runs': RUNS,
+    [BASE]: RUN_DETAIL,
+    [`${BASE}/clusters`]: CLUSTERS,
+    [`${BASE}/clusters?variant=sentences`]: { run_id: RUN, variant: 'sentences', clusters: [cluster('C0', { size: 3 })] },
+    [`${BASE}/clusters/C0`]: CLUSTER_PAGE,
+    [`${BASE}/relations`]: RELATIONS,
+    ...routes,
+  }, calls);
+  const { create } = await load('sections/terms.js');
+  const section = create(dom.$('section-terms'), ctx);
+  return { dom, ctx, section, parse, calls, $: dom.$ };
+}
+
+const asked = (calls, part) => calls.filter((c) => c.url.includes(part)).map((c) => new URL(c.url, 'http://local'));
+
+test('Terms opens the latest succeeded run on its overview', async () => {
+  const { $, section, parse, ctx } = await terms();
+  await section.show(parse('#/terms'));
+
+  assert.equal(ctx.replaced.at(-1), `#/terms/${RUN}`);
+  assert.equal($('terms-run').value, RUN);
+  assert.deepEqual($('terms-run').options.map((o) => o.textContent), [
+    'Solitude · 2026-12-16 · — clusters (failed)', 'Solitude · 2026-12-15 · 2 clusters', 'Unknown or archived collection · 2026-12-01 · 9 clusters',
+  ]);
+  assert.match($('terms-run-summary').innerHTML, /4 statements from 2 papers, 6 distinct halves, 2 clusters \(67% clustered\)/);
+  assert.equal($('terms-view-overview').hidden, false);
+  assert.equal($('terms-view-map').hidden, true);
+  assert.match($('terms-tiles').innerHTML, /<dt>Half clusters<\/dt><dd>2<\/dd><small>67% of the halves clustered<\/small>/);
+  assert.match($('terms-spread').innerHTML, /Halves: 1 cluster with 1 paper \(50% of 2\)/);
+  assert.match($('terms-spread').innerHTML, /<summary>Clusters by papers, as a table<\/summary>/);
+  assert.match($('terms-sizes').innerHTML, /Halves \(3\)/);
+  assert.match($('terms-sizes').innerHTML, /Statements \(1\)/);
+  assert.equal($('terms-tab-overview').attributes['aria-current'], 'page');
+  assert.equal($('terms-tab-map').href, `#/terms/${RUN}/map`);
+});
+
+test('choosing another run keeps the view', async () => {
+  const { $, section, parse, ctx } = await terms();
+  await section.show(parse(`#/terms/${RUN}/clusters`));
+  $('terms-run').value = 'terms_old';
+  await fire($('terms-run'), 'change');
+  assert.equal(ctx.navigated.at(-1), '#/terms/terms_old/clusters');
+});
+
+test('with no run, Terms says so and links to the FAQ', async () => {
+  const { $, section, parse } = await terms({ '/phases_v2/api/terms/runs': { runs: [], latest: null } });
+  await section.show(parse('#/terms'));
+  assert.match($('terms-message').textContent, /No term clustering run yet/);
+  assert.match($('terms-run-summary').innerHTML, /href="#\/help\/faq\/no-term-run"/);
+  assert.equal($('terms-run').disabled, true);
+  assert.equal($('terms-tabs').hidden, true);
+});
+
+test('an unknown run and a failed run each say what is wrong', async () => {
+  const { $, section, parse } = await terms({ '/phases_v2/api/terms/runs/terms_failed': { ...SUMMARY, run_id: 'terms_failed', status: 'failed', error: 'Out of <memory>' } });
+  await section.show(parse('#/terms/terms_nowhere'));
+  assert.match($('terms-message').textContent, /does not exist/);
+
+  await section.show(parse('#/terms/terms_failed/map'));
+  assert.equal($('terms-message').textContent, 'This run failed, so it has no clusters: Out of <memory>.');
+  assert.equal($('terms-view-map').hidden, true);
+});
+
+test('the cluster table sorts, filters and links each cluster', async () => {
+  const { $, section, parse, dom } = await terms();
+  await section.show(parse(`#/terms/${RUN}/clusters`));
+
+  const rows = () => $('terms-clusters').innerHTML;
+  assert.match($('terms-clusters-summary').textContent, /3 rows shown of 3 clusters and 1 tree parent/);
+  assert.match(rows(), new RegExp(`href="#/terms/${RUN}/clusters/C0">C0 · C0 &lt;b&gt;handle&lt;/b&gt;</a><small>people &lt;sleep&gt; less</small>`));
+  assert.match(rows(), /merged into <a href="#\/terms\/terms_a\/clusters\/C0">C0<\/a>/);
+  assert.ok(rows().indexOf('C0 ·') < rows().indexOf('C1 ·'), 'most papers first');
+  assert.equal($('terms-th-papers').attributes['aria-sort'], 'descending');
+
+  const sortBy = (key) => fire($('terms-view-clusters'), 'click', { target: { closest: (s) => (s === '[data-sort]' ? { dataset: { sort: key } } : null) } });
+  await sortBy('size');
+  assert.ok(rows().indexOf('C1 ·') < rows().indexOf('C0 ·'), 'largest first');
+  assert.equal($('terms-th-size').attributes['aria-sort'], 'descending');
+  assert.equal($('terms-th-papers').attributes['aria-sort'], undefined);
+  await sortBy('size');
+  assert.equal($('terms-th-size').attributes['aria-sort'], 'ascending');
+
+  $('terms-kind').value = 'methodological';
+  await fire($('terms-kind'), 'change');
+  assert.match($('terms-clusters-summary').textContent, /^1 row shown/);
+  $('terms-kind').value = '';
+  $('terms-q').value = 'MODEL';
+  await fire($('terms-q'), 'input');
+  assert.match($('terms-clusters-summary').textContent, /^1 row shown/);
+  $('terms-q').value = '';
+  $('terms-level').value = '1';
+  await fire($('terms-level'), 'change');
+  assert.match(rows(), /2 clusters/);
+  assert.ok(dom);
+});
+
+test('a cluster page links each statement to its paper at its chunk', async () => {
+  const { $, section, parse, calls } = await terms({ [`${BASE}/clusters/C0/statements`]: PAGE([STATEMENT], { paper_id: PAPER }) });
+  await section.show(parse(`#/terms/${RUN}/clusters/C0`));
+
+  assert.equal($('terms-view-cluster').hidden, false);
+  assert.equal($('terms-tab-clusters').attributes['aria-current'], 'page');
+  const head = $('terms-cluster-head').innerHTML;
+  assert.match(head, /<h2 id="terms-cluster-title" tabindex="-1">C0 · C0 &lt;b&gt;handle&lt;\/b&gt;<\/h2>/);
+  assert.match(head, /<dt>Merge candidates<\/dt><dd><a href="#\/terms\/terms_a\/clusters\/C2">C2 · C2 handle<\/a> \(cosine 0.93\)/);
+  assert.match(head, /<dt>Tree parents<\/dt><dd><a href="#\/terms\/terms_a\/clusters\/L1%3A0">L1:0 · parent handle<\/a>/);
+  assert.match(head, /90% of its members stay together/);
+  assert.equal($('terms-cluster-title').focused, true);
+  assert.match($('terms-central').innerHTML, /<li>people &lt;sleep&gt; less<\/li>/);
+  assert.match($('terms-cluster-relations').innerHTML, /then →<\/span> <a href="#\/terms\/terms_a\/clusters\/C1">C1 · model fit<\/a>/);
+  assert.match($('terms-cluster-relations').innerHTML, /← if<\/span> <a href="#\/terms\/terms_a\/clusters\/C2">/);
+
+  const statements = $('terms-statements').innerHTML;
+  assert.match(statements, /<p class="term-statement">If people &lt;sleep&gt; less, then they feel tired.<\/p>/);
+  assert.match(statements, /<div class="term-half here"><span class="term-side">If<\/span> <span class="term-half-text">people &lt;sleep&gt; less<\/span> <span class="pill ok">this cluster<\/span>/);
+  assert.match(statements, /<span class="term-side">then<\/span> <span class="term-half-text">they feel tired<\/span> <a href="#\/terms\/terms_a\/clusters\/C1">C1 · model fit<\/a>/);
+  assert.match(statements, /they eat more<\/span> <span class="muted">noise<\/span>/);
+  assert.match(statements, new RegExp(`<a href="#/results/${PAPER}\\?group=conditional_1%7Cmodel-a&amp;chunk=chunk-0&amp;item=i1">Sleep &lt;study&gt;</a> · chunk #3`));
+  assert.equal($('terms-statements-label').textContent, 'Statements 1-2 of 2');
+
+  assert.match($('terms-papers').innerHTML, new RegExp(`href="#/results/${PAPER}\\?group=conditional_1%7Cmodel-a">Open paper</a>`));
+  await fire($('terms-view-cluster'), 'click', { target: { closest: (s) => (s === '[data-paper]' ? { dataset: { paper: PAPER } } : null) } });
+  await settle();
+  const url = asked(calls, '/clusters/C0/statements').at(-1);
+  assert.equal(url.searchParams.get('paper_id'), PAPER);
+  assert.equal($('terms-statements-title').textContent, 'Statements from Sleep <study>');
+  assert.equal($('terms-statements-all').hidden, false);
+});
+
+test('a half on the cluster page lists the statements that use it', async () => {
+  const { $, section, parse, calls } = await terms({ [`${BASE}/members/h1`]: { member_id: 'h1', text: 'people <sleep> less', statements: PAGE([STATEMENT]) } });
+  await section.show(parse(`#/terms/${RUN}/clusters/C0`));
+  assert.match($('terms-members').innerHTML, /<td class="num">2 \/ 0<\/td>/);
+  await fire($('terms-view-cluster'), 'click', { target: { closest: (s) => (s === '[data-member]' ? { dataset: { member: 'h1' } } : null) } });
+  await settle();
+  assert.equal(asked(calls, '/members/h1').length, 1);
+  assert.match($('terms-member-statements').innerHTML, /<h3>Statements with “people &lt;sleep&gt; less”<\/h3>/);
+});
+
+test('a cluster page shows its first papers, then all of them on request', async () => {
+  const papers = Array.from({ length: 23 }, (_, i) => ({ paper_id: `${i}`.padStart(64, '0'), title: `Study ${i}`, pmid: null, statement_count: 1, chunk_count: 1 }));
+  const { $, section, parse } = await terms({ [`${BASE}/clusters/C0`]: { ...CLUSTER_PAGE, papers } });
+  await section.show(parse(`#/terms/${RUN}/clusters/C0`));
+  assert.equal($('terms-papers').innerHTML.split('<tr>').length - 1, 20);
+  assert.equal($('terms-papers-more').hidden, false);
+  assert.equal($('terms-papers-more').textContent, 'Show all 23 papers');
+  await fire($('terms-papers-more'), 'click');
+  assert.equal($('terms-papers').innerHTML.split('<tr>').length - 1, 23);
+  assert.equal($('terms-papers-more').hidden, true);
+});
+
+test('an unknown cluster says so on its page', async () => {
+  const { $, section, parse } = await terms({ [`${BASE}/clusters/C99`]: response({ detail: 'That cluster is not in this run.' }, { ok: false, status: 404 }) });
+  await section.show(parse(`#/terms/${RUN}/clusters/C99`));
+  assert.match($('terms-cluster-head').innerHTML, /Cluster unavailable/);
+  assert.equal($('terms-cluster-message').textContent, 'This cluster is not in this run. Choose one in Clusters.');
+});
+
+test('a baseline cluster opens with its variant', async () => {
+  const { section, parse, calls, $ } = await terms({ [`${BASE}/clusters/C0?variant=sentences`]: { ...CLUSTER_PAGE, variant: 'sentences', relations: [] } });
+  await section.show(parse(`#/terms/${RUN}/clusters/C0?variant=sentences`));
+  assert.equal(asked(calls, '/clusters/C0?variant=sentences').length, 1);
+  assert.equal($('terms-back').href, `#/terms/${RUN}/baseline`);
+  assert.match($('terms-cluster-relations').innerHTML, /Relations link half clusters only/);
+});
+
+test('relations filter by papers and show the statements of a link', async () => {
+  const { $, section, parse, calls } = await terms({
+    [`${BASE}/relations/C0/C1`]: { ...RELATIONS.relations[0], statements: PAGE([STATEMENT]) },
+  });
+  await section.show(parse(`#/terms/${RUN}/relations`));
+  assert.match($('terms-relations-summary').textContent, /1 relation with at least 2 papers, of 2 in this run \(1 within one cluster\)/);
+  assert.match($('terms-relations').innerHTML, /data-relation="C0\|C1"/);
+
+  $('terms-min-papers').value = '1';
+  $('terms-self-loops').checked = true;
+  await fire($('terms-self-loops'), 'change');
+  const url = asked(calls, '/relations?').at(-1);
+  assert.equal(url.searchParams.get('min_papers'), '1');
+  assert.equal(url.searchParams.get('self_loops'), 'true');
+
+  await fire($('terms-view-relations'), 'click', { target: { closest: (s) => (s === '[data-relation]' ? { dataset: { relation: 'C0|C1' } } : null) } });
+  await settle();
+  assert.equal($('terms-relation-card').hidden, false);
+  assert.equal($('terms-relation-title').textContent, 'Statements from C0 · C0 handle to C1 · model fit');
+  assert.match($('terms-relation-body').innerHTML, /chunk=chunk-0/);
+});
+
+test('relations show their first 200 rows, then all of them on request', async () => {
+  const many = Array.from({ length: 205 }, (_, i) => ({ ...RELATIONS.relations[0], rank: i + 1, target: `C${i}` }));
+  const { $, section, parse } = await terms({ [`${BASE}/relations`]: { ...RELATIONS, relations: many } });
+  await section.show(parse(`#/terms/${RUN}/relations`));
+  assert.equal($('terms-relations').innerHTML.split('<tr>').length - 1, 200);
+  assert.equal($('terms-relations-more').textContent, 'Show all 205 relations');
+  await fire($('terms-relations-more'), 'click');
+  await settle();
+  assert.equal($('terms-relations').innerHTML.split('<tr>').length - 1, 205);
+  assert.equal($('terms-relations-more').hidden, true);
+});
+
+test('the noise sample changes on request', async () => {
+  const noise = (url) => ({ run_id: RUN, variant: 'halves', sample: Number(new URL(url, 'http://l').searchParams.get('sample') || 0), total: 2, members: [{ member_id: 'h4', text: 'they <eat> more', cluster: null, as_antecedent: 0, as_consequent: 1, statement_count: 1, paper_count: 1, seeds_clustered: 0 }] });
+  const { $, section, parse, calls } = await terms({ [`${BASE}/noise`]: noise });
+  await section.show(parse(`#/terms/${RUN}/noise`));
+  assert.match($('terms-noise').innerHTML, /<td>they &lt;eat&gt; more<\/td>/);
+  assert.equal($('terms-noise-summary').textContent, '1 point picked from 2 that no cluster took.');
+  await fire($('terms-noise-again'), 'click');
+  await settle();
+  assert.equal(asked(calls, '/noise').at(-1).searchParams.get('sample'), '1');
+});
+
+test('the baseline compares both variants, or says why it was not made', async () => {
+  const made = { run_id: RUN, made: true, skipped: null, without_vector: 0, halves: COUNTS.variants.halves, sentences: COUNTS.variants.sentences, clusters: [cluster('C0', { size: 3 })] };
+  const first = await terms({ [`${BASE}/baseline`]: made });
+  await first.section.show(first.parse(`#/terms/${RUN}/baseline`));
+  assert.match(first.$('terms-baseline').innerHTML, /<th scope="row">Clustered share<\/th><td class="num">67%<\/td><td class="num">75%<\/td>/);
+  assert.match(first.$('terms-baseline-clusters').innerHTML, /href="#\/terms\/terms_a\/clusters\/C0\?variant=sentences"/);
+
+  const second = await terms({ [`${BASE}/baseline`]: { ...made, made: false, skipped: 'too few sentence vectors', clusters: [] } });
+  await second.section.show(second.parse(`#/terms/${RUN}/baseline`));
+  assert.match(second.$('terms-baseline').innerHTML, /not made for this run: too few sentence vectors/);
+  assert.equal(second.$('terms-baseline-clusters-card').hidden, true);
+});
+
+test('About this run gives the source, the selection, the parameters and the limits', async () => {
+  const { $, section, parse } = await terms();
+  await section.show(parse(`#/terms/${RUN}/about`));
+  const about = $('terms-about').innerHTML;
+  assert.match(about, /<dt>Collection<\/dt><dd><a href="#\/collections\/col-1">Solitude<\/a><\/dd>/);
+  assert.match(about, /<dt>DuckLake snapshot<\/dt><dd>7<\/dd>/);
+  assert.match(about, /<dt>Embedding cost<\/dt><dd>USD 0.01 with <code>text-embedding-3-large<\/code>/);
+  assert.match($('terms-selection').innerHTML, /<th scope="row">Distinct halves<\/th><td class="num">6<\/td>/);
+  assert.match($('terms-parameters').innerHTML, /Seeds \(the first one makes the result\)<\/th><td><code>42, 1, 2<\/code>/);
+});
+
+test('the map view reads the points and the clusters of its variant', async () => {
+  const points = { run_id: RUN, variant: 'halves', points: 3, nodes: ['C0'], x: [0, 1, 2], y: [0, 1, 2], cluster: [-1, 0, 0] };
+  const { $, section, parse, calls } = await terms({ [`${BASE}/map`]: points, [`${BASE}/map?variant=sentences`]: { ...points, variant: 'sentences' } });
+  await section.show(parse(`#/terms/${RUN}/map`));
+  assert.equal($('terms-map-message').textContent, '3 points in 1 cluster, 1 of them noise.');
+  assert.match($('terms-map-legend').innerHTML, /21 or more papers/);
+  $('terms-map-variant').value = 'sentences';
+  await fire($('terms-map-variant'), 'change');
+  await settle();
+  assert.equal(asked(calls, '/map?variant=sentences').length, 1);
+});
+
+test('the map index finds the nearest point, clustered points first', async () => {
+  install();
+  const { indexPoints, nearest } = await load('sections/terms_map.js');
+  const n = 64000;
+  const x = Array.from({ length: n }, (_, i) => (i % 400) / 10);
+  const y = Array.from({ length: n }, (_, i) => Math.floor(i / 400) / 10);
+  const labels = Array.from({ length: n }, (_, i) => (i % 3 === 0 ? -1 : i % 7));
+  const nodes = Array.from({ length: 7 }, (_, i) => `C${i}`);
+  const clusters = Object.fromEntries(nodes.map((node, i) => [node, { node, paper_count: i * 5 }]));
+  const started = Date.now();
+  const index = indexPoints({ x, y, cluster: labels, nodes }, clusters);
+  assert.ok(Date.now() - started < 1000, 'indexing 64,000 points is quick');
+  assert.equal(index.noise.length + index.bins.reduce((sum, b) => sum + b.length, 0), n);
+  assert.equal(index.members[3].length, labels.filter((l) => l === 3).length);
+  const found = nearest(index, 10.01, 5.02, 0.05);
+  assert.equal(x[found], 10);
+  assert.equal(y[found], 5);
+  assert.equal(nearest(index, 100, 100, 0.05), -1);
+});
+
+test('the renderers escape paper text and bin paper support', async () => {
+  install();
+  const render = await load('sections/terms_render.js');
+  assert.deepEqual([1, 2, 3, 5, 6, 20, 21, 255].map(render.supportBin), [0, 1, 2, 2, 3, 3, 4, 4]);
+  assert.equal(render.percent(0.7296), '73%');
+  assert.equal(render.percent(null), '—');
+  const html = render.statementsHtml(PAGE([{ ...STATEMENT, text: '<script>x</script>', antecedent: null, consequent: null }]), { link: (n) => `#${n}`, paperHref: () => '#p' });
+  assert.doesNotMatch(html, /<script>/);
+  assert.match(render.memberRows([{ member_id: '"x', text: '<b>', statement_count: 1, paper_count: 1 }]).join(''), /data-member="&quot;x"/);
+  assert.match(render.spreadChart({}, {}), /no cluster counts/);
+  assert.match(render.sizeChart([], []), /no clusters/);
+});

@@ -405,3 +405,31 @@ test('an answer that arrives after leaving Results does not rewrite the URL', as
   await shown;
   assert.equal(ctx.replaced.length, 0);
 });
+
+test('a link that names a chunk and an item opens the group there, marked', async () => {
+  const { $, section, parse, ctx } = await mount();
+  const group = encodeURIComponent(`${V1}|model-a`);
+  await section.show(parse(`#/results/${SHA('a')}?group=${group}&chunk=c0&item=i2`));
+
+  const body = $('res-group-body').innerHTML;
+  assert.match(body, /<article class="try-chunk current" id="res-chunk-current"><h3>Chunk #0<\/h3>\s*<details open>/);
+  assert.match(body, /<li class="current"><div class="hit-text">Older adults &lt;i&gt;seek&lt;\/i&gt; time alone/);
+  assert.doesNotMatch(body, /<li class="current"><div class="hit-text">Solitude lowers stress/);
+  assert.deepEqual($('res-chunk-current').scrolled, { block: 'center' });
+  assert.match(ctx.replaced.at(-1), /chunk=c0&item=i2$/);
+
+  // Another group leaves the chunk behind.
+  $('res-group').value = `${EFFECTS}|model-a`;
+  for (const handler of $('res-group').listeners.change) handler({});
+  assert.doesNotMatch($('res-group-body').innerHTML, /current/);
+  assert.doesNotMatch(ctx.replaced.at(-1), /chunk=/);
+});
+
+test('a chunk past the first items opens with every item drawn', async () => {
+  const { view } = await mount();
+  const { ITEM_LIMIT } = await load('sections/results.js');
+  const many = Array.from({ length: ITEM_LIMIT + 5 }, (_, i) => item(`m${i}`, i < ITEM_LIMIT ? 'c0' : 'c2', `Finding ${i}`));
+  const html = view.groupHtml(group(V1, 'claims', 'model-a', { items: many }), DETAIL.chunks, Infinity, { chunk: 'c2', item: `m${ITEM_LIMIT + 1}` });
+  assert.match(html, /id="res-chunk-current"/);
+  assert.match(html, new RegExp(`<li class="current"><div class="hit-text">Finding ${ITEM_LIMIT + 1}<`));
+});

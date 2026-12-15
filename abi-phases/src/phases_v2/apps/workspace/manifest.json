@@ -1,6 +1,6 @@
 {
     "name": "HealthyPhases",
-    "description": "One workspace for the whole research workflow: collect papers from PubMed or your own PDFs, prepare extraction prompts, run the pipeline and follow it, then search the findings back to their source papers.",
+    "description": "One workspace for the whole research workflow: collect papers from PubMed or your own PDFs, prepare extraction prompts, run the pipeline and follow it, search the findings back to their source papers, and read the term clusters of a collection's statements.",
     "category": "domain",
     "url": "html:index.html",
     "agent": "phases_v2 WorkspaceAssistantAgent",
@@ -17,6 +17,7 @@
         "pipeline",
         "extraction",
         "search",
+        "terms",
         "phases"
     ],
     "tier": "community",
