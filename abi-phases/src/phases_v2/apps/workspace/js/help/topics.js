@@ -421,7 +421,7 @@ const terms = {
   id: 'terms',
   title: 'Terms',
   section: 'terms',
-  lede: 'The term clusters of a collection: which “If X, then Y.” halves group together, the papers behind each group, and how the groups relate.',
+  lede: 'The term clusters of a collection: which “If X, then Y.” halves group together, the papers behind each group, how the groups relate, and which groups experts make terms.',
   entries: [
     {
       id: 'runs',
@@ -473,8 +473,10 @@ const terms = {
     {
       id: 'clusters',
       title: 'The cluster table',
-      body: p(`${ui('Clusters')} lists the clusters with their ${ui('Size')} (halves), ${ui('Statements')}, ${ui('Papers')}, ${ui('Kind')}, ${ui('Stability')} and the cluster they merge into. Click a column name to sort by it; click it again to reverse the order. Each row shows the cluster’s top keywords and its most central half.`)
-        + p(`Find clusters by words, keywords or number, keep one ${ui('Kind')}, or ${ui('Show')} the tree parents: groups of clusters whose centres are close. A cluster’s name opens its page.`),
+      body: p(`${ui('Clusters')} lists the clusters with their ${ui('Size')} (halves), ${ui('Statements')}, ${ui('Papers')}, ${ui('Kind')}, ${ui('Stability')}, the cluster they merge into and the experts’ ${ui('Decision')}. Click a column name to sort by it; click it again to reverse the order. Each row shows the cluster’s top keywords and its most central half.`)
+        + p(`Find clusters by words, keywords or number, keep one ${ui('Kind')}, or ${ui('Show')} the tree parents: groups of clusters whose centres are close. A cluster’s name opens its page.`)
+        + p(`${ui('Decision')} shows the current decision of each expert: the value, with the number of experts when more than one chose it, and ${ui('You')} with your own value when experts differ. In the filter, choose ${ui('No decision yet')}, ${ui('Not decided by you')}, a value (a cluster matches when at least one expert chose it) or ${ui('Experts disagree')}.`)
+        + p(`${ui('Download decisions (CSV)')} downloads the current decisions of the run: one row for each decision of each expert, with the cluster’s number, name, keywords and central members, the decision, the cluster to merge into, the label, the definition, the comment, the expert and the time. See ${page('terms', 'decisions', 'Decide on a cluster')}.`),
     },
     {
       id: 'cluster-page',
@@ -489,8 +491,21 @@ const terms = {
           `${ui('Relations')}: the clusters its halves link to through statements, “then →” for the Y of its X and “← if” the other way.`,
           `${ui('Members')}: its halves, most papers first, with how often each is an X and a Y. ${ui('Statements')} next to a half lists the statements that use it.`,
           `${ui('Papers')}: the papers behind it. ${ui('Show its statements')} keeps that paper’s statements; ${ui('Show every paper')} shows them all again. ${ui('Open paper')} opens the paper in Results.`,
+          `${ui('Decision')}: your decision on the cluster, and the decisions of the other experts. See ${page('terms', 'decisions', 'Decide on a cluster')}.`,
         ])
         + p(`Under ${ui('Statements')}, each statement shows its X and its Y. The half in this cluster is marked; the other half links to its own cluster, or says noise. The paper’s title opens the paper in ${page('results', 'by-chunk', 'Results')} at the chunk the statement came from, with the statement marked.`),
+    },
+    {
+      id: 'decisions',
+      title: 'Decide on a cluster',
+      body: p(`On the page of a half cluster or a tree parent, ${ui('Decision')} records whether the cluster must become an ontology term. Any member can decide. Each expert has one current decision on a cluster: the latest one saved.`)
+        + numbered([
+          `In ${ui('Your decision')}, choose ${ui('Term')}, ${ui('Not a term')}, ${ui('Merge into another cluster')} (the same term as another cluster) or ${ui('Unsure')}. For a merge, choose the cluster in ${ui('Merge into')}: the merge candidates come first.`,
+          `Write a ${ui('Label')} (the name of the term, 200 characters at most), a ${ui('Definition')} and a ${ui('Comment')}. All three are optional.`,
+          `Choose ${ui('Save decision')}. The decision shows under ${ui('Decisions of all experts')}, and stays after a reload.`,
+        ])
+        + p(`The form opens with your current decision. A new decision replaces it as your current one; the earlier ones stay under ${ui('History')}, with their time. Decisions belong to their run: a new run of the same collection has its own clusters, and starts with no decisions. The clusters of the baseline take no decision.`)
+        + p(`To use the decisions outside the app, choose ${ui('Download decisions (CSV)')} in ${page('terms', 'clusters', 'the cluster table')}. The decisions are not sent to an ontology tool.`),
     },
     {
       id: 'relations',
@@ -579,6 +594,7 @@ const glossary = {
     { id: 'you', title: 'You', body: p(`What lists show in place of your name, for your own prompts, collections and configurations and for the runs you requested (${ui('Requested by')}).`) },
     { id: 'half', title: 'Half (X and Y)', body: p(`A conditional statement “If X, then Y.” has two halves: X, what comes first (the antecedent), and Y, what follows (the consequent). The same words in two statements are one half. Clustered in ${page('terms', 'runs', 'Terms')}.`) },
     { id: 'cluster', title: 'Cluster (term cluster)', body: p(`A group of halves that mean nearly the same thing, found by a term clustering run. It is a candidate for an ontology term, not a term: an expert decides. Read in ${page('terms', 'cluster-page', 'Terms')}.`) },
+    { id: 'decision', title: 'Decision (on a cluster)', body: p(`What an expert says about a cluster: a term, not a term, the same term as another cluster, or unsure, with a label, a definition and a comment. Each expert’s latest decision is the current one. Made in ${page('terms', 'decisions', 'Terms')}.`) },
     { id: 'noise', title: 'Noise', body: p(`A half that no cluster took, because too few halves near it say the same thing. See ${page('terms', 'noise', 'Noise')}.`) },
     { id: 'orchestrator', title: 'Orchestrator', body: p(`The background service that carries out runs, downloads and enrichment. It picks up what you queue on its own; see ${page('runs', 'statuses', 'Statuses')}.`) },
   ],

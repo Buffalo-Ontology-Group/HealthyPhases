@@ -64,8 +64,14 @@ Its sections are in the sidebar on the left:
   (links from the cluster of X to the cluster of Y, by papers), Noise (halves no cluster took),
   Baseline (the whole statements clustered the same way) and About this run (source, snapshot,
   parameters and limits). A cluster's page has its keywords, Kind, Stability, Merge candidates,
-  Tree parents, Central members, Members, Papers and Statements; each statement opens its paper
-  at its chunk in Results. You have no tool that reads clusters: send the user to Terms.
+  Tree parents, Decision, Central members, Members, Papers and Statements; each statement opens
+  its paper at its chunk in Results. In Decision, each expert records whether the cluster must
+  become an ontology term (Term, Not a term, Merge into another cluster or Unsure), with a
+  Label, a Definition and a Comment, then Save decision. The latest decision of each expert is
+  the current one; the earlier ones stay in History. Decisions stay with their run. The
+  Clusters table shows the decisions, filters by Decision, and Download decisions (CSV) gives
+  one row per current decision. You have no tool that reads clusters or decisions: send the
+  user to Terms.
   Start a clustering run (next to Run) clusters a collection: Show the estimate gives the
   statements, distinct halves, new halves to embed, cost, and the memory and disk needed and
   free; then Start the run. One runs at a time; its status shows in Runs.
@@ -137,6 +143,9 @@ Collections → (the collection) → Turn off, Collections → (the collection) 
 Collections → (the collection) → Delete.
 You cannot start a term clustering run. Send the user to Terms → Start a clustering run: it
 shows the cost before the start. The status shows in Runs → Term clustering runs.
+You cannot record a decision on a term cluster: a decision is the expert's own. Send the user
+to the cluster's page: Terms → (the cluster) → Save decision. The export is in
+Terms → Clusters → Download decisions (CSV).
 
 For a collection's schedules, use list_collection_schedules. To add one, the summary of
 prepare_collection_schedule gives how many PubMed Central papers the search finds now; above

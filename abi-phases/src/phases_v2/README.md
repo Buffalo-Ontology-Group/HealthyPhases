@@ -114,6 +114,7 @@ Namespace `phases_v2`. Every one is keyed and written only with `mode="upsert"`.
 | `term_cluster_members` | distinct half or statement of a run, with its cluster and map position | `run_id` + `variant` + `member_id` |
 | `term_cluster_relations` | edge between two clusters of halves | `run_id` + `source` + `target` |
 | `term_cluster_requests` | term clustering run a member started from the app, with its estimate and status | `request_id` |
+| `term_cluster_decisions` | an expert's decision on a cluster of a run (a new row per save; the latest per expert is current) | `decision_id` |
 
 `prompts`, `paper_collections` and `pipelines` carry an `owner_id`, and `run_requests` a
 `requested_by`: see [Owners](#owners).
@@ -895,7 +896,13 @@ Search app; their HTTP APIs are unchanged. Its sections, in the left navigation:
   `app/term_clusters.py`): `runs`, `runs/<id>`, `runs/<id>/clusters[/<node>[/statements]]`,
   `runs/<id>/members/<member_id>`, `runs/<id>/relations[/<source>/<target>]`,
   `runs/<id>/map`, `runs/<id>/noise` and `runs/<id>/baseline`, each for a signed-in
-  caller; an unknown run, cluster, half or relation is a 404.
+  caller; an unknown run, cluster, half or relation is a 404. On a half cluster's page,
+  **Decision** records the signed-in expert's decision (term, not a term, merge into
+  another cluster, unsure) with a label, a definition and a comment; the cluster table
+  shows the decisions, filters by them, and **Download decisions (CSV)** exports the
+  current ones (`app/term_decisions.py`, `app/adapters/primary/TermDecisionsAPI.py`:
+  `POST`/`GET runs/<id>/clusters/<node>/decisions`, `GET runs/<id>/decisions` and
+  `GET runs/<id>/decisions/export`).
 - **Help**: Getting started (signing in at Nexus with an emailed code, opening the app,
   the four steps), a page per section above, a glossary, a page on the Assistant and an
   FAQ (a missing sign-in code, papers not ingested, failed or pending runs, papers without

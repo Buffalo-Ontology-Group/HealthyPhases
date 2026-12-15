@@ -142,7 +142,7 @@ button, input, select, textarea, .button {
 input, select, textarea { width: 100%; min-width: 0; }
 select[multiple] { min-height: 9rem; }
 textarea { resize: vertical; min-height: 18rem; font: .86rem/1.6 var(--mono); }
-input[type='checkbox'] { width: auto; accent-color: var(--accent); }
+input[type='checkbox'], input[type='radio'] { width: auto; accent-color: var(--accent); }
 button, .button { cursor: pointer; font-weight: 600; text-decoration: none; display: inline-flex; align-items: center; justify-content: center; gap: .4rem; white-space: nowrap; }
 button:hover, .button:hover { border-color: var(--accent); }
 button.primary, .button.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
@@ -483,6 +483,14 @@ th[aria-sort='ascending'] .th-sort::after { content: ' ↑'; color: var(--ink); 
 .term-half { font-size: .84rem; margin: .1rem 0; }
 .term-half.here .term-half-text { background: var(--mark); border-radius: 3px; padding: 0 .15rem; }
 .term-side { display: inline-block; min-width: 2.2rem; color: var(--mute); font-weight: 600; }
+.term-choices { border: 0; padding: 0; margin: 0; display: flex; flex-wrap: wrap; gap: 0 1.4rem; }
+.term-choices legend { font-size: .82rem; font-weight: 600; padding: 0; margin: 0 0 .1rem; width: 100%; }
+.term-choices .check { margin: .3rem 0; }
+.term-decisions { list-style: none; padding: 0; margin: 0 0 .8rem; }
+.term-decisions > li { padding: .5rem 0; border-bottom: 1px solid var(--rule); }
+.term-definition, .term-comment { margin: .3rem 0 0; font-size: .88rem; white-space: pre-line; }
+.term-definition .term-side, .term-comment .term-side { min-width: 5.5rem; }
+.term-history summary { cursor: pointer; font-weight: 600; font-size: .88rem; }
 .try-chunk.current { outline: 2px solid var(--accent); outline-offset: 4px; border-radius: 6px; }
 .try-items li.current { background: var(--mark); border-radius: 4px; }
 th.narrow { width: 1%; white-space: nowrap; }
