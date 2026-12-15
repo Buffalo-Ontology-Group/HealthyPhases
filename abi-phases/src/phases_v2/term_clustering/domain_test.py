@@ -676,3 +676,35 @@ def test_parameters_refuse_nonsense():
         Parameters(seeds=())
     with pytest.raises(ValueError):
         Parameters(merge_threshold=1.5)
+
+
+def test_halves_go_to_the_vector_store_in_projection_batches():
+    from phases_v2.projection.vectors import PROJECTION_BATCH_SIZE
+
+    class CountingStore(FakeVectorStore):
+        def __init__(self):
+            super().__init__()
+            self.batches = []
+
+        def store(self, name, docs, vectors):
+            self.batches.append(len(docs))
+            super().store(name, docs, vectors)
+
+    halves = [
+        domain.Half(f"h{i}", f"made up half {i}", f"made up half {i}")
+        for i in range(PROJECTION_BATCH_SIZE * 2 + 1)
+    ]
+    sink = CountingStore()
+
+    embedded = domain.embed_halves(
+        halves,
+        embedder=FakeEmbedder(DIMENSION),
+        sink=sink,
+        ledger=FakeProjectionLedger(),
+        dimension=DIMENSION,
+    )
+
+    assert embedded == len(halves)
+    # One Qdrant upsert per batch: a large batch of 3,072-dimension vectors
+    # goes above the Qdrant request limit (32 MiB).
+    assert sink.batches == [PROJECTION_BATCH_SIZE, PROJECTION_BATCH_SIZE, 1]

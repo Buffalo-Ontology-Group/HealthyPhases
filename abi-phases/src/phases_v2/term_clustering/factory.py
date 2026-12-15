@@ -7,7 +7,7 @@ the ledger are the projection's own; results go to the module's datasets.
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from phases_v2.term_clustering import domain
 from phases_v2.term_clustering.interfaces import (
@@ -16,6 +16,9 @@ from phases_v2.term_clustering.interfaces import (
     Parameters,
     RunInputs,
 )
+
+if TYPE_CHECKING:
+    from phases_v2 import PhasesV2Configuration
 
 
 def current_conditional_prompt() -> str:
@@ -96,7 +99,7 @@ def _reading_ports(engine) -> dict[str, Any]:
     )
 
 
-def _ports(engine) -> dict[str, Any]:
+def _ports(engine, configuration=None) -> dict[str, Any]:
     from naas_abi_core.services.vector_store.adapters.QdrantAdapter import (
         QdrantAdapter,
     )
@@ -115,7 +118,7 @@ def _ports(engine) -> dict[str, Any]:
         raise TypeError("Term clustering reads its vectors back from Qdrant.")
     vector_store.initialize()
     return _reading_ports(engine) | dict(
-        embedder=embedder_for(engine),
+        embedder=embedder_for(engine, configuration=configuration),
         sink=VectorStoreSink(vector_store),
         reader=QdrantVectorReader(vector_store.adapter.client),
         clusterer=UmapHdbscan(),
@@ -128,9 +131,15 @@ def plan(engine, inputs: RunInputs) -> domain.Plan:
 
 
 def run(
-    engine, inputs: RunInputs, log: Callable[[str], None] = print
+    engine,
+    inputs: RunInputs,
+    log: Callable[[str], None] = print,
+    *,
+    configuration: PhasesV2Configuration | None = None,
 ) -> domain.RunReport:
-    return domain.run_clustering(inputs, log=log, **_ports(engine))
+    """Make the run. A script passes the module ``configuration``: the engine
+    it gets from the module cannot look the module up."""
+    return domain.run_clustering(inputs, log=log, **_ports(engine, configuration))
 
 
 def sweep(
@@ -138,5 +147,7 @@ def sweep(
     inputs: RunInputs,
     sizes: Iterable[int],
     log: Callable[[str], None] = print,
+    *,
+    configuration: PhasesV2Configuration | None = None,
 ) -> tuple[domain.Plan, list[dict[str, Any]]]:
-    return domain.sweep(inputs, sizes, log=log, **_ports(engine))
+    return domain.sweep(inputs, sizes, log=log, **_ports(engine, configuration))

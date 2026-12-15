@@ -186,3 +186,27 @@ def test_a_run_and_a_sweep_get_the_real_adapters(dataset, monkeypatch):
         assert isinstance(ports["clusterer"], UmapHdbscan)
         assert isinstance(ports["store"], DatasetResultStore)
         assert isinstance(ports["counter"], TiktokenCounter)
+
+
+def test_a_script_run_uses_the_configuration_it_is_given(dataset, monkeypatch):
+    adapter = QdrantAdapter.__new__(QdrantAdapter)
+    adapter.client = QdrantClient(":memory:")
+    vector_store = SimpleNamespace(adapter=adapter, initialize=lambda: None)
+    seen = {}
+    monkeypatch.setattr(
+        domain, "run_clustering", lambda inputs, **ports: seen.setdefault("run", ports)
+    )
+    monkeypatch.setattr(
+        domain, "sweep", lambda inputs, sizes, **ports: seen.setdefault("sweep", ports)
+    )
+    # The engine a script gets from its module has no ``modules``.
+    engine = SimpleNamespace(services=_engine(dataset, vector_store).services)
+    configuration = SimpleNamespace(openai_api_key=None)
+
+    factory.run(engine, factory.run_inputs("one"), configuration=configuration)
+    factory.sweep(engine, factory.run_inputs("one"), [10], configuration=configuration)
+
+    assert {key: type(ports["embedder"]) for key, ports in seen.items()} == {
+        "run": OpenAIEmbedder,
+        "sweep": OpenAIEmbedder,
+    }
