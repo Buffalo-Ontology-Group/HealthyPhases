@@ -102,7 +102,6 @@ def project_docs(
     sink: VectorSink,
     ledger: ProjectionLedger,
     report: ProjectionReport,
-    batch_size: int | None = None,
 ) -> ProjectionReport:
     """Embed and store the ``docs`` the ledger does not hold for ``target``.
 
@@ -115,9 +114,8 @@ def project_docs(
     if not outstanding:
         return report
 
-    batch_size = batch_size or PROJECTION_BATCH_SIZE
-    for start in range(0, len(outstanding), batch_size):
-        batch = outstanding[start : start + batch_size]
+    for start in range(0, len(outstanding), PROJECTION_BATCH_SIZE):
+        batch = outstanding[start : start + PROJECTION_BATCH_SIZE]
         vectors = embedder.embed([doc.text for doc in batch])
         if len(vectors) != len(batch):
             raise ValueError(

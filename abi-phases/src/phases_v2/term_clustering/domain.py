@@ -71,9 +71,6 @@ from phases_v2.term_clustering.interfaces import (
 
 Log = Callable[[str], None]
 
-#: Halves embedded per batch; the ledger records each batch in one commit.
-EMBED_BATCH = 1024
-
 
 def _quiet(_message: str) -> None:
     return None
@@ -923,7 +920,6 @@ def embed_halves(
         sink=sink,
         ledger=ledger,
         report=ProjectionReport(),
-        batch_size=EMBED_BATCH,
     )
     return report.projected
 

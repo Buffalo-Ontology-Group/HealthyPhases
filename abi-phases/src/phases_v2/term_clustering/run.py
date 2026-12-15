@@ -69,6 +69,7 @@ def main(
     argv: list[str],
     *,
     engine: Any,
+    configuration: Any = None,
     factory: Any = None,
     out: TextIO = sys.stdout,
     err: TextIO = sys.stderr,
@@ -93,10 +94,12 @@ def main(
         if args.estimate:
             result: dict[str, Any] = {"plan": asdict(factory.plan(engine, inputs))}
         elif args.sweep:
-            plan, rows = factory.sweep(engine, inputs, args.sweep, log=log)
+            plan, rows = factory.sweep(
+                engine, inputs, args.sweep, log=log, configuration=configuration
+            )
             result = {"plan": asdict(plan), "sweep": rows}
         else:
-            report = factory.run(engine, inputs, log=log)
+            report = factory.run(engine, inputs, log=log, configuration=configuration)
             result = asdict(report)
     except (SelectionError, ValueError) as refused:
         print(f"term_clustering: {refused}", file=err)
@@ -139,4 +142,7 @@ def _text(result: dict[str, Any]) -> str:
 if __name__ == "__main__":
     from phases_v2 import ABIModule
 
-    sys.exit(main(sys.argv[1:], engine=ABIModule.get_instance().engine))
+    module = ABIModule.get_instance()
+    sys.exit(
+        main(sys.argv[1:], engine=module.engine, configuration=module.configuration)
+    )

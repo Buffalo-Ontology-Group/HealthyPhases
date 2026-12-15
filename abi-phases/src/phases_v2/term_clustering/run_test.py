@@ -34,13 +34,13 @@ class Factory:
             raise self.error
         return PLAN
 
-    def sweep(self, engine, inputs, sizes, log):
-        self.calls.append(("sweep", sizes))
+    def sweep(self, engine, inputs, sizes, log, configuration=None):
+        self.calls.append(("sweep", sizes, configuration))
         log("sweeping")
         return PLAN, [{"min_cluster_size": s, "clusters": 1} for s in sizes]
 
-    def run(self, engine, inputs, log):
-        self.calls.append(("run", inputs))
+    def run(self, engine, inputs, log, configuration=None):
+        self.calls.append(("run", inputs, configuration))
         if self.error:
             raise self.error
         return domain.RunReport("terms_x", "succeeded", True, PLAN, {"halves": 10}, 6)
@@ -113,3 +113,22 @@ def test_a_refused_selection_exits_2_and_a_cost_above_the_limit_exits_3():
     above = CostAboveLimit(Estimate(10, 0, 10, 10**9, 130.0, 20.0))
     code, _, err = _main(["--collection", "c"], Factory(above))
     assert code == 3 and "USD 130.00" in err
+
+
+def test_the_module_configuration_reaches_the_run_and_the_sweep():
+    factory = Factory()
+    out, err = io.StringIO(), io.StringIO()
+    for argv in (["--collection", "c"], ["--collection", "c", "--sweep", "25"]):
+        run.main(
+            argv,
+            engine="engine",
+            configuration="config",
+            factory=factory,
+            out=out,
+            err=err,
+        )
+
+    assert [c[-1] for c in factory.calls if c[0] in ("run", "sweep")] == [
+        "config",
+        "config",
+    ]
