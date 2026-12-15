@@ -41,7 +41,7 @@ from phases_v2.projection.interfaces import (
     VectorDoc,
     VectorSink,
 )
-from phases_v2.projection.vectors import project_docs
+from phases_v2.projection.vectors import PROJECTION_BATCH_SIZE, project_docs
 from phases_v2.term_clustering.interfaces import (
     DOMAIN,
     FAILED,
@@ -52,6 +52,7 @@ from phases_v2.term_clustering.interfaces import (
     METHODOLOGICAL,
     PRICE_PER_MILLION_TOKENS,
     RUNNING,
+    RUNNING_TIMEOUT,
     SENTENCES,
     SENTENCES_COLLECTION,
     SUCCEEDED,
@@ -60,6 +61,7 @@ from phases_v2.term_clustering.interfaces import (
     Estimate,
     Parameters,
     ResultStore,
+    RunInProgress,
     RunInputs,
     Selection,
     SelectionError,
@@ -88,8 +90,9 @@ FORM = re.compile(
     r"^\s*If\s+(.*)[,—–]([\'\"’”]?)\s*then,?\s+(.*?)\s*\.?\s*$",
     re.IGNORECASE | re.DOTALL,
 )
-# Only when no comma comes before any "then" ("If X (45+) then Y"). The split
-# is at the FIRST "then": a consequent often goes on with "and then".
+# Only when no comma comes before any "then" ("If X (45+) then Y"); the
+# split refuses it otherwise. The split is at the FIRST "then": a consequent
+# often goes on with "and then".
 FORM_NO_COMMA = re.compile(
     r"^\s*If\s+(.*?)\s+then,?\s+(.*?)\s*\.?\s*$", re.IGNORECASE | re.DOTALL
 )
@@ -99,7 +102,7 @@ def split_sentence(text: str) -> tuple[str, str] | None:
     """The antecedent and the consequent of "If X, then Y.", or None."""
     if m := FORM.match(text):
         antecedent, consequent = m.group(1).strip() + m.group(2), m.group(3).strip()
-    elif m := FORM_NO_COMMA.match(text):
+    elif (m := FORM_NO_COMMA.match(text)) and "," not in m.group(1):
         antecedent, consequent = m.group(1).strip(), m.group(2).strip()
     else:
         return None
@@ -192,6 +195,14 @@ def fingerprint(statements: Iterable[Statement]) -> str:
     digest = hashlib.sha256()
     for s in sorted(statements, key=lambda s: s.item_id):
         digest.update(f"{len(s.item_id)}:{s.item_id}|{len(s.text)}:{s.text}\n".encode())
+    return digest.hexdigest()
+
+
+def ids_fingerprint(ids: Iterable[str]) -> str:
+    """sha256 of a set of ids, in sorted order."""
+    digest = hashlib.sha256()
+    for item_id in sorted(ids):
+        digest.update(f"{len(item_id)}:{item_id}\n".encode())
     return digest.hexdigest()
 
 
@@ -825,6 +836,8 @@ class Plan:
     estimate: Estimate
     #: The status of a run with these inputs, if there is one.
     existing_status: str | None
+    #: Statements in the form that have a sentence vector: the baseline's points.
+    sentences_with_vector: int = 0
 
 
 @dataclass
@@ -838,37 +851,63 @@ class RunReport:
     embedded: int = 0
 
 
+@dataclass
+class _Prepared:
+    plan: Plan
+    selection: Selection
+    conditionals: list[Conditional]
+    halves: list[Half]
+    existing: dict[str, Any] | None
+    #: Item ids of the statements in the form that have a sentence vector.
+    with_vector: list[str]
+
+
+def _estimate(
+    texts: list[str], halves: int, counter: TokenCounter, max_usd: float
+) -> Estimate:
+    tokens = counter.count(texts) if texts else 0
+    return Estimate(
+        halves=halves,
+        already_embedded=halves - len(texts),
+        to_embed=len(texts),
+        tokens=tokens,
+        usd=round(tokens / 1e6 * PRICE_PER_MILLION_TOKENS, 6),
+        max_usd=max_usd,
+    )
+
+
 def _prepare(
     inputs: RunInputs,
     source: StatementSource,
     counter: TokenCounter,
     ledger: ProjectionLedger,
+    reader: VectorReader,
     store: ResultStore,
-) -> tuple[Plan, Selection, list[Conditional], list[Half], dict[str, Any] | None]:
+) -> _Prepared:
     selection = source.select(
-        inputs.collection_id, inputs.model_id, inputs.prompt_id, inputs.snapshot
+        inputs.collection_id,
+        inputs.model_id,
+        inputs.prompt_id,
+        inputs.chunker_id,
+        inputs.snapshot,
     )
     conditionals, unparsed = parse(selection.statements)
     halves = distinct_halves(conditionals)
+    item_ids = [c.statement.item_id for c in conditionals]
+    present = reader.present(SENTENCES_COLLECTION, item_ids) if item_ids else []
+    with_vector = [item_id for item_id, ok in zip(item_ids, present) if ok]
     run_id = identity.term_clustering_run_id(
         inputs.collection_id,
         inputs.model_id,
         inputs.prompt_id,
+        inputs.chunker_id,
         inputs.parameters.as_dict(),
         fingerprint(selection.statements),
+        ids_fingerprint(with_vector),
     )
     existing = store.run(run_id)
     done = ledger.projected_keys(HALVES_LEDGER)
-    missing = [h for h in halves if h.half_id not in done]
-    tokens = counter.count([h.text for h in missing]) if missing else 0
-    estimate = Estimate(
-        halves=len(halves),
-        already_embedded=len(halves) - len(missing),
-        to_embed=len(missing),
-        tokens=tokens,
-        usd=round(tokens / 1e6 * PRICE_PER_MILLION_TOKENS, 6),
-        max_usd=inputs.max_cost_usd,
-    )
+    missing = [h.text for h in halves if h.half_id not in done]
     plan = Plan(
         run_id=run_id,
         snapshot=selection.snapshot,
@@ -879,10 +918,11 @@ def _prepare(
         papers=len({c.statement.paper_id for c in conditionals}),
         chunks=len({c.statement.chunk_id for c in conditionals}),
         halves=len(halves),
-        estimate=estimate,
+        estimate=_estimate(missing, len(halves), counter, inputs.max_cost_usd),
         existing_status=existing["status"] if existing else None,
+        sentences_with_vector=len(with_vector),
     )
-    return plan, selection, conditionals, halves, existing
+    return _Prepared(plan, selection, conditionals, halves, existing, with_vector)
 
 
 def plan_run(
@@ -891,10 +931,11 @@ def plan_run(
     source: StatementSource,
     counter: TokenCounter,
     ledger: ProjectionLedger,
+    reader: VectorReader,
     store: ResultStore,
 ) -> Plan:
     """What a run with ``inputs`` would read and cost. Writes nothing."""
-    return _prepare(inputs, source, counter, ledger, store)[0]
+    return _prepare(inputs, source, counter, ledger, reader, store).plan
 
 
 def embed_halves(
@@ -915,7 +956,7 @@ def embed_halves(
     report = project_docs(
         target=HALVES_LEDGER,
         collection=HALVES_COLLECTION,
-        docs=[VectorDoc(h.half_id, h.text, {"half_id": h.half_id}) for h in halves],
+        docs=[_half_doc(h) for h in halves],
         embedder=embedder,
         sink=sink,
         ledger=ledger,
@@ -924,17 +965,14 @@ def embed_halves(
     return report.projected
 
 
-def halves_points(halves: list[Half], reader: VectorReader, dimension: int) -> Points:
-    ids = [h.half_id for h in halves]
-    vectors, found = reader.read(HALVES_COLLECTION, ids, dimension)
-    if not found.all():
-        raise RuntimeError(
-            f"{int((~found).sum())} halves have no vector in {HALVES_COLLECTION}, "
-            "but the ledger says they are embedded. Run again to embed them."
-        )
+def _half_doc(half: Half) -> VectorDoc:
+    return VectorDoc(half.half_id, half.text, {"half_id": half.half_id})
+
+
+def _halves_as_points(halves: list[Half], vectors: np.ndarray) -> Points:
     return Points(
         HALVES,
-        ids,
+        [h.half_id for h in halves],
         [h.text for h in halves],
         vectors,
         [h.statement_ids for h in halves],
@@ -945,10 +983,61 @@ def halves_points(halves: list[Half], reader: VectorReader, dimension: int) -> P
     )
 
 
+def halves_points(
+    halves: list[Half],
+    *,
+    reader: VectorReader,
+    embedder: Embedder,
+    sink: VectorSink,
+    counter: TokenCounter,
+    dimension: int,
+    max_usd: float,
+    log: Log = _quiet,
+) -> tuple[Points, Estimate | None]:
+    """The halves' vectors, read back from the vector store.
+
+    A half the ledger holds but the store lost (a collection deleted or
+    restored from an older copy) is embedded again here, within ``max_usd``;
+    the ledger already records it. Returns the points and, when halves were
+    embedded again, their estimate.
+    """
+    ids = [h.half_id for h in halves]
+    vectors, found = reader.read(HALVES_COLLECTION, ids, dimension)
+    lost = [h for h, ok in zip(halves, found) if not ok]
+    if not lost:
+        return _halves_as_points(halves, vectors), None
+
+    estimate = _estimate([h.text for h in lost], len(halves), counter, max_usd)
+    if estimate.above_limit:
+        raise CostAboveLimit(estimate)
+    log(
+        f"{len(lost)} halves are in the ledger but have no vector in "
+        f"{HALVES_COLLECTION}; embedding them again"
+    )
+    sink.ensure_collection(HALVES_COLLECTION, embedder.dimension)
+    for start in range(0, len(lost), PROJECTION_BATCH_SIZE):
+        batch = lost[start : start + PROJECTION_BATCH_SIZE]
+        embedded = embedder.embed([h.text for h in batch])
+        if len(embedded) != len(batch):
+            raise ValueError(
+                f"The embedder gave {len(embedded)} vectors for {len(batch)} halves."
+            )
+        sink.store(HALVES_COLLECTION, [_half_doc(h) for h in batch], embedded)
+
+    vectors, found = reader.read(HALVES_COLLECTION, ids, dimension)
+    if not found.all():
+        raise RuntimeError(
+            f"{int((~found).sum())} halves still have no vector in "
+            f"{HALVES_COLLECTION} after they were embedded again. Check that "
+            "the collection can be written, then run again."
+        )
+    return _halves_as_points(halves, vectors), estimate
+
+
 def sentence_points(
     statements: list[Statement], reader: VectorReader, dimension: int
 ) -> tuple[Points, int]:
-    """The statements that have a vector, and how many have none yet."""
+    """The statements that have a vector, and how many have none."""
     ids = [s.item_id for s in statements]
     vectors, found = reader.read(SENTENCES_COLLECTION, ids, dimension)
     kept = [s for s, ok in zip(statements, found) if ok]
@@ -963,6 +1052,77 @@ def sentence_points(
         ),
         int((~found).sum()),
     )
+
+
+def baseline_variant(
+    run_id: str,
+    statements: list[Statement],
+    with_vector: list[str],
+    *,
+    reader: VectorReader,
+    clusterer: Clusterer,
+    p: Parameters,
+    log: Log = _quiet,
+) -> VariantResult:
+    """The whole-statement baseline, on the statements that have a vector.
+
+    With too few of them to reduce (a collection extracted but not projected
+    yet), the baseline is skipped and the counts say why: the halves result
+    does not depend on it.
+    """
+    chosen = set(with_vector)
+    points, _ = sentence_points(
+        [s for s in statements if s.item_id in chosen], reader, p.embedding_dimension
+    )
+    without_vector = len(statements) - len(points.ids)
+    if len(points.ids) <= p.neighbours:
+        reason = (
+            f"{len(points.ids)} of {len(statements)} statements have a vector in "
+            f"{SENTENCES_COLLECTION}; the baseline needs more than {p.neighbours}"
+        )
+        log(f"{SENTENCES}: skipped: {reason}")
+        return VariantResult(
+            [],
+            [],
+            [],
+            {
+                "skipped": reason,
+                "points": len(points.ids),
+                "without_vector": without_vector,
+            },
+        )
+    baseline = describe_variant(
+        run_id, points, cluster_points(points, clusterer, p, log), p
+    )
+    baseline.counts["without_vector"] = without_vector
+    return baseline
+
+
+def _as_utc(moment: datetime) -> datetime:
+    return moment if moment.tzinfo else moment.replace(tzinfo=UTC)
+
+
+def _check_can_start(prepared: _Prepared, inputs: RunInputs, now: datetime) -> None:
+    """Refuse a run that cannot start; nothing is written before this."""
+    p = inputs.parameters
+    existing = prepared.existing
+    if existing is not None and existing.get("status") == RUNNING:
+        started = existing.get("started_at")
+        if started is not None and now - _as_utc(started) < RUNNING_TIMEOUT:
+            raise RunInProgress(prepared.plan.run_id, _as_utc(started))
+    if prepared.plan.estimate.above_limit:
+        raise CostAboveLimit(prepared.plan.estimate)
+    if not prepared.conditionals:
+        raise SelectionError(
+            f"Collection {inputs.collection_id} has no statements in the "
+            f"'If X, then Y.' form from {inputs.model_id} with prompt "
+            f"{inputs.prompt_id} at snapshot {prepared.plan.snapshot}."
+        )
+    if len(prepared.halves) <= p.neighbours:
+        raise SelectionError(
+            f"Collection {inputs.collection_id} gives {len(prepared.halves)} "
+            f"distinct halves; a run needs more than {p.neighbours}."
+        )
 
 
 def run_clustering(
@@ -982,34 +1142,30 @@ def run_clustering(
     """Select, embed, cluster both variants and write the results.
 
     A succeeded run with the same id ends the call at once: nothing is
-    embedded and nothing is written. Above the cost limit it raises
+    embedded and nothing is written. A run with the same id that started less
+    than :data:`RUNNING_TIMEOUT` ago and has no end status raises
+    :class:`RunInProgress`. Above the cost limit it raises
     :class:`CostAboveLimit` before any write. Any later failure marks the run
     failed, with the error, and raises; a new call with the same inputs
-    starts it again and writes over its rows.
+    starts it again, and deletes the rows of the earlier attempt before it
+    writes its own.
     """
     p = inputs.parameters
-    plan, selection, conditionals, halves, existing = _prepare(
-        inputs, source, counter, ledger, store
-    )
+    prepared = _prepare(inputs, source, counter, ledger, reader, store)
+    plan, conditionals, halves = prepared.plan, prepared.conditionals, prepared.halves
     log(
         f"run {plan.run_id}: snapshot {plan.snapshot}, {plan.statements} statements "
         f"({plan.unparsed} not in the form), {plan.halves} halves; embedding "
         f"{plan.estimate.to_embed} halves, {plan.estimate.tokens} tokens, "
         f"USD {plan.estimate.usd:.4f}"
     )
+    existing = prepared.existing
     if existing is not None and existing.get("status") == SUCCEEDED:
         log(f"run {plan.run_id} already succeeded; nothing to do")
         return RunReport(
             plan.run_id, SUCCEEDED, False, plan, existing.get("counts") or {}
         )
-    if plan.estimate.above_limit:
-        raise CostAboveLimit(plan.estimate)
-    if not conditionals:
-        raise SelectionError(
-            f"Collection {inputs.collection_id} has no statements in the "
-            f"'If X, then Y.' form from {inputs.model_id} with prompt "
-            f"{inputs.prompt_id} at snapshot {plan.snapshot}."
-        )
+    _check_can_start(prepared, inputs, now())
 
     row: dict[str, Any] = {
         "run_id": plan.run_id,
@@ -1017,8 +1173,9 @@ def run_clustering(
         "snapshot_id": plan.snapshot,
         "model_id": inputs.model_id,
         "prompt_id": inputs.prompt_id,
+        "chunker_id": inputs.chunker_id,
         "parameters": p.as_dict(),
-        "selection_sha256": fingerprint(selection.statements),
+        "selection_sha256": fingerprint(prepared.selection.statements),
         "status": RUNNING,
         "requested_by": inputs.requested_by,
         "started_at": now(),
@@ -1033,28 +1190,41 @@ def run_clustering(
             dimension=p.embedding_dimension,
         )
         log(f"embedded {embedded} halves")
+        spent = plan.estimate.usd if embedded else 0.0
+        points, again = halves_points(
+            halves,
+            reader=reader,
+            embedder=embedder,
+            sink=sink,
+            counter=counter,
+            dimension=p.embedding_dimension,
+            max_usd=inputs.max_cost_usd - spent,
+            log=log,
+        )
         embedding = {
             "model": p.embedding_model,
             "halves": plan.halves,
             "embedded": embedded,
-            "tokens": plan.estimate.tokens if embedded else 0,
-            "usd": plan.estimate.usd if embedded else 0.0,
+            "embedded_again": again.to_embed if again else 0,
+            "tokens": (plan.estimate.tokens if embedded else 0)
+            + (again.tokens if again else 0),
+            "usd": round(spent + (again.usd if again else 0.0), 6),
         }
-
-        points = halves_points(halves, reader, p.embedding_dimension)
         clustering = cluster_points(points, clusterer, p, log)
         result = describe_variant(plan.run_id, points, clustering, p, conditionals)
         del points, clustering
 
-        sentences, without_vector = sentence_points(
-            [c.statement for c in conditionals], reader, p.embedding_dimension
+        baseline = baseline_variant(
+            plan.run_id,
+            [c.statement for c in conditionals],
+            prepared.with_vector,
+            reader=reader,
+            clusterer=clusterer,
+            p=p,
+            log=log,
         )
-        baseline = describe_variant(
-            plan.run_id, sentences, cluster_points(sentences, clusterer, p, log), p
-        )
-        baseline.counts["without_vector"] = without_vector
-        del sentences
 
+        store.clear(plan.run_id)
         store.write_clusters(result.clusters + baseline.clusters)
         store.write_members(result.members + baseline.members)
         store.write_relations(result.relations)
@@ -1091,7 +1261,14 @@ def run_clustering(
         )
         raise
     log(f"run {plan.run_id} succeeded")
-    return RunReport(plan.run_id, SUCCEEDED, True, plan, counts, embedded)
+    return RunReport(
+        plan.run_id,
+        SUCCEEDED,
+        True,
+        plan,
+        counts,
+        embedded + embedding["embedded_again"],
+    )
 
 
 def sweep(
@@ -1114,19 +1291,32 @@ def sweep(
     missing (within the cost limit), and writes no result.
     """
     p = inputs.parameters
-    plan, _selection, conditionals, halves, _existing = _prepare(
-        inputs, source, counter, ledger, store
-    )
+    prepared = _prepare(inputs, source, counter, ledger, reader, store)
+    plan, conditionals, halves = prepared.plan, prepared.conditionals, prepared.halves
     if plan.estimate.above_limit:
         raise CostAboveLimit(plan.estimate)
-    embed_halves(
+    if len(halves) <= p.neighbours:
+        raise SelectionError(
+            f"Collection {inputs.collection_id} gives {len(halves)} distinct "
+            f"halves; a sweep needs more than {p.neighbours}."
+        )
+    embedded = embed_halves(
         halves,
         embedder=embedder,
         sink=sink,
         ledger=ledger,
         dimension=p.embedding_dimension,
     )
-    points = halves_points(halves, reader, p.embedding_dimension)
+    points, _ = halves_points(
+        halves,
+        reader=reader,
+        embedder=embedder,
+        sink=sink,
+        counter=counter,
+        dimension=p.embedding_dimension,
+        max_usd=inputs.max_cost_usd - (plan.estimate.usd if embedded else 0.0),
+        log=log,
+    )
     unit = normalise(points.vectors)
     reduced = clusterer.reduce(
         unit,

@@ -28,7 +28,11 @@ from phases_v2.term_clustering.adapters.secondary.QdrantVectorReader import (
 )
 from phases_v2.term_clustering.adapters.secondary.TiktokenCounter import TiktokenCounter
 from phases_v2.term_clustering.adapters.secondary.UmapHdbscan import UmapHdbscan
-from phases_v2.term_clustering.interfaces import Parameters, SelectionError
+from phases_v2.term_clustering.interfaces import (
+    DEFAULT_CHUNKER,
+    Parameters,
+    SelectionError,
+)
 
 PAPER = "a" * 64
 
@@ -41,6 +45,12 @@ def test_the_defaults_are_the_default_model_and_the_current_conditional_prompt()
     assert inputs.model_id == DEFAULT_MODEL
     assert inputs.parameters == Parameters()
     assert inputs.max_cost_usd == 20.0 and inputs.requested_by is None
+    assert inputs.chunker_id == DEFAULT_CHUNKER
+
+
+def test_a_given_min_cluster_size_is_checked_even_0():
+    with pytest.raises(ValueError, match="2 or more"):
+        factory.run_inputs("c", min_cluster_size=0)
 
 
 def test_given_inputs_are_kept():
@@ -52,9 +62,11 @@ def test_given_inputs_are_kept():
         snapshot=9,
         max_cost_usd=1.5,
         requested_by="u1",
+        chunker_id="k",
     )
 
     assert (inputs.model_id, inputs.prompt_id, inputs.snapshot) == ("m", "p", 9)
+    assert inputs.chunker_id == "k"
     assert inputs.parameters.min_cluster_size == 25
     assert (inputs.max_cost_usd, inputs.requested_by) == (1.5, "u1")
 
@@ -64,7 +76,15 @@ def test_a_run_needs_a_collection():
         factory.run_inputs("")
 
 
+def _qdrant():
+    adapter = QdrantAdapter.__new__(QdrantAdapter)
+    adapter.client = QdrantClient(":memory:")
+    return SimpleNamespace(adapter=adapter, initialize=lambda: None)
+
+
 def _engine(dataset, vector_store=None):
+    if vector_store is None:
+        vector_store = _qdrant()
     configuration = SimpleNamespace(openai_api_key=None)
     return SimpleNamespace(
         services=SimpleNamespace(
@@ -109,6 +129,21 @@ def dataset(tmp_path_factory):
         ],
     )
     rows.write_rows(
+        "chunks",
+        [
+            {
+                "chunk_id": "c1",
+                "paper_id": PAPER,
+                "chunker_id": DEFAULT_CHUNKER,
+                "seq": 0,
+                "text": "",
+                "char_start": 0,
+                "char_end": 0,
+                "token_count": 0,
+            }
+        ],
+    )
+    rows.write_rows(
         "extractions",
         [
             {
@@ -146,9 +181,18 @@ def test_a_plan_reads_the_datasets_and_writes_nothing(dataset, monkeypatch):
     plan = factory.plan(_engine(dataset), factory.run_inputs("one", prompt_id="cond"))
 
     assert (plan.statements, plan.unparsed, plan.halves) == (2, 1, 2)
+    assert plan.sentences_with_vector == 0
     assert plan.estimate.to_embed == 2 and plan.estimate.tokens == 6
     assert plan.snapshot == before and plan.existing_status is None
     assert rows.snapshot() == before
+
+
+def test_a_plan_needs_qdrant(dataset):
+    with pytest.raises(TypeError, match="Qdrant"):
+        factory.plan(
+            _engine(dataset, SimpleNamespace(adapter=object())),
+            factory.run_inputs("one", prompt_id="cond"),
+        )
 
 
 def test_a_plan_of_an_unknown_collection_is_refused(dataset):

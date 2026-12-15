@@ -14,13 +14,17 @@ Every item of the `conditional_statement` prompt has the same form, so the
 phrasing is constant and only the meaning separates the points.
 
 1. **Select.** The succeeded statements of one collection, one model and one
-   prompt version, read at one pinned DuckLake snapshot. The collection
+   prompt version, from the chunks of one chunker (the declared chunker by
+   default: a paper chunked a second way and extracted again would otherwise
+   count two times), read at one pinned DuckLake snapshot. The collection
    resolves to papers as a collection run does (saved PubMed searches, folders,
    single papers), and the papers map to phases_v2 papers by content hash.
 2. **Split.** Each statement is cut at the last ", then" into its antecedent X
    and its consequent Y (`domain.split_sentence`). A made-up example: "If
    people sleep less, then they feel tired." gives X = "people sleep less" and
-   Y = "they feel tired". Statements not in the form are counted and left out.
+   Y = "they feel tired". With no ", then", the cut is at the first "then",
+   but only when no comma comes before it. Statements not in the form are
+   counted and left out.
 3. **Halves.** The halves are made distinct on a normalised key (case, spacing
    and the final period folded). Each distinct half keeps how often it is an
    antecedent and a consequent, and its statements and papers.
@@ -30,7 +34,10 @@ phrasing is constant and only the meaning separates the points.
    `phases_v2_term_halves`. The `projections` dataset (target
    `vector_term_halves`) is the ledger, so a half is never embedded two times,
    in any run. Before any call the run counts the tokens (tiktoken) and stops
-   when the price is above its limit (USD 20 by default).
+   when the price is above its limit (USD 20 by default). A half that the
+   ledger holds but Qdrant lost (a collection deleted or restored from an
+   older copy) is embedded again when the run reads the vectors back, within
+   what is left of the limit.
 5. **Cluster.** L2-normalise; UMAP to 10 dimensions (cosine, 15 neighbours,
    `min_dist` 0); HDBSCAN (excess of mass). HDBSCAN does not force a point into
    a cluster: "no term applies yet" shows as noise, not as a bad cluster. A
@@ -59,7 +66,9 @@ phrasing is constant and only the meaning separates the points.
     member the number of seeds that cluster it.
 11. **Baseline.** The whole statements are clustered the same way, with the
     vectors search already has (`phases_v2_extracted_items`). Statements with
-    no vector yet are counted and left out.
+    no vector yet are counted and left out. With 15 or fewer statements that
+    have a vector (a collection extracted but not projected yet), the
+    baseline is skipped, its counts say why, and the halves result is written.
 
 Cluster size counts paraphrases and repeated phrasings; the distinct papers
 are the real support. Consequents often keep a pronoun subject ("they ..."), so
@@ -84,14 +93,16 @@ uv run abi run script src/phases_v2/term_clustering/run.py -- \
     --collection <collection id> --min-cluster-size 40
 ```
 
-Add `--json` for JSON, `--model` and `--prompt-id` for another selection (the
-defaults are the coverage default model and the current conditional prompt
-version), and `--max-cost` for another limit. Exit codes: 0 done, 2 a bad flag
-or a collection that cannot be read, 3 above the cost limit.
+Add `--json` for JSON, `--model`, `--prompt-id` and `--chunker` for another
+selection (the defaults are the coverage default model, the current
+conditional prompt version and the declared chunker), and `--max-cost` for
+another limit. Exit codes: 0 done, 2 a bad flag or a collection that cannot be
+read, 3 above the cost limit, 4 a run with the same inputs is still running.
+Any other error is raised with its traceback, and the run is marked `failed`.
 
 The Dagster job `phases_v2_term_clustering` does the same run, with the
 `TermClusteringConfig` fields (`collection_id`, and optionally `model_id`,
-`prompt_id`, `min_cluster_size`, `snapshot`, `max_cost_usd`,
+`prompt_id`, `chunker_id`, `min_cluster_size`, `snapshot`, `max_cost_usd`,
 `requested_by`). Its tag `phases_v2/term_clustering` has a limit of 1 in
 `.deploy/docker/dagster/dagster.yaml`, so the queue starts one clustering run
 at a time.
@@ -99,11 +110,22 @@ at a time.
 ## One run, one id
 
 A run's id comes from the collection, the model, the prompt version, the
-parameters and the sha256 of the statements it read (item id and text). The
-snapshot fixes what is read; a later snapshot that holds the same statements
-gives the same id. When a run with the id has succeeded, a new call writes
-nothing and embeds nothing. A failed run is marked `failed` with its error; a
-new call with the same inputs runs it again and writes over its own rows.
+chunker, the parameters, the sha256 of the statements it read (item id and
+text) and the sha256 of the item ids among them that have a sentence vector.
+The snapshot fixes what is read; a later snapshot that holds the same
+statements, with the same vectors, gives the same id. When more statements
+get a vector (the projection caught up), the id changes and the baseline is
+made again; the halves embed nothing again.
+
+- When a run with the id has succeeded, a new call writes nothing and embeds
+  nothing.
+- When it is `running` and started less than 2 hours ago, a new call is
+  refused (`RunInProgress`, exit 4): the Dagster queue limit does not cover
+  the script. After 2 hours, a run whose process stopped without a status can
+  be started again.
+- A failed run is marked `failed` with its error. A new call with the same
+  inputs runs it again; it deletes the clusters, members and relations of the
+  earlier attempt before it writes its own.
 
 `domain.plan_run` (the script's `--estimate`) gives the id, the counts and the
 estimate before anything is written, for a caller that must show the cost
@@ -130,14 +152,19 @@ member, `statement_ids` lead to `extracted_items` (and so to chunks), and
 `ingested_papers`, `statements`, `unparsed`, `papers`, `chunks`, `halves`,
 `antecedents`, `consequents`) and, per variant under `variants`, the clusters,
 the clustered share, the paper spread, the kinds and the stability; for
-`halves` also the relations, the merges and the tree.
+`halves` also the relations, the merges and the tree. For `sentences`,
+`without_vector` counts the statements left out, and `skipped` says why when
+the baseline was not made. `embedding` holds the halves embedded by the run
+(`embedded`), those embedded again because Qdrant lost them
+(`embedded_again`), their tokens and their price.
 
 ## Resources
 
 Measured on 64,000 points of 3,072 dimensions with 4 threads (2026-12-15): one
 UMAP fit takes about 5 minutes (UMAP with a seed runs on one thread), HDBSCAN
 about one minute, and the process stays under 2 GB during UMAP. A run makes 8
-fits (3 seeds and the map, for both variants): about 45 minutes. The halves'
+fits (3 seeds and the map, for both variants): about 45 minutes. In
+production the Solitude run (63,582 halves) took 25 minutes. The halves'
 vectors take about 800 MB in Qdrant.
 
 ## Layout
@@ -167,7 +194,16 @@ Run `terms_fa7e3d7078cd6600` in production, status succeeded: collection
 `aacfc69f-e1c9-4362-901b-d8af57cdccf8` (its one member is the PubMed query
 `0144c4b9-1e28-432c-af95-7ff51fdeb829`), model `openai/gpt-4.1-mini`, prompt
 `conditional_statement_06c299d1b873`, DuckLake snapshot 217591, default
-parameters. 256 papers in the collection, 255 with statements: 35,589
+parameters.
+
+The run id rule changed after this run (it now holds the chunker and the
+statements that have a sentence vector), so the same inputs give a new id.
+The rows above stay under `terms_fa7e3d7078cd6600`; a run made with the new
+code (after #1305 lands) gets its own id, embeds nothing (the ledger holds
+every half) and takes about 25 minutes. Its selection is the same: production
+had one chunker (`window_1_f3393a06007a`), every statement had a sentence
+vector, and the stricter no-comma split changes none of the 47,986 items of
+this model and prompt. 256 papers in the collection, 255 with statements: 35,589
 statements from 5,069 chunks, 1 not in the form; 63,582 distinct halves
 (29,305 used as antecedents, 34,301 as consequents).
 

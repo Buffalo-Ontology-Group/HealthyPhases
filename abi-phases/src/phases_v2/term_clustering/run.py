@@ -4,7 +4,7 @@ On the deployment, from ``abi-phases/``::
 
     uv run abi run script src/phases_v2/term_clustering/run.py -- \\
         --collection ID [--min-cluster-size N] [--snapshot N] \\
-        [--model MODEL] [--prompt-id ID] [--max-cost USD] \\
+        [--model MODEL] [--prompt-id ID] [--chunker ID] [--max-cost USD] \\
         [--estimate | --sweep N [N ...]] [--json]
 
 ``--estimate`` prints what the run would read and cost, and writes nothing.
@@ -14,7 +14,8 @@ run embeds, clusters and writes its datasets; with the same inputs a second
 time it writes nothing.
 
 Exit codes: 0 done, 2 a bad flag or a collection that cannot be read, 3 the
-estimate is above ``--max-cost`` (nothing was embedded).
+estimate is above ``--max-cost`` (nothing was embedded), 4 a run with the
+same inputs is still running. Any other error is raised, with its traceback.
 """
 
 from __future__ import annotations
@@ -28,6 +29,7 @@ from typing import Any, TextIO
 from phases_v2.term_clustering.interfaces import (
     DEFAULT_MAX_COST_USD,
     CostAboveLimit,
+    RunInProgress,
     SelectionError,
 )
 
@@ -47,6 +49,9 @@ def parse(argv: list[str]) -> argparse.Namespace:
     )
     parser.add_argument(
         "--prompt-id", default=None, help="prompt version (default: the current one)"
+    )
+    parser.add_argument(
+        "--chunker", default=None, help="chunker id (default: the declared one)"
     )
     parser.add_argument(
         "--max-cost",
@@ -90,7 +95,14 @@ def main(
             snapshot=args.snapshot,
             max_cost_usd=args.max_cost,
             requested_by=args.requested_by,
+            chunker_id=args.chunker,
         )
+    except (ValueError, LookupError) as refused:
+        # Only the flags are checked here; errors of the run itself are not
+        # usage errors and keep their traceback.
+        print(f"term_clustering: {refused}", file=err)
+        return 2
+    try:
         if args.estimate:
             result: dict[str, Any] = {"plan": asdict(factory.plan(engine, inputs))}
         elif args.sweep:
@@ -101,12 +113,15 @@ def main(
         else:
             report = factory.run(engine, inputs, log=log, configuration=configuration)
             result = asdict(report)
-    except (SelectionError, ValueError) as refused:
+    except SelectionError as refused:
         print(f"term_clustering: {refused}", file=err)
         return 2
     except CostAboveLimit as above:
         print(f"term_clustering: {above}", file=err)
         return 3
+    except RunInProgress as running:
+        print(f"term_clustering: {running}", file=err)
+        return 4
     if args.json:
         print(json.dumps(result, indent=2, default=str), file=out)
     else:

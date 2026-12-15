@@ -8,10 +8,12 @@ counts tokens, reduces and clusters points, and keeps the results.
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
+from datetime import datetime, timedelta
 from typing import Any, Protocol
 
 import numpy as np
 
+from phases_v2.chunking.chunkers import DECLARED_CHUNKERS
 from phases_v2.projection.adapters.secondary.OpenAIEmbedder import DIMENSION, MODEL
 from phases_v2.projection.interfaces import Embedder, ProjectionLedger, VectorSink
 
@@ -43,6 +45,12 @@ SENTENCES_COLLECTION = "phases_v2_extracted_items"
 PRICE_PER_MILLION_TOKENS = 0.13
 #: A run whose embedding is estimated above this stops before any call.
 DEFAULT_MAX_COST_USD = 20.0
+#: The chunks whose statements a run reads, when no chunker is given.
+DEFAULT_CHUNKER = DECLARED_CHUNKERS[0].chunker_id
+#: A run with the same id that started less than this ago is taken to be
+#: still working: a second start is refused. After it, a run that stopped
+#: without a status (its process was killed) can be started again.
+RUNNING_TIMEOUT = timedelta(hours=2)
 
 DOMAIN = "domain"
 METHODOLOGICAL = "methodological"
@@ -91,6 +99,9 @@ class RunInputs:
     snapshot: int | None = None
     max_cost_usd: float = DEFAULT_MAX_COST_USD
     requested_by: str | None = None
+    #: Only statements of chunks cut by this chunker: a paper chunked a
+    #: second way and extracted again would otherwise count two times.
+    chunker_id: str = DEFAULT_CHUNKER
 
 
 @dataclass(frozen=True)
@@ -109,6 +120,7 @@ class Selection:
     collection_id: str
     model_id: str
     prompt_id: str
+    chunker_id: str
     #: Papers the collection resolves to, and those among them that are ingested.
     collection_papers: int
     ingested_papers: int
@@ -148,16 +160,32 @@ class CostAboveLimit(Exception):
         )
 
 
+class RunInProgress(Exception):
+    """A run with the same id started recently and has no end status yet."""
+
+    def __init__(self, run_id: str, started_at: datetime):
+        self.run_id = run_id
+        self.started_at = started_at
+        hours = RUNNING_TIMEOUT.total_seconds() / 3600
+        super().__init__(
+            f"Run {run_id} has been running since {started_at.isoformat()}. "
+            "Wait for it to end and read its result. If its process stopped "
+            f"without a status, start it again {hours:g} hours after its start."
+        )
+
+
 class StatementSource(Protocol):
     def select(
         self,
         collection_id: str,
         model_id: str,
         prompt_id: str,
+        chunker_id: str,
         snapshot: int | None,
     ) -> Selection:
-        """The succeeded statements of the collection's papers, read at one
-        snapshot (the current one when ``snapshot`` is None), in item id order.
+        """The succeeded statements of the collection's papers, from chunks
+        cut by ``chunker_id``, read at one snapshot (the current one when
+        ``snapshot`` is None), in item id order.
 
         Raises :class:`SelectionError` when the collection is unknown or one
         of its members cannot be read.
@@ -181,6 +209,11 @@ class VectorReader(Protocol):
         A matrix, not a list per id: 64,000 vectors of 3,072 Python floats
         would take several GB.
         """
+        ...
+
+    def present(self, collection: str, ids: list[str]) -> np.ndarray:
+        """A boolean mask of the ``ids`` that have a stored vector. Reads no
+        vector, so a plan can use it."""
         ...
 
 
@@ -210,6 +243,11 @@ class ResultStore(Protocol):
         ...
 
     def write_run(self, row: dict[str, Any]) -> None: ...
+
+    def clear(self, run_id: str) -> None:
+        """Delete the run's clusters, members and relations (not its run row),
+        so a retry does not keep rows of an earlier attempt."""
+        ...
 
     def write_clusters(self, rows: list[dict[str, Any]]) -> None: ...
 

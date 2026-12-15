@@ -42,6 +42,7 @@ from phases_v2.term_clustering.fakes import (
     FakeVectorStore,
 )
 from phases_v2.term_clustering.interfaces import (
+    DEFAULT_CHUNKER,
     DOMAIN,
     FAILED,
     HALVES,
@@ -55,6 +56,7 @@ from phases_v2.term_clustering.interfaces import (
     SUCCEEDED,
     CostAboveLimit,
     Parameters,
+    RunInProgress,
     RunInputs,
     SelectionError,
     Statement,
@@ -97,6 +99,12 @@ def test_without_a_comma_the_split_is_at_the_first_then():
         "X (45+)",
         "Y and then Z",
     )
+
+
+def test_a_comma_before_a_then_without_one_is_not_split():
+    # The no-comma form applies only when no comma comes before any "then":
+    # here it would give the antecedent "A, B, and".
+    assert split_sentence("If A, B, and then C.") is None
 
 
 def test_a_sentence_not_in_the_form_is_not_split():
@@ -311,6 +319,8 @@ def test_paper_spread_bins_clusters_by_their_papers():
 
 TOPICS = {"sleep": 0, "tired": 1, "exercise": 2, "mood": 3, "diet": 4}
 DIMENSION = 8
+#: The world is small: a run and its baseline need more points than this.
+NEIGHBOURS = 3
 
 
 def topic_vector(text: str) -> list[float]:
@@ -364,7 +374,9 @@ class World:
             "openai/gpt-4.1-mini",
             "conditional_statement_x",
             Parameters(
-                min_cluster_size=min_cluster_size, embedding_dimension=DIMENSION
+                min_cluster_size=min_cluster_size,
+                neighbours=NEIGHBOURS,
+                embedding_dimension=DIMENSION,
             ),
             max_cost_usd=max_cost,
         )
@@ -503,7 +515,9 @@ def test_other_parameters_make_another_run_but_embed_nothing_again():
             world.inputs.collection_id,
             world.inputs.model_id,
             world.inputs.prompt_id,
-            Parameters(min_cluster_size=2, embedding_dimension=DIMENSION),
+            Parameters(
+                min_cluster_size=2, neighbours=NEIGHBOURS, embedding_dimension=DIMENSION
+            ),
         )
     )
 
@@ -538,12 +552,12 @@ def test_a_failure_marks_the_run_failed_and_a_new_call_finishes_it():
     world = World()
     world.vectors.read = _broken(world.vectors.read)
 
-    with pytest.raises(RuntimeError, match="halves have no vector"):
+    with pytest.raises(RuntimeError, match="still have no vector"):
         world.run()
 
     (run,) = world.rows("term_cluster_runs")
     assert run["status"] == FAILED
-    assert "halves have no vector" in run["error"]
+    assert "still have no vector" in run["error"]
     assert world.rows("term_clusters") == []
 
     del world.vectors.read
@@ -604,10 +618,12 @@ def test_the_plan_gives_the_estimate_and_writes_nothing():
         source=world.source,
         counter=world.counter,
         ledger=world.ledger,
+        reader=world.vectors,
         store=world.store,
     )
 
     assert plan.halves == 18 and plan.estimate.to_embed == 18
+    assert plan.sentences_with_vector == 8
     assert plan.estimate.tokens == sum(len(t.split()) for t in world.counter.counted)
     assert plan.papers == 3 and plan.chunks == 3 and plan.unparsed == 1
     assert plan.existing_status is None
@@ -618,6 +634,7 @@ def test_the_plan_gives_the_estimate_and_writes_nothing():
         source=world.source,
         counter=world.counter,
         ledger=world.ledger,
+        reader=world.vectors,
         store=world.store,
     )
     assert again.existing_status == SUCCEEDED and again.estimate.to_embed == 0
@@ -708,3 +725,195 @@ def test_halves_go_to_the_vector_store_in_projection_batches():
     # One Qdrant upsert per batch: a large batch of 3,072-dimension vectors
     # goes above the Qdrant request limit (32 MiB).
     assert sink.batches == [PROJECTION_BATCH_SIZE, PROJECTION_BATCH_SIZE, 1]
+
+
+# ---- recovery paths -----------------------------------------------------
+
+
+def _other(world, **changes):
+    """The world's inputs with other parameters: another run id."""
+    values = dict(
+        min_cluster_size=2, neighbours=NEIGHBOURS, embedding_dimension=DIMENSION
+    )
+    values.update(changes)
+    return RunInputs(
+        world.inputs.collection_id,
+        world.inputs.model_id,
+        world.inputs.prompt_id,
+        Parameters(**values),
+        max_cost_usd=world.inputs.max_cost_usd,
+    )
+
+
+def test_halves_the_store_lost_are_embedded_again():
+    world = World()
+    world.run()
+    world.vectors.lose(
+        HALVES_COLLECTION, list(world.vectors.collections[HALVES_COLLECTION])
+    )
+    before = len(world.embedder.embedded)
+
+    report = world.run(_other(world))
+
+    assert report.status == SUCCEEDED and report.embedded == 18
+    assert len(world.embedder.embedded) == before + 18
+    assert world.vectors.count(HALVES_COLLECTION) == 18
+    run = next(
+        r for r in world.rows("term_cluster_runs") if r["run_id"] == report.run_id
+    )
+    assert run["embedding"]["embedded"] == 0
+    assert run["embedding"]["embedded_again"] == 18
+    assert run["cost_usd"] > 0
+    assert any("embedding them again" in m for m in world.messages)
+
+
+def test_embedding_lost_halves_again_keeps_the_cost_limit():
+    world = World()
+    world.run()
+    world.vectors.lose(
+        HALVES_COLLECTION, list(world.vectors.collections[HALVES_COLLECTION])
+    )
+    inputs = _other(world)
+    inputs = RunInputs(
+        inputs.collection_id,
+        inputs.model_id,
+        inputs.prompt_id,
+        inputs.parameters,
+        max_cost_usd=0.0,
+    )
+    before = len(world.embedder.embedded)
+
+    with pytest.raises(CostAboveLimit):
+        world.run(inputs)
+
+    assert len(world.embedder.embedded) == before
+    failed = [r for r in world.rows("term_cluster_runs") if r["status"] == FAILED]
+    assert len(failed) == 1 and "CostAboveLimit" in failed[0]["error"]
+
+
+def test_a_baseline_with_too_few_vectors_is_skipped_and_the_halves_succeed():
+    world = World()
+    world.vectors.collections[SENTENCES_COLLECTION] = {}
+    world.vectors.put(
+        SENTENCES_COLLECTION,
+        {s.item_id: topic_vector(s.text) for s in statements()[:2]},
+    )
+
+    report = world.run()
+
+    assert report.status == SUCCEEDED
+    baseline = report.counts["variants"][SENTENCES]
+    assert baseline["points"] == 2 and baseline["without_vector"] == 7
+    assert "needs more than 3" in baseline["skipped"]
+    assert {m["variant"] for m in world.rows("term_cluster_members")} == {HALVES}
+    assert report.counts["variants"][HALVES]["clusters"] > 0
+
+
+def test_more_sentence_vectors_make_a_new_run():
+    world = World()
+    first = world.run()
+    assert first.counts["variants"][SENTENCES]["without_vector"] == 1
+
+    world.vectors.put(
+        SENTENCES_COLLECTION, {s.item_id: topic_vector(s.text) for s in statements()}
+    )
+    second = world.run()
+
+    assert second.run_id != first.run_id and second.written
+    assert second.embedded == 0
+    assert second.counts["variants"][SENTENCES]["without_vector"] == 0
+    assert second.plan.sentences_with_vector == 9
+
+
+def test_a_retry_deletes_the_rows_of_an_earlier_attempt():
+    world = World()
+    run_id = domain.plan_run(
+        world.inputs,
+        source=world.source,
+        counter=world.counter,
+        ledger=world.ledger,
+        reader=world.vectors,
+        store=world.store,
+    ).run_id
+    stale = {"run_id": run_id, "variant": HALVES}
+    world.store.write_clusters([stale | {"node": "C99", "level": 0, "size": 1}])
+    world.store.write_members([stale | {"member_id": "gone", "text": "x"}])
+    world.store.write_relations([{"run_id": run_id, "source": "C98", "target": "C99"}])
+
+    world.run()
+
+    assert "C99" not in {c["node"] for c in world.rows("term_clusters")}
+    assert "gone" not in {m["member_id"] for m in world.rows("term_cluster_members")}
+    assert ("C98", "C99") not in {
+        (r["source"], r["target"]) for r in world.rows("term_cluster_relations")
+    }
+    assert world.rows("term_clusters")
+
+
+def _running(world, started_at):
+    run_id = domain.plan_run(
+        world.inputs,
+        source=world.source,
+        counter=world.counter,
+        ledger=world.ledger,
+        reader=world.vectors,
+        store=world.store,
+    ).run_id
+    world.store.write_run(
+        {"run_id": run_id, "status": RUNNING, "started_at": started_at}
+    )
+    return run_id
+
+
+def test_a_run_that_is_still_running_is_not_started_again():
+    world = World()
+    # Naive, as a timestamp column gives it back.
+    run_id = _running(world, datetime(2026, 12, 15, 11, 0))
+    writes = list(world.store.rows.writes)
+
+    with pytest.raises(RunInProgress, match=run_id) as raised:
+        world.run()
+
+    assert "2 hours after its start" in str(raised.value)
+    assert world.store.rows.writes == writes
+    assert world.embedder.embedded == []
+
+
+def test_a_run_that_stopped_without_a_status_can_start_again_later():
+    world = World()
+    _running(world, datetime(2026, 12, 15, 9, 0, tzinfo=UTC))
+
+    report = world.run()
+
+    assert report.status == SUCCEEDED and report.written
+
+
+def test_a_run_needs_more_halves_than_neighbours():
+    world = World(statements_list=statements()[:1])
+
+    with pytest.raises(SelectionError, match="2 distinct halves"):
+        world.run()
+
+    assert world.store.rows.writes == []
+
+
+def test_the_chunker_reaches_the_source_and_the_run_id():
+    world = World()
+    first = world.run()
+    assert world.source.calls[0][3] == DEFAULT_CHUNKER
+
+    other = RunInputs(
+        world.inputs.collection_id,
+        world.inputs.model_id,
+        world.inputs.prompt_id,
+        world.inputs.parameters,
+        chunker_id="window_2_x",
+    )
+    second = world.run(other)
+
+    assert world.source.calls[-1][3] == "window_2_x"
+    assert second.run_id != first.run_id
+    run = next(
+        r for r in world.rows("term_cluster_runs") if r["run_id"] == second.run_id
+    )
+    assert run["chunker_id"] == "window_2_x"
