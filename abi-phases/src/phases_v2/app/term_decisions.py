@@ -26,6 +26,8 @@ from phases_v2.term_clustering.interfaces import Decision, DecisionStore
 
 #: The summary of a cluster whose experts do not all agree.
 MIXED = "mixed"
+#: The most decisions a cluster's history shows, newest first.
+HISTORY_LIMIT = 100
 #: The columns of the CSV export, in order.
 CSV_COLUMNS = (
     "run_id",
@@ -52,14 +54,16 @@ class TermDecisions:
         *,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
         new_id: Callable[[], str] = lambda: uuid.uuid4().hex,
+        history_limit: int = HISTORY_LIMIT,
     ):
         """``users`` names the experts (``AppUsers``); without it, names are
-        left out."""
+        left out. ``history_limit`` is the most decisions a history shows."""
         self._store = store
         self._terms = terms
         self._users = users
         self._clock = clock
         self._new_id = new_id
+        self._history_limit = history_limit
 
     def save(
         self, run_id: str, node: str, values: Any, actor: Actor = NOBODY
@@ -95,7 +99,9 @@ class TermDecisions:
 
     def cluster(self, run_id: str, node: str, actor: Actor = NOBODY) -> dict[str, Any]:
         """The current decision of each expert on a cluster, the caller's own,
-        and the history, newest first."""
+        and the history, newest first. The history keeps the latest
+        ``history_limit`` decisions; ``history_more`` tells that there are
+        earlier ones."""
         store = self._ready()
         nodes = self._terms.half_nodes(run_id)
         if node not in nodes:
@@ -104,6 +110,8 @@ class TermDecisions:
         current = [
             self._json(d, actor, people, nodes) for d in store.current(run_id, node)
         ]
+        # One more than shown tells whether there are earlier decisions.
+        history = store.history(run_id, node, self._history_limit + 1)
         return {
             "run_id": run_id,
             "node": node,
@@ -111,8 +119,10 @@ class TermDecisions:
             "yours": next((d for d in current if d["decided_by_you"]), None),
             "summary": _summary(current),
             "history": [
-                self._json(d, actor, people, nodes) for d in store.history(run_id, node)
+                self._json(d, actor, people, nodes)
+                for d in history[: self._history_limit]
             ],
+            "history_more": len(history) > self._history_limit,
         }
 
     def run(self, run_id: str, actor: Actor = NOBODY) -> dict[str, Any]:

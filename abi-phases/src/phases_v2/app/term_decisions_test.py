@@ -81,6 +81,23 @@ def test_a_new_decision_is_current_and_the_earlier_one_stays_in_the_history(
     page = decisions.cluster(RUN, "C0", ADA)
     assert [d["decision"] for d in page["current"]] == ["unsure"]
     assert [d["decision"] for d in page["history"]] == ["unsure", "term"]
+    assert page["history_more"] is False
+
+
+def test_the_history_shows_the_latest_decisions_and_tells_there_are_more(rows):  # noqa: F811
+    ticks = count()
+    decisions = TermDecisions(
+        FakeDecisionStore(),
+        TermClusters(rows),
+        clock=lambda: START + timedelta(minutes=next(ticks)),
+        history_limit=2,
+    )
+    for value in ("term", "unsure", "not_term"):
+        decisions.save(RUN, "C0", {"decision": value}, ADA)
+
+    page = decisions.cluster(RUN, "C0", ADA)
+    assert [d["decision"] for d in page["history"]] == ["not_term", "unsure"]
+    assert page["history_more"] is True
 
 
 def test_each_expert_has_a_current_decision_and_sees_whose_it_is(decisions):

@@ -475,7 +475,7 @@ const terms = {
       title: 'The cluster table',
       body: p(`${ui('Clusters')} lists the clusters with their ${ui('Size')} (halves), ${ui('Statements')}, ${ui('Papers')}, ${ui('Kind')}, ${ui('Stability')}, the cluster they merge into and the experts’ ${ui('Decision')}. Click a column name to sort by it; click it again to reverse the order. Each row shows the cluster’s top keywords and its most central half.`)
         + p(`Find clusters by words, keywords or number, keep one ${ui('Kind')}, or ${ui('Show')} the tree parents: groups of clusters whose centres are close. A cluster’s name opens its page.`)
-        + p(`${ui('Decision')} shows the current decision of each expert: the value, with the number of experts when more than one chose it, and ${ui('You')} with your own value when experts differ. In the filter, choose ${ui('No decision yet')}, ${ui('Not decided by you')}, a value (a cluster matches when at least one expert chose it) or ${ui('Experts disagree')}.`)
+        + p(`${ui('Decision')} shows the current decision of each expert: the value, with the number of experts when more than one chose it, and ${ui('You')} with your own value when experts disagree. In the filter, choose ${ui('No decision yet')}, ${ui('Not decided by you')}, a value (a cluster matches when at least one expert chose it) or ${ui('Experts disagree')}.`)
         + p(`${ui('Download decisions (CSV)')} downloads the current decisions of the run: one row for each decision of each expert, with the cluster’s number, name, keywords and central members, the decision, the cluster to merge into, the label, the definition, the comment, the expert and the time. See ${page('terms', 'decisions', 'Decide on a cluster')}.`),
     },
     {
@@ -504,7 +504,7 @@ const terms = {
           `Write a ${ui('Label')} (the name of the term, 200 characters at most), a ${ui('Definition')} and a ${ui('Comment')}. All three are optional.`,
           `Choose ${ui('Save decision')}. The decision shows under ${ui('Decisions of all experts')}, and stays after a reload.`,
         ])
-        + p(`The form opens with your current decision. A new decision replaces it as your current one; the earlier ones stay under ${ui('History')}, with their time. Decisions belong to their run: a new run of the same collection has its own clusters, and starts with no decisions. The clusters of the baseline take no decision.`)
+        + p(`The form opens with your current decision. A new decision replaces it as your current one; the earlier ones stay under ${ui('History')}, with their time. The history shows the latest 100 decisions. Decisions belong to their run: a new run of the same collection has its own clusters, and starts with no decisions. The clusters of the baseline take no decision.`)
         + p(`To use the decisions outside the app, choose ${ui('Download decisions (CSV)')} in ${page('terms', 'clusters', 'the cluster table')}. The decisions are not sent to an ontology tool.`),
     },
     {
