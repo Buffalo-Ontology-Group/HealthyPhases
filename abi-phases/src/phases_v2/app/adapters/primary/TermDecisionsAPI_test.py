@@ -186,10 +186,11 @@ def test_the_api_key_is_no_expert(service):
 
 
 def test_a_caller_who_is_not_signed_in_is_refused(service):
-    answer = _client(service, "unknown").post(
-        f"{URL}/clusters/C0/decisions", json=DECISION
-    )
+    stranger = _client(service, "unknown")
+    answer = stranger.post(f"{URL}/clusters/C0/decisions", json=DECISION)
     assert answer.status_code == 401
+    for path in ("decisions", "decisions/export", "clusters/C0/decisions"):
+        assert stranger.get(f"{URL}/{path}").status_code == 401, path
 
 
 def test_the_csv_export_has_one_row_per_current_decision(ada, bea):
