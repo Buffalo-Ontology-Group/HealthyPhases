@@ -412,3 +412,32 @@ test('the renderers escape paper text and bin paper support', async () => {
   assert.match(render.spreadChart({}, {}), /no cluster counts/);
   assert.match(render.sizeChart([], []), /no clusters/);
 });
+
+// ---- Start a clustering run (terms_run.js holds the form; terms_run_test.cjs tests it) ----
+
+test('Start a clustering run offers the open run’s collection, and an ended run joins the picker', async () => {
+  let runs = RUNS;
+  const { $, section, parse, ctx, calls } = await terms({
+    '/phases_v2/api/terms/runs': () => runs,
+    '/phases_v2/api/collections': { collections: [{ collection_id: 'col-0', name: 'Other' }, { collection_id: 'col-1', name: 'Solitude' }] },
+    '/phases_v2/api/terms/estimate': { run_id: 'terms_new', snapshot: 9, statements: 4, unparsed: 0, halves: 6, refusal: null, request: null },
+    'POST /phases_v2/api/terms/requests': { created: true, run_id: 'terms_new', request: { request_id: 'r1', status: 'pending' } },
+    '/phases_v2/api/terms/requests/r1': { request_id: 'r1', status: 'succeeded', run_id: 'terms_new' },
+  });
+  await section.show(parse(`#/terms/${RUN}`));
+  await fire($('terms-start'), 'click');
+  assert.equal($('terms-start-card').hidden, false);
+  assert.equal($('terms-start-collection').value, 'col-1');
+  $('terms-start-size').value = '40';
+  await fire($('terms-start-estimate'), 'click');
+  await fire($('terms-start-submit'), 'click');
+  assert.match($('terms-start-message').textContent, /The run is queued/);
+
+  runs = { latest: 'terms_new', runs: [{ ...SUMMARY, run_id: 'terms_new' }, ...RUNS.runs] };
+  const poll = ctx.intervals.find((i) => i.ms === 10000);
+  poll.work();
+  await settle();
+  assert.ok($('terms-run').options.some((o) => o.value === 'terms_new'), 'the new run is offered');
+  assert.equal($('terms-run').value, RUN, 'the open run stays open');
+  assert.equal(calls.filter((c) => c.url.endsWith('/terms/runs')).length, 2);
+});

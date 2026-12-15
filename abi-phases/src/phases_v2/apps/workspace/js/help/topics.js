@@ -431,6 +431,25 @@ const terms = {
         + p(`The tabs show the run in seven ways: ${ui('Overview')}, ${ui('Map')}, ${ui('Clusters')}, ${ui('Relations')}, ${ui('Noise')}, ${ui('Baseline')} and ${ui('About this run')}. Each tab and each cluster has its own link.`),
     },
     {
+      id: 'start-a-run',
+      title: 'Start a clustering run',
+      body: numbered([
+        `Choose ${ui('Start a clustering run')}, next to ${ui('Run')}. The form opens on the collection of the run you have open.`,
+        `Choose the ${ui('Collection')} and the ${ui('Smallest cluster size')} (40 at first). A group of fewer halves stays noise: a smaller size gives more, smaller clusters.`,
+        `Choose ${ui('Show the estimate')}. It reads the whole collection, which can take a minute, and shows the papers, the statements in the “If X, then Y.” form, the distinct halves, the new halves to embed and their cost, and the memory and disk the run needs next to what the server has free.`,
+        `Choose ${ui('Start the run')}. The run is queued: ${ui('Follow it in Runs')} shows its status under ${page('runs', 'term-clustering', 'Runs → Term clustering runs')}.`,
+      ])
+        + p(`The run uses the statements of the current version of the conditional statement prompt, from the default model. It takes about half an hour for a collection of 250 papers. When it succeeds, ${ui('Run')} offers it, and ${ui('Open the run')} opens it. A change of collection or size asks for a new estimate.`)
+        + p(`${ui('Start the run')} stays off, and the form says why, when:`)
+        + list([
+          'the collection has no statements in the “If X, then Y.” form yet, or too few: run the conditional statement prompt on it first;',
+          'another term clustering run is queued or running: one runs at a time, so wait for it to end;',
+          'the new halves would cost more than USD 20: choose a smaller collection, or ask an administrator;',
+          'the server has too little free memory or disk now: try again later, or tell an administrator.',
+        ])
+        + p(`The same collection, statements and settings never make a second run. If that run is queued or running, the form says so and links to Runs; if it has succeeded, ${ui('Open the run')} opens it. Any member can start a run on any collection that is not archived.`),
+    },
+    {
       id: 'overview',
       title: 'Overview',
       body: p(`${ui('Islands, not fog')} gives the counts: statements and papers, distinct halves, half clusters and the share of halves in a cluster. The rest are ${term('noise', 'noise')}: the clusters do not take every half by force.`)
@@ -700,7 +719,7 @@ const faq = {
     {
       id: 'no-term-run',
       title: 'Why does Terms show no run?',
-      body: p(`${ui('Run')} lists the term clustering runs made so far. A run needs the conditional statements (“If X, then Y.”) of a collection, so the pipeline must first run the conditional statement prompt on that collection: see ${page('collections', 'run', 'Run on this collection')}. Then ask the person who invited you to start a term clustering run. It takes about half an hour, and appears in ${ui('Run')} when it succeeds.`),
+      body: p(`${ui('Run')} lists the term clustering runs made so far. A run needs the conditional statements (“If X, then Y.”) of a collection, so the pipeline must first run the conditional statement prompt on that collection: see ${page('collections', 'run', 'Run on this collection')}. Then start a term clustering run with ${page('terms', 'start-a-run', 'Start a clustering run')}. It takes about half an hour, and appears in ${ui('Run')} when it succeeds.`),
     },
     {
       id: 'upload-pdfs',

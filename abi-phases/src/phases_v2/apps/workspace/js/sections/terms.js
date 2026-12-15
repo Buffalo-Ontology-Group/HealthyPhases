@@ -13,6 +13,7 @@ import {
   $, emptyRow, esc, fill, formatDate, formatNumber, helpHref, latest, learnMore, message, statusPill,
 } from '../ui.js';
 import { createMap } from './terms_map.js';
+import { createStartPanel, startButtonHtml, startCardHtml } from './terms_run.js';
 import {
   KIND_TITLES, SUPPORT_BINS, VARIANT_TITLES, VIEW_TITLES, VIEWS, baselineRows, clusterName, clusterRows, filterClusters,
   memberRows, pageLabel, parameterRows, percent, relationRows, runLabel, selectionRows, sizeChart, sortClusters,
@@ -44,10 +45,11 @@ const template = () => `
   <header class="page-head"><p class="eyebrow">Explore · Term clusters</p><h1 tabindex="-1">Terms</h1>
     <p class="lede">Read how the “If X, then Y.” statements of a collection group into clusters: candidate terms, the papers behind each, and how they relate. ${learnMore('terms', '', 'Terms')}</p></header>
   <section class="card">
-    <div class="row"><label for="terms-run" class="inline">Run</label><select id="terms-run" class="grow"></select>${learnMore('terms', 'runs', 'term clustering runs')}</div>
+    <div class="row"><label for="terms-run" class="inline">Run</label><select id="terms-run" class="grow"></select>${startButtonHtml()}${learnMore('terms', 'runs', 'term clustering runs')}</div>
     <p id="terms-run-summary" class="hint"></p>
     <p id="terms-message" class="msg" role="status"></p>
   </section>
+  ${startCardHtml()}
   <nav class="tabs" id="terms-tabs" aria-label="Term views">${VIEWS.map(tab).join('')}</nav>
   ${view('overview', `
     <section class="card"><div class="card-head"><div><h2>Islands, not fog</h2><p class="hint">Most halves fall into dense clusters. What fits no cluster stays as noise instead of being forced into one.</p></div>${learnMore('terms', 'overview', 'the overview')}</div>
@@ -173,6 +175,19 @@ export function create(root, ctx) {
   }
 
   const currentRun = () => state.runs.find((r) => r.run_id === state.runId);
+
+  // Start a clustering run: the form offers the open run's collection first.
+  // When a run started here ends, the run list is read again so the picker
+  // offers it; with no run open yet, it opens.
+  createStartPanel(ctx, {
+    collection: () => currentRun()?.collection_id || '',
+    active: () => state.active,
+    onDone: async (runId) => {
+      await loadRuns();
+      renderSummary(currentRun());
+      if (state.active && !state.runId) ctx.navigate(ctx.href('terms', [runId]));
+    },
+  });
 
   function renderSummary(run) {
     if (!run) { $('terms-run-summary').textContent = ''; return; }
@@ -498,7 +513,7 @@ export function create(root, ctx) {
         renderPicker();
         renderSummary(null);
         showOnly('none');
-        message('terms-message', 'No term clustering run yet. A run clusters the statements of a collection.');
+        message('terms-message', 'No term clustering run yet. A run clusters the statements of a collection: use Start a clustering run.');
         $('terms-run-summary').innerHTML = `<a href="${helpHref('faq', 'no-term-run')}">Why Terms shows no run</a>`;
         return;
       }
