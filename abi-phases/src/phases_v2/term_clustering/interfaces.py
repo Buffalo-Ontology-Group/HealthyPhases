@@ -366,3 +366,62 @@ class EstimateBusy(Exception):
 
 class NothingToCluster(Exception):
     """The collection has too few statements in the form for a run."""
+
+
+# --------------------------------------------------------------------------
+# Expert decisions on the clusters of a run
+# --------------------------------------------------------------------------
+
+#: What an expert decides about a half cluster.
+TERM = "term"
+NOT_TERM = "not_term"
+#: The cluster is the same term as another cluster of the run: ``merge_into``.
+MERGE = "merge"
+UNSURE = "unsure"
+DECISIONS = (TERM, NOT_TERM, MERGE, UNSURE)
+
+
+@dataclass(frozen=True)
+class Decision:
+    """One expert's decision on one cluster of one run, at one time.
+
+    A decision is kept with its run: a new run has its own clusters and its
+    own decisions. A new decision of the same expert on the same cluster
+    becomes the current one; the earlier ones stay as its history.
+    """
+
+    decision_id: str
+    run_id: str
+    #: A half cluster ("C<label>") or a tree parent ("L<level>:<n>").
+    node: str
+    #: The Nexus user id of the expert.
+    user_id: str
+    decided_at: datetime
+    #: One of :data:`DECISIONS`.
+    decision: str
+    #: Only with :data:`MERGE`: the other cluster of the run.
+    merge_into: str | None = None
+    #: The proposed name of the term.
+    label: str = ""
+    definition: str = ""
+    comment: str = ""
+
+
+class InvalidDecision(ValueError):
+    """A decision the expert must correct: an unknown value, a merge target
+    that is not another cluster of the run, a text that is too long."""
+
+
+class DecisionStore(Protocol):
+    def add(self, decision: Decision) -> None:
+        """Keep the decision. It never replaces an earlier one."""
+        ...
+
+    def current(self, run_id: str, node: str | None = None) -> list[Decision]:
+        """The latest decision of each expert on each cluster of the run (on
+        ``node`` only, when given), newest first."""
+        ...
+
+    def history(self, run_id: str, node: str, limit: int = 100) -> list[Decision]:
+        """The decisions on one cluster, all experts, newest first."""
+        ...

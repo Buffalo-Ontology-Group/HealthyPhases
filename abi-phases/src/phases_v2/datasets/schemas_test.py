@@ -93,4 +93,5 @@ def test_the_expected_datasets_are_declared():
         "term_cluster_members",
         "term_cluster_relations",
         "term_cluster_requests",
+        "term_cluster_decisions",
     }

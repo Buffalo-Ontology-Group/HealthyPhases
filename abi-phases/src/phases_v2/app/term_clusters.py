@@ -441,6 +441,18 @@ class TermClusters:
             "clusters": [c for c in top if c["level"] == 0][:BASELINE_CLUSTERS],
         }
 
+    # -- for the decisions ---------------------------------------------------
+
+    def half_nodes(self, run_id: str) -> dict[str, dict[str, Any]]:
+        """Every half cluster and tree parent of a run, by node, in brief.
+        Raises :class:`TermRunNotFound` for an unknown run."""
+        self._run_row(run_id)
+        return self._briefs(run_id, HALVES)
+
+    def member_texts(self, run_id: str, ids: list[str]) -> dict[str, str]:
+        """The text of each half of a run, by member id."""
+        return self._member_texts(run_id, HALVES, ids)
+
     # -- reading --------------------------------------------------------------
 
     def _query(self, sql: str) -> list[dict[str, Any]]:
@@ -756,10 +768,10 @@ def _leaves(cluster: dict[str, Any], clusters: Iterable[dict[str, Any]]) -> list
         if int(c.get("level") or 0) == 0
         and (c["node"] in children or c.get("term") in children)
     }
-    return sorted(leaves, key=_node_order)
+    return sorted(leaves, key=node_order)
 
 
-def _node_order(node: str) -> tuple[int, str]:
+def node_order(node: str) -> tuple[int, str]:
     """C2 before C10: by the number after the last letter or colon."""
     tail = node.rsplit(":", 1)[-1].lstrip("CL")
     return (int(tail), node) if tail.isdigit() else (1 << 30, node)
