@@ -504,6 +504,30 @@ TERM_CLUSTER_REQUESTS = _spec(
     primary_key=("request_id",),
 )
 
+# An expert's decision on a half cluster of a run: term, not a term, merge into
+# another cluster, or unsure, with a label, a definition and a comment. Each
+# save is a new row, so the history stays; the latest row of each expert on a
+# cluster is the current decision. Kept with its run: a new run has new ids.
+TERM_CLUSTER_DECISIONS = _spec(
+    "term_cluster_decisions",
+    (
+        ("decision_id", "string"),
+        ("run_id", "string"),
+        ("node", "string"),
+        # The Nexus user id of the expert.
+        ("user_id", "string"),
+        ("decided_at", "timestamp"),
+        # "term" | "not_term" | "merge" | "unsure"
+        ("decision", "string"),
+        # With "merge" only: the other cluster of the run.
+        ("merge_into", "string"),
+        ("label", "string"),
+        ("definition", "string"),
+        ("comment", "string"),
+    ),
+    primary_key=("decision_id",),
+)
+
 DATASETS: tuple[DatasetSpec, ...] = (
     SOURCE_MANIFESTS,
     INPUT_COLLECTIONS,
@@ -530,4 +554,5 @@ DATASETS: tuple[DatasetSpec, ...] = (
     TERM_CLUSTER_MEMBERS,
     TERM_CLUSTER_RELATIONS,
     TERM_CLUSTER_REQUESTS,
+    TERM_CLUSTER_DECISIONS,
 )

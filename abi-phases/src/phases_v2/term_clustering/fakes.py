@@ -15,10 +15,12 @@ from typing import Any
 import numpy as np
 
 from phases_v2.fakes import InMemoryRowStore
+from phases_v2.term_clustering.decisions import latest_per_user, newest_first
 from phases_v2.term_clustering.interfaces import (
     PENDING,
     RUNNING,
     ClusteringRequest,
+    Decision,
     RequestNotFound,
     Selection,
     SelectionError,
@@ -281,3 +283,34 @@ class FakeHostResources:
 
     def free_disk(self) -> int:
         return self.disk
+
+
+class FakeDecisionStore:
+    """Keeps every decision, as the dataset does; ``broken`` fails every call."""
+
+    def __init__(self, broken: bool = False) -> None:
+        self.decisions: dict[str, Decision] = {}
+        self.broken = broken
+
+    def _check(self) -> None:
+        if self.broken:
+            raise RuntimeError("decision store unreachable")
+
+    def add(self, decision: Decision) -> None:
+        self._check()
+        self.decisions[decision.decision_id] = decision
+
+    def current(self, run_id: str, node: str | None = None) -> list[Decision]:
+        self._check()
+        return latest_per_user(
+            d
+            for d in self.decisions.values()
+            if d.run_id == run_id and (node is None or d.node == node)
+        )
+
+    def history(self, run_id: str, node: str, limit: int = 100) -> list[Decision]:
+        self._check()
+        found = (
+            d for d in self.decisions.values() if d.run_id == run_id and d.node == node
+        )
+        return newest_first(found)[:limit]

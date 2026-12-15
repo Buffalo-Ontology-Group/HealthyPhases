@@ -161,3 +161,22 @@ def test_the_host_resources_are_what_the_test_sets():
     host = FakeHostResources(memory=5, disk=6)
 
     assert (host.free_memory(), host.free_disk()) == (5, 6)
+
+
+def test_the_decision_store_keeps_every_decision_and_the_latest_is_current():
+    from datetime import UTC, datetime, timedelta
+
+    from phases_v2.term_clustering.fakes import FakeDecisionStore
+    from phases_v2.term_clustering.interfaces import NOT_TERM, TERM, Decision
+
+    at = datetime(2026, 12, 15, tzinfo=UTC)
+    store = FakeDecisionStore()
+    for i, value in enumerate([TERM, NOT_TERM]):
+        store.add(Decision(f"d{i}", "terms_a", "C0", "u1", at + timedelta(i), value))
+
+    assert [d.decision for d in store.current("terms_a")] == [NOT_TERM]
+    assert [d.decision_id for d in store.history("terms_a", "C0")] == ["d1", "d0"]
+    assert store.current("terms_a", "C1") == []
+
+    with pytest.raises(RuntimeError):
+        FakeDecisionStore(broken=True).current("terms_a")
