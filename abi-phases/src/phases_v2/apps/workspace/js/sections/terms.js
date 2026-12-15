@@ -80,6 +80,7 @@ const template = () => `
       </form>
       <p id="terms-clusters-summary" class="msg" role="status"></p>
       <p id="terms-decisions-message" class="msg" role="status"></p>
+      <p id="terms-decisions-export-message" class="msg" role="status"></p>
       <div class="table-wrap wide-table"><table><caption class="sr-only">Clusters of this run</caption><thead><tr>${sortHead('node', 'Cluster')}${sortHead('size', 'Size')}${sortHead('statements', 'Statements')}${sortHead('papers', 'Papers')}<th scope="col">Kind</th>${sortHead('stability', 'Stability')}<th scope="col">Merged or parent</th><th scope="col">Decision</th></tr></thead><tbody id="terms-clusters"></tbody></table></div>
     </section>`)}
   ${view('relations', `
@@ -594,9 +595,9 @@ export function create(root, ctx) {
   for (const id of ['terms-q', 'terms-kind', 'terms-level', 'terms-decision-filter']) {
     $(id).addEventListener(id === 'terms-q' ? 'input' : 'change', () => renderClusters().catch(report('terms-clusters-summary')));
   }
-  $('terms-decisions-export').addEventListener('click', () => action($('terms-decisions-export'), 'terms-decisions-message', async () => {
+  $('terms-decisions-export').addEventListener('click', () => action($('terms-decisions-export'), 'terms-decisions-export-message', async () => {
     await downloadDecisions(runPath, state.runId);
-    message('terms-decisions-message', 'The current decisions of this run are downloaded.', 'ok');
+    message('terms-decisions-export-message', 'The current decisions of this run are downloaded.', 'ok');
   }));
   $(`terms-view-clusters`).addEventListener('click', (event) => {
     const button = event.target?.closest?.('[data-sort]');

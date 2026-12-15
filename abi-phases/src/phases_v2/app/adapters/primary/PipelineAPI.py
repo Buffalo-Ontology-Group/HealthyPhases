@@ -522,9 +522,7 @@ def build_router(
     # Starting a term clustering run, under /terms, with the same caller.
     router.include_router(TermRunsAPI.build_router(service.term_runs, caller))
     # Experts' decisions on term clusters, under /terms, with the same caller.
-    router.include_router(
-        TermDecisionsAPI.build_router(service.term_decisions, caller)
-    )
+    router.include_router(TermDecisionsAPI.build_router(service.term_decisions, caller))
 
     return router
 

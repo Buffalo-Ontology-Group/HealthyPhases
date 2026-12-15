@@ -42,14 +42,13 @@ export function matchesDecision(summary, filter = '') {
 export function decisionCell(summary, link) {
   if (!summary) return '<span class="muted">—</span>';
   const counts = summary.counts || {};
-  const experts = Object.values(counts).reduce((sum, n) => sum + n, 0);
   const pills = DECISION_VALUES.filter((value) => counts[value]).map((value) => {
     const text = counts[value] > 1 ? `${DECISION_TITLES[value]} (${counts[value]})` : DECISION_TITLES[value];
     const into = value === 'merge' && summary.merge_into?.length
       ? ` into ${summary.merge_into.map((node) => `<a href="${esc(link(node))}">${esc(node)}</a>`).join(', ')}` : '';
     return `${pill(value, text)}${into}`;
   });
-  const yours = experts > 1 && summary.yours ? `<small>You: ${esc(DECISION_TITLES[summary.yours])}</small>` : '';
+  const yours = summary.summary === 'mixed' && summary.yours ? `<small>You: ${esc(DECISION_TITLES[summary.yours])}</small>` : '';
   return `${pills.join(' ')}${yours}`;
 }
 
@@ -108,9 +107,15 @@ export function mergeChoices(cluster, clusters, chosen = '') {
 // The Decision card's controller. `runPath(suffix)` gives the open run's API
 // path, `clusters()` its half clusters, `link(node)` a cluster's page, and
 // `onSaved()` runs after each save.
+//
+// Save is enabled only when the form shows the open cluster's values: while
+// another cluster loads, or when its decisions could not be read, the form is
+// empty and Save is disabled. Thus the values of one cluster never go to
+// another.
 export function createDecisionPanel({ runPath, clusters, link, onSaved = () => {} }) {
   const guard = latest();
   let cluster = null;
+  let ready = false;
 
   const path = () => runPath(`/clusters/${encodeURIComponent(cluster.node)}/decisions`);
   const chosen = () => DECISION_VALUES.find((value) => $(`terms-decision-${value}`).checked) || '';
@@ -119,43 +124,78 @@ export function createDecisionPanel({ runPath, clusters, link, onSaved = () => {
   function render(data) {
     $('terms-decisions-current').innerHTML = decisionsHtml(data.current || [], link, 'No expert has decided on this cluster yet.');
     const history = data.history || [];
-    $('terms-decisions-history-summary').textContent = `History (${history.length} ${history.length === 1 ? 'decision' : 'decisions'})`;
+    const decisions = `${history.length} ${history.length === 1 ? 'decision' : 'decisions'}`;
+    $('terms-decisions-history-summary').textContent = data.history_more ? `History (the latest ${decisions})` : `History (${decisions})`;
     $('terms-decisions-history').innerHTML = decisionsHtml(history, link, 'No decision yet.');
   }
 
+  function setReady(value) {
+    ready = value;
+    $('terms-decision-save').disabled = !value;
+  }
+
+  // The form with no value.
+  function clear() {
+    for (const value of DECISION_VALUES) $(`terms-decision-${value}`).checked = false;
+    for (const id of ['terms-decision-label', 'terms-decision-definition', 'terms-decision-comment']) $(id).value = '';
+    $('terms-decision-merge-into').replaceChildren();
+    showMerge();
+  }
+
+  // The clusters to merge into. When the run's clusters cannot be read, the
+  // merge candidates and the caller's target stay to choose from.
+  async function mergeTargets(token, chosen) {
+    let all = [];
+    try {
+      all = (await clusters()).clusters || [];
+    } catch (error) {
+      if (!guard.is(token)) return;
+      message('terms-decision-message', `Could not load the other clusters to merge into: ${error.message}`, 'bad');
+    }
+    if (!guard.is(token)) return;
+    $('terms-decision-merge-into').innerHTML = mergeChoices(cluster, all, chosen);
+  }
+
   // The form starts from the caller's current decision, or empty.
-  async function fill(yours) {
+  async function fill(token, yours) {
     for (const value of DECISION_VALUES) $(`terms-decision-${value}`).checked = yours?.decision === value;
     $('terms-decision-label').value = yours?.label || '';
     $('terms-decision-definition').value = yours?.definition || '';
     $('terms-decision-comment').value = yours?.comment || '';
     showMerge();
-    const all = await clusters();
-    $('terms-decision-merge-into').innerHTML = mergeChoices(cluster, all.clusters || [], yours?.merge_into || '');
+    await mergeTargets(token, yours?.merge_into || '');
+    if (guard.is(token)) setReady(true);
   }
 
   async function show(c) {
     const token = guard.next();
     cluster = c;
+    setReady(false);
+    clear();
+    message('terms-decision-message');
     // Only a half cluster is a candidate term: the baseline takes no decision.
     $('terms-decision-card').hidden = !c || c.variant !== 'halves';
     if ($('terms-decision-card').hidden) return;
-    message('terms-decision-message');
     $('terms-decisions-current').innerHTML = '<p class="muted">Loading the decisions...</p>';
+    $('terms-decisions-history-summary').textContent = 'History';
     $('terms-decisions-history').replaceChildren();
+    let data;
     try {
-      const data = await phases(path());
-      if (!guard.is(token)) return;
-      render(data);
-      await fill(data.yours);
+      data = await phases(path());
     } catch (error) {
       if (!guard.is(token)) return;
       $('terms-decisions-current').replaceChildren();
-      message('terms-decision-message', `Could not load the decisions: ${error.message}`, 'bad');
+      const reason = /[.!?]$/.test(error.message) ? error.message : `${error.message}.`;
+      message('terms-decision-message', `Could not load the decisions: ${reason} Open the cluster again to decide on it.`, 'bad');
+      return;
     }
+    if (!guard.is(token)) return;
+    render(data);
+    await fill(token, data.yours);
   }
 
   async function save() {
+    if (!ready) return;
     const decision = chosen();
     if (!decision) {
       message('terms-decision-message', 'Choose a decision: Term, Not a term, Merge into another cluster or Unsure.', 'bad');
@@ -175,13 +215,16 @@ export function createDecisionPanel({ runPath, clusters, link, onSaved = () => {
       }
     }
     const saved = cluster;
+    const url = path();
     await action($('terms-decision-save'), 'terms-decision-message', async () => {
-      const data = await phases(path(), { method: 'POST', body });
+      const data = await phases(url, { method: 'POST', body });
       onSaved();
       if (cluster !== saved) return;
       render(data);
       message('terms-decision-message', 'Decision saved.', 'ok');
     });
+    // The action enables Save again; another cluster may have opened since.
+    $('terms-decision-save').disabled = !ready;
   }
 
   $('terms-decision-form').addEventListener('submit', (event) => { event.preventDefault(); return save(); });

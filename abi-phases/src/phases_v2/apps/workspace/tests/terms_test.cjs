@@ -483,6 +483,78 @@ test('an expert sees the current decisions on a cluster, with the form filled fr
   assert.doesNotMatch(choices, /value="C0"|value="L1:0"/);
 });
 
+const clusterPage = (node) => ({ ...CLUSTER_PAGE, ...cluster(node), merged_with: [] });
+
+// The form of a cluster whose decisions are not loaded: empty, and Save disabled.
+function assertEmptyForm($) {
+  for (const value of ['term', 'not_term', 'merge', 'unsure']) assert.equal($(`terms-decision-${value}`).checked, false, value);
+  for (const id of ['terms-decision-label', 'terms-decision-definition', 'terms-decision-comment']) assert.equal($(id).value, '', id);
+  assert.equal($('terms-decision-merge-into').innerHTML, '');
+  assert.equal($('terms-decision-merge-row').hidden, true);
+  assert.equal($('terms-decision-save').disabled, true);
+}
+
+test('opening another cluster empties the form and disables Save until its decisions load', async () => {
+  let release;
+  const { $, section, parse, calls } = await terms({
+    [`${BASE}/clusters/C0/decisions`]: clusterDecisions([DECISION]),
+    [`${BASE}/clusters/C1`]: clusterPage('C1'),
+    [`${BASE}/clusters/C1/decisions`]: () => new Promise((resolve) => { release = resolve; }),
+    [`${BASE}/clusters/C2`]: clusterPage('C2'),
+    [`${BASE}/clusters/C2/decisions`]: response({ detail: 'Decisions cannot be read or saved now. Please retry.' }, { ok: false, status: 503 }),
+  });
+  await section.show(parse(`#/terms/${RUN}/clusters/C0`));
+  await settle();
+  assert.equal($('terms-decision-label').value, 'short <sleep>');
+  assert.equal($('terms-decision-save').disabled, false);
+
+  // C1's decisions do not answer yet: nothing of C0 stays to save on C1.
+  await section.show(parse(`#/terms/${RUN}/clusters/C1`));
+  await settle();
+  assertEmptyForm($);
+  $('terms-decision-term').checked = true;
+  await fire($('terms-decision-form'), 'submit');
+  assert.equal(calls.filter((c) => c.method === 'POST').length, 0);
+
+  // C2's decisions cannot be read: the form stays empty and Save disabled.
+  await section.show(parse(`#/terms/${RUN}/clusters/C2`));
+  await settle();
+  assertEmptyForm($);
+  assert.equal($('terms-decision-message').textContent,
+    'Could not load the decisions: Decisions cannot be read or saved now. Please retry. Open the cluster again to decide on it.');
+  await fire($('terms-decision-form'), 'submit');
+  assert.equal(calls.filter((c) => c.method === 'POST').length, 0);
+
+  // C1's late answer does not fill the form of C2.
+  release(response(clusterDecisions([{ ...DECISION, node: 'C1' }])));
+  await settle();
+  assertEmptyForm($);
+});
+
+test('when the other clusters cannot be read, the decisions stay and Save works', async () => {
+  const { $, section, parse } = await terms({
+    [`${BASE}/clusters`]: response({ detail: 'Clusters cannot be read now.' }, { ok: false, status: 503 }),
+    [`${BASE}/clusters/C0/decisions`]: clusterDecisions([{ ...DECISION, decision: 'merge', merge_into: 'C2' }]),
+  });
+  await section.show(parse(`#/terms/${RUN}/clusters/C0`));
+  await settle();
+  assert.match($('terms-decisions-current').innerHTML, /<strong>short &lt;sleep&gt;<\/strong>/);
+  assert.equal($('terms-decision-message').textContent, 'Could not load the other clusters to merge into: Clusters cannot be read now.');
+  // The merge candidate stays, chosen.
+  assert.match($('terms-decision-merge-into').innerHTML, /<option value="C2" selected>C2 \(merge candidate\)<\/option>/);
+  assert.equal($('terms-decision-merge-row').hidden, false);
+  assert.equal($('terms-decision-save').disabled, false);
+});
+
+test('a long history tells that it shows the latest decisions', async () => {
+  const { $, section, parse } = await terms({
+    [`${BASE}/clusters/C0/decisions`]: { ...clusterDecisions([DECISION], [DECISION, DECISION]), history_more: true },
+  });
+  await section.show(parse(`#/terms/${RUN}/clusters/C0`));
+  await settle();
+  assert.equal($('terms-decisions-history-summary').textContent, 'History (the latest 2 decisions)');
+});
+
 test('saving a decision sends it and shows it; the table reads the decisions again', async () => {
   const { $, section, parse, calls } = await terms({
     [`POST ${BASE}/clusters/C0/decisions`]: () => clusterDecisions([{ ...DECISION, decision: 'merge', merge_into: 'C2', label: 'sleep loss' }]),
@@ -558,7 +630,8 @@ test('the cluster table shows each cluster’s decisions and filters by them', a
   });
   await section.show(parse(`#/terms/${RUN}/clusters`));
   const rows = () => $('terms-clusters').innerHTML;
-  assert.match(rows(), /<td><span class="pill ok">Term \(2\)<\/span><small>You: Term<\/small><\/td><\/tr>/);
+  // "You" shows only when the experts disagree.
+  assert.match(rows(), /<td><span class="pill ok">Term \(2\)<\/span><\/td><\/tr>/);
   assert.match(rows(), /<span class="pill progress">Merge<\/span> into <a href="#\/terms\/terms_a\/clusters\/C0">C0<\/a> <span class="pill warn">Unsure<\/span><small>You: Unsure<\/small>/);
   assert.match(rows(), /<td><span class="muted">—<\/span><\/td><\/tr>/);
 
@@ -595,7 +668,12 @@ test('the decisions of a run download as CSV', async () => {
 
   assert.equal(asked(calls, '/decisions/export').length, 1);
   assert.equal(saved.at(-1).download, `healthyphases-term-decisions-${RUN}.csv`);
-  assert.equal($('terms-decisions-message').textContent, 'The current decisions of this run are downloaded.');
+  assert.equal($('terms-decisions-export-message').textContent, 'The current decisions of this run are downloaded.');
+  // A filter change reads the decisions again; the download message stays.
+  $('terms-decision-filter').value = 'term';
+  await fire($('terms-decision-filter'), 'change');
+  assert.equal($('terms-decisions-export-message').textContent, 'The current decisions of this run are downloaded.');
+  assert.equal($('terms-decisions-message').textContent, '');
 });
 
 test('the decision renderers escape user text and match the filters', async () => {
