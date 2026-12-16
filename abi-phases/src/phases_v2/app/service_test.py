@@ -1,5 +1,8 @@
 """What the app offers a user, without a web server in the way."""
 
+import subprocess
+import sys
+
 import pytest
 
 from phases_v2.app.service import PipelineAppService
@@ -347,3 +350,16 @@ def test_already_ingested_counts_only_documents_that_could_be_ingested():
 
     assert preview["already_ingested"] == 1
     assert preview["ingestable"] == 1
+
+
+def test_the_app_starts_without_the_clustering_numerics():
+    # scikit-learn and scipy load only when a term clustering run starts, not
+    # in the API process: a fresh interpreter shows what the import loads.
+    code = (
+        "import sys; import phases_v2.app.service; "
+        "print(sorted(m for m in ('sklearn', 'scipy', 'umap') if m in sys.modules))"
+    )
+    out = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, check=True
+    )
+    assert out.stdout.strip().splitlines()[-1] == "[]"

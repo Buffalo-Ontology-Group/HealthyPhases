@@ -257,6 +257,49 @@ test('a late statement page does not replace the page asked for after it', async
   assert.doesNotMatch($('terms-statements').innerHTML, /item=i1/);
 });
 
+test('a late answer of the run shown before does not replace the open run’s view', async () => {
+  const OLD = '/phases_v2/api/terms/runs/terms_old';
+  const oldClusters = { run_id: 'terms_old', variant: 'halves', clusters: [cluster('C7', { handle: 'old run handle' })] };
+  const oldRelations = { ...RELATIONS, run_id: 'terms_old', relations: [{ ...RELATIONS.relations[0], source_cluster: { node: 'C7', handle: 'old run handle' } }] };
+  const release = {};
+  const slow = (name, value) => () => new Promise((resolve) => { release[name] = () => resolve(response(value)); });
+  const { $, section, parse } = await terms({
+    [`${BASE}/clusters`]: slow('clusters', CLUSTERS),
+    [`${BASE}/decisions`]: slow('decisions', { run_id: RUN, decisions: [], clusters: { C0: { counts: { term: 1 } } } }),
+    [`${BASE}/relations`]: (url) => (url.includes('min_papers=5') ? slow('relations', RELATIONS)() : RELATIONS),
+    [OLD]: { ...RUN_DETAIL, run_id: 'terms_old' },
+    [`${OLD}/clusters`]: oldClusters,
+    [`${OLD}/decisions`]: { run_id: 'terms_old', decisions: [], clusters: {} },
+    [`${OLD}/relations`]: oldRelations,
+  });
+
+  // Run A's clusters and decisions do not answer before run B is chosen.
+  const first = section.show(parse(`#/terms/${RUN}/clusters`));
+  await settle();
+  await section.show(parse('#/terms/terms_old/clusters'));
+  assert.match($('terms-clusters').innerHTML, /old run handle/);
+  release.clusters();
+  release.decisions();
+  await first;
+  await settle();
+  assert.equal(section.state.runId, 'terms_old');
+  assert.match($('terms-clusters').innerHTML, /old run handle/);
+  assert.doesNotMatch($('terms-clusters').innerHTML, /C0 &lt;b&gt;handle/);
+  assert.match($('terms-clusters-summary').textContent, /^1 row shown of 1 cluster/);
+
+  // The same for a Relations control: a late answer of run A is dropped.
+  await section.show(parse(`#/terms/${RUN}/relations`));
+  $('terms-min-papers').value = '5';
+  const control = section.actions.renderRelations();
+  await settle();
+  await section.show(parse('#/terms/terms_old/relations'));
+  release.relations();
+  await control;
+  await settle();
+  assert.match($('terms-relations').innerHTML, /old run handle/);
+  assert.doesNotMatch($('terms-relations').innerHTML, /C0 handle/);
+});
+
 test('a half on the cluster page lists the statements that use it', async () => {
   const { $, section, parse, calls } = await terms({ [`${BASE}/members/h1`]: { member_id: 'h1', text: 'people <sleep> less', statements: PAGE([STATEMENT]) } });
   await section.show(parse(`#/terms/${RUN}/clusters/C0`));
@@ -314,6 +357,25 @@ test('relations filter by papers and show the statements of a link', async () =>
   assert.equal($('terms-relation-card').hidden, false);
   assert.equal($('terms-relation-title').textContent, 'Statements from C0 · C0 handle to C1 · model fit');
   assert.match($('terms-relation-body').innerHTML, /chunk=chunk-0/);
+});
+
+test('the statements of a relation close when another run opens', async () => {
+  const OLD = '/phases_v2/api/terms/runs/terms_old';
+  const { $, section, parse, ctx } = await terms({
+    [`${BASE}/relations/C0/C1`]: { source_cluster: { node: 'C0', handle: 'C0 handle' }, target_cluster: { node: 'C1', handle: 'model fit' }, statements: PAGE([STATEMENT]) },
+    [OLD]: { ...RUN_DETAIL, run_id: 'terms_old' },
+    [`${OLD}/relations`]: { ...RELATIONS, run_id: 'terms_old', relations: [] },
+  });
+  await section.show(parse(`#/terms/${RUN}/relations`));
+  await section.actions.showRelation('C0', 'C1');
+  assert.equal($('terms-relation-card').hidden, false);
+
+  $('terms-run').value = 'terms_old';
+  await fire($('terms-run'), 'change');
+  assert.equal(section.state.runId, RUN, 'the run changes when its route is shown');
+  await section.show(parse(ctx.navigated.at(-1)));
+  assert.equal($('terms-relation-card').hidden, true);
+  assert.equal(section.state.relation, null);
 });
 
 test('relations show their first 200 rows, then all of them on request', async () => {
