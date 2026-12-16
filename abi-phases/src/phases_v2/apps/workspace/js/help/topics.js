@@ -61,7 +61,8 @@ const gettingStarted = {
         `<strong>Prepare prompts.</strong> Write or edit the instructions that pull findings out of each part of a paper, and try them on a few chunks first: ${page('prompts', '', 'Prompts')}.`,
         `<strong>Run.</strong> Queue a run of your prompts and a model on a collection, and follow it until it finishes: ${page('runs', '', 'Runs')}.`,
         `<strong>Explore.</strong> Open a paper to read what was found in it, chunk by chunk, in ${page('results', '', 'Results')}, or look for a finding across every paper in ${page('search', '', 'Search')}.`,
-      ]) + p(`New words on the way are in the ${page('glossary', '', 'Glossary')}. ${page('assistant', '', 'The Assistant')} can do many of these steps for you.`),
+      ]) + p(`Then, for the “If X, then Y.” statements of a collection, ${page('terms', '', 'Terms')} groups their halves into candidate terms for an expert to read.`)
+        + p(`New words on the way are in the ${page('glossary', '', 'Glossary')}. ${page('assistant', '', 'The Assistant')} can do many of these steps for you.`),
     },
   ],
 };
@@ -363,6 +364,12 @@ const runs = {
           `${ui('Search with this run\'s prompts and model')} opens Search on what it found, once it has succeeded.`,
         ]),
     },
+    {
+      id: 'term-clustering',
+      title: 'Term clustering runs',
+      body: p(`${ui('Term clustering runs')}, under the run requests, lists the 20 latest term clustering runs started from ${page('terms', 'start-a-run', 'Terms → Start a clustering run')}: the collection, the status, the ${ui('Smallest cluster size')}, the estimate (cost and distinct halves) and who requested it. ${ui('Show')} applies to this list too. A run that succeeded links to its clusters in Terms; a failed run shows its error.`)
+        + p('The statuses are those of the other runs. One term clustering run works at a time. A run that has no end status 2 hours after its start no longer stops a new one.'),
+    },
   ],
 };
 
@@ -406,6 +413,122 @@ const results = {
         `${ui('Download all results (CSV)')}: every finding stored for this paper.`,
         `${ui('Download these results (CSV)')}: only those of the chosen prompt version and model.`,
       ]),
+    },
+  ],
+};
+
+const terms = {
+  id: 'terms',
+  title: 'Terms',
+  section: 'terms',
+  lede: 'The term clusters of a collection: which “If X, then Y.” halves group together, the papers behind each group, how the groups relate, and which groups experts make terms.',
+  entries: [
+    {
+      id: 'runs',
+      title: 'Choose a run',
+      body: p(`A term clustering run reads the conditional statements (“If X, then Y.”) of one collection, made by one model and one prompt version. It cuts each statement into its X and its Y (its two halves) and groups the halves that mean nearly the same thing. A group is a ${term('cluster', 'cluster')}: a candidate for an ontology term.`)
+        + p(`${ui('Run')} lists every run, newest first, with its collection, its date and its number of clusters. Terms opens on the latest run that succeeded. The line under it gives the statements, papers, halves and clusters of the run. A run that is still running or that failed has no clusters to show.`)
+        + p(`The tabs show the run in seven ways: ${ui('Overview')}, ${ui('Map')}, ${ui('Clusters')}, ${ui('Relations')}, ${ui('Noise')}, ${ui('Baseline')} and ${ui('About this run')}. Each tab and each cluster has its own link.`),
+    },
+    {
+      id: 'start-a-run',
+      title: 'Start a clustering run',
+      body: numbered([
+        `Choose ${ui('Start a clustering run')}, next to ${ui('Run')}. The form opens on the collection of the run you have open.`,
+        `Choose the ${ui('Collection')} and the ${ui('Smallest cluster size')} (40 at first). A group of fewer halves stays noise: a smaller size gives more, smaller clusters.`,
+        `Choose ${ui('Show the estimate')}. It reads the whole collection, which can take a minute, and shows the papers, the statements in the “If X, then Y.” form, the distinct halves, the new halves to embed and their cost, and the memory and disk the run needs next to what the server has free.`,
+        `Choose ${ui('Start the run')}. The run is queued: ${ui('Follow it in Runs')} shows its status under ${page('runs', 'term-clustering', 'Runs → Term clustering runs')}.`,
+      ])
+        + p(`The run uses the statements of the current version of the conditional statement prompt, from the default model. It takes about half an hour for a collection of 250 papers. When it succeeds, ${ui('Run')} offers it, and ${ui('Open the run')} opens it. A change of collection or size asks for a new estimate.`)
+        + p(`${ui('Start the run')} stays off, and the form says why, when:`)
+        + list([
+          'the collection has no statements in the “If X, then Y.” form yet, or too few: run the conditional statement prompt on it first;',
+          'another term clustering run is queued or running: one runs at a time, so wait for it to end;',
+          'the new halves would cost more than USD 20: choose a smaller collection, or ask an administrator;',
+          'the server has too little free memory or disk now: try again later, or tell an administrator.',
+        ])
+        + p(`The same collection, statements and settings never make a second run. If that run is queued or running, the form says so and links to Runs; if it has succeeded, ${ui('Open the run')} opens it. Any member can start a run on any collection that is not archived.`),
+    },
+    {
+      id: 'overview',
+      title: 'Overview',
+      body: p(`${ui('Islands, not fog')} gives the counts: statements and papers, distinct halves, half clusters and the share of halves in a cluster. The rest are ${term('noise', 'noise')}: the clusters do not take every half by force.`)
+        + list([
+          `${ui('Papers per cluster')} counts the clusters supported by one paper, two, three to five, and six or more, for the halves and for the whole statements. A cluster from one paper is often one author’s wording; many papers make a stronger term.`,
+          `${ui('Cluster sizes')} draws the size of each cluster, from the largest: a few large ones, then a long tail.`,
+        ])
+        + p('Point to a bar or a line to see its numbers. Each chart has its numbers as a table under it.'),
+    },
+    {
+      id: 'map',
+      title: 'Map',
+      body: p(`${ui('Map')} puts every half on a plane: halves close in meaning are close on the map. A point’s colour is the number of papers behind its cluster, from light (one paper) to dark (21 or more); grey points are noise. ${ui('Points')} switches between ${ui('Halves')} and ${ui('Statements')} (the baseline).`)
+        + list([
+          'Point to a point to see its cluster, its size and its papers, with the cluster drawn on top.',
+          'Click a point to open its cluster.',
+          `Scroll, or press + and −, to zoom. Drag, or use the arrow keys, to move. ${ui('Reset view')} or 0 shows the whole map again.`,
+        ])
+        + p(`The map is a picture: the distances in it are approximate. ${ui('Clusters')} has the same clusters as a table.`),
+    },
+    {
+      id: 'clusters',
+      title: 'The cluster table',
+      body: p(`${ui('Clusters')} lists the clusters with their ${ui('Size')} (halves), ${ui('Statements')}, ${ui('Papers')}, ${ui('Kind')}, ${ui('Stability')}, the cluster they merge into and the experts’ ${ui('Decision')}. Click a column name to sort by it; click it again to reverse the order. Each row shows the cluster’s top keywords and its most central half.`)
+        + p(`Find clusters by words, keywords or number, keep one ${ui('Kind')}, or ${ui('Show')} the tree parents: groups of clusters whose centres are close. A cluster’s name opens its page.`)
+        + p(`${ui('Decision')} shows the current decision of each expert: the value, with the number of experts when more than one chose it, and ${ui('You')} with your own value when experts disagree. In the filter, choose ${ui('No decision yet')}, ${ui('Not decided by you')}, a value (a cluster matches when at least one expert chose it) or ${ui('Experts disagree')}.`)
+        + p(`${ui('Download decisions (CSV)')} downloads the current decisions of the run: one row for each decision of each expert, with the cluster’s number, name, keywords and central members, the decision, the cluster to merge into, the label, the definition, the comment, the expert and the time. See ${page('terms', 'decisions', 'Decide on a cluster')}.`),
+    },
+    {
+      id: 'cluster-page',
+      title: 'A cluster’s page',
+      body: p('A cluster’s page has what an expert needs to decide whether it is a term:')
+        + list([
+          'Its keywords, size, statements, papers and chunks.',
+          `Its ${ui('Kind')}: ${ui('Domain')}, ${ui('Method')} (words about how a study was done) or ${ui('Measurement')} (words about scales and scores). It is a word-list flag, for review only.`,
+          `Its ${ui('Stability')}: the share of its halves that two other random seeds keep together.`,
+          `${ui('Merge candidates')}: clusters whose centres are very close (cosine 0.90 or more), and ${ui('Tree parents')}: larger groups above it. Both come from geometry only; they are proposals.`,
+          `${ui('Central members')}: the halves nearest its centre, the best examples of what it means.`,
+          `${ui('Relations')}: the clusters its halves link to through statements, “then →” for the Y of its X and “← if” the other way.`,
+          `${ui('Members')}: its halves, most papers first, with how often each is an X and a Y. ${ui('Statements')} next to a half lists the statements that use it.`,
+          `${ui('Papers')}: the papers behind it. ${ui('Show its statements')} keeps that paper’s statements; ${ui('Show every paper')} shows them all again. ${ui('Open paper')} opens the paper in Results.`,
+          `${ui('Decision')}: your decision on the cluster, and the decisions of the other experts. See ${page('terms', 'decisions', 'Decide on a cluster')}.`,
+        ])
+        + p(`Under ${ui('Statements')}, each statement shows its X and its Y. The half in this cluster is marked; the other half links to its own cluster, or says noise. The paper’s title opens the paper in ${page('results', 'by-chunk', 'Results')} at the chunk the statement came from, with the statement marked.`),
+    },
+    {
+      id: 'decisions',
+      title: 'Decide on a cluster',
+      body: p(`On the page of a half cluster or a tree parent, ${ui('Decision')} records whether the cluster must become an ontology term. Any member can decide. Each expert has one current decision on a cluster: the latest one saved.`)
+        + numbered([
+          `In ${ui('Your decision')}, choose ${ui('Term')}, ${ui('Not a term')}, ${ui('Merge into another cluster')} (the same term as another cluster) or ${ui('Unsure')}. For a merge, choose the cluster in ${ui('Merge into')}: the merge candidates come first.`,
+          `Write a ${ui('Label')} (the name of the term, 200 characters at most), a ${ui('Definition')} and a ${ui('Comment')}. All three are optional.`,
+          `Choose ${ui('Save decision')}. The decision shows under ${ui('Decisions of all experts')}, and stays after a reload.`,
+        ])
+        + p(`The form opens with your current decision. A new decision replaces it as your current one; the earlier ones stay under ${ui('History')}, with their time. The history shows the latest 100 decisions. Decisions belong to their run: a new run of the same collection has its own clusters, and starts with no decisions. The clusters of the baseline take no decision.`)
+        + p(`To use the decisions outside the app, choose ${ui('Download decisions (CSV)')} in ${page('terms', 'clusters', 'the cluster table')}. The decisions are not sent to an ontology tool.`),
+    },
+    {
+      id: 'relations',
+      title: 'Relations',
+      body: p(`A statement “If X, then Y.” links the cluster of X to the cluster of Y. ${ui('Relations')} lists these links, strongest first: by papers, then by statements. ${ui('At least')} keeps the links with that many papers (2 at first); ${ui('Show links within one cluster')} adds the links whose X and Y are in the same cluster.`)
+        + p(`${ui('Statements')} on a row lists the statements behind the link, each with its paper and chunk.`),
+    },
+    {
+      id: 'noise',
+      title: 'Noise',
+      body: p(`${ui('Noise sample')} shows halves that no cluster took, picked at random. Noise means “no term applies yet”, not an error: a half said in few papers, or in words no other paper uses. Read it to see what the clusters leave out. ${ui('Another sample')} picks others; ${ui('Statements')} lists the statements of a half.`),
+    },
+    {
+      id: 'baseline',
+      title: 'Baseline',
+      body: p(`The run also clusters the whole statements, with the vectors that Search uses. ${ui('Whole-statement baseline')} puts its numbers next to those of the halves: clusters, clustered share, sizes, papers per cluster and stability. Whole statements mix the X and the Y, so they cannot show how terms relate; the halves can.`)
+        + p('When the statements had too few vectors, the baseline is not made, and the page says why.'),
+    },
+    {
+      id: 'about',
+      title: 'About this run',
+      body: p(`${ui('About this run')} gives where the run comes from: its collection, model, prompt version and chunker, the DuckLake snapshot it read, who requested it, when it ran and what its embedding cost. ${ui('What it read')} counts the papers, chunks, statements and halves; ${ui('Parameters')} lists every setting of the clustering.`)
+        + p(`${ui('Limits')} says how to read the result: the size of a cluster counts repeated wording, papers are the real support, and merges, the tree and the kind are proposals for review.`),
     },
   ],
 };
@@ -469,6 +592,10 @@ const glossary = {
     { id: 'owner', title: 'Owner', body: p(`The person who created a prompt, a collection or a saved configuration. Only the owner saves new versions of their prompt and changes their collection; everyone can see, try, run and duplicate it. Lists show your own (${ui('Mine')}) at first. See ${page('prompts', 'owners', 'Prompts')} and ${page('collections', 'owners', 'Collections')}.`) },
     { id: 'shared', title: 'Shared', body: p(`An item with no owner: the built-in prompts, and everything made before items had owners. Shared prompts are read-only, so you change one by duplicating it; shared collections can be changed by everyone. Lists label them ${ui('Shared')} and show them under ${ui('Everyone’s')}.`) },
     { id: 'you', title: 'You', body: p(`What lists show in place of your name, for your own prompts, collections and configurations and for the runs you requested (${ui('Requested by')}).`) },
+    { id: 'half', title: 'Half (X and Y)', body: p(`A conditional statement “If X, then Y.” has two halves: X, what comes first (the antecedent), and Y, what follows (the consequent). The same words in two statements are one half. Clustered in ${page('terms', 'runs', 'Terms')}.`) },
+    { id: 'cluster', title: 'Cluster (term cluster)', body: p(`A group of halves that mean nearly the same thing, found by a term clustering run. It is a candidate for an ontology term, not a term: an expert decides. Read in ${page('terms', 'cluster-page', 'Terms')}.`) },
+    { id: 'decision', title: 'Decision (on a cluster)', body: p(`What an expert says about a cluster: a term, not a term, the same term as another cluster, or unsure, with a label, a definition and a comment. Each expert’s latest decision is the current one. Made in ${page('terms', 'decisions', 'Terms')}.`) },
+    { id: 'noise', title: 'Noise', body: p(`A half that no cluster took, because too few halves near it say the same thing. See ${page('terms', 'noise', 'Noise')}.`) },
     { id: 'orchestrator', title: 'Orchestrator', body: p(`The background service that carries out runs, downloads and enrichment. It picks up what you queue on its own; see ${page('runs', 'statuses', 'Statuses')}.`) },
   ],
 };
@@ -606,6 +733,11 @@ const faq = {
         + p(`Use ${ui('Duplicate prompt')}: it copies the open prompt under a new name, which is yours. Change the copy and save it. The original and its results stay as they are, and you can still ${ui('Try it')} or use it in a run. See ${page('prompts', 'owners', 'Yours, shared and others’ prompts')}.`),
     },
     {
+      id: 'no-term-run',
+      title: 'Why does Terms show no run?',
+      body: p(`${ui('Run')} lists the term clustering runs made so far. A run needs the conditional statements (“If X, then Y.”) of a collection, so the pipeline must first run the conditional statement prompt on that collection: see ${page('collections', 'run', 'Run on this collection')}. Then start a term clustering run with ${page('terms', 'start-a-run', 'Start a clustering run')}. It takes about half an hour, and appears in ${ui('Run')} when it succeeds.`),
+    },
+    {
       id: 'upload-pdfs',
       title: 'How do I upload my own PDFs?',
       body: numbered([
@@ -618,7 +750,7 @@ const faq = {
 };
 
 // In the order the help lists them. Getting started is the index's own content.
-export const TOPICS = [gettingStarted, overview, library, collections, prompts, runs, results, search, glossary, assistant, faq];
+export const TOPICS = [gettingStarted, overview, library, collections, prompts, runs, results, search, terms, glossary, assistant, faq];
 
 export const INDEX_TOPIC = gettingStarted.id;
 

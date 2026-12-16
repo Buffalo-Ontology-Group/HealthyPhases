@@ -109,6 +109,12 @@ Namespace `phases_v2`. Every one is keyed and written only with `mode="upsert"`.
 | `app_users` | person who used the app, named as Nexus names them | `user_id` |
 | `collection_schedules` | schedule of a collection, as the user chose it | `schedule_id` |
 | `collection_schedule_states` | where a schedule is in its run cycle, and its last results | `schedule_id` |
+| `term_cluster_runs` | term clustering run of a collection | `run_id` |
+| `term_clusters` | cluster or tree parent of a run | `run_id` + `variant` + `node` |
+| `term_cluster_members` | distinct half or statement of a run, with its cluster and map position | `run_id` + `variant` + `member_id` |
+| `term_cluster_relations` | edge between two clusters of halves | `run_id` + `source` + `target` |
+| `term_cluster_requests` | term clustering run a member started from the app, with its estimate and status | `request_id` |
+| `term_cluster_decisions` | an expert's decision on a cluster of a run (a new row per save; the latest per expert is current) | `decision_id` |
 
 `prompts`, `paper_collections` and `pipelines` carry an `owner_id`, and `run_requests` a
 `requested_by`: see [Owners](#owners).
@@ -200,6 +206,7 @@ phases_v2/
 ├── models/                 # the models a run may use
 ├── migrations/             # one-off data migrations (re-keying rows, re-checking stored answers)
 ├── coverage/               # read-only report: what every source has run, failed or missed
+├── term_clustering/        # candidate terms: a collection's "If X, then Y." halves, clustered (own README)
 ├── ontologies/             # this module's own copy of the TTLs + the URIs it emits
 ├── orchestrations/         # Dagster jobs and the run-request sensor
 ├── app/                    # the workspace app's services and HTTP endpoints
@@ -235,7 +242,14 @@ Jobs, all runnable alone from the Dagster UI:
 phases_v2_ingest_papers      phases_v2_project_graph
 phases_v2_chunk_papers       phases_v2_project_vectors
 phases_v2_run_extraction     phases_v2_full_pipeline
+phases_v2_term_clustering
 ```
+
+`phases_v2_term_clustering` clusters one collection's conditional statements
+into candidate terms; the queue starts one at a time. A member starts it from
+the Terms section: the app records a `term_cluster_requests` row, and the
+sensor `phases_v2_term_clustering_request_sensor` starts the job for it. See
+`term_clustering/README.md`.
 
 ### Configuration
 
@@ -869,11 +883,31 @@ Search app; their HTTP APIs are unchanged. Its sections, in the left navigation:
   the user's own, or everyone's, with who requested or saved each.
 - **Search**: semantic, keyword and effects search over extracted items (see
   [Reverse search](#reverse-search)), optionally limited to one collection.
+- **Terms**: the [term clustering](term_clustering/README.md) runs, for an expert to
+  read. **Run** picks a run (the latest succeeded one at first); its tabs are an overview
+  ("Islands, not fog": counts, papers per cluster for halves and statements, the
+  cluster-size long tail), a map of every half on a canvas (coloured by the papers behind
+  its cluster; a click opens the cluster), a sortable cluster table, the relations
+  between clusters, a noise sample, the whole-statement baseline, and the run's source,
+  parameters and limits. A cluster's page has its keywords, kind, stability, merge
+  candidates, tree parents, central members, members, papers and statements; each
+  statement opens its paper in Results at its chunk (`chunk` and `item` in the paper's
+  link). Read-only routes under `/phases_v2/api/terms` (`app/adapters/primary/TermsAPI.py`,
+  `app/term_clusters.py`): `runs`, `runs/<id>`, `runs/<id>/clusters[/<node>[/statements]]`,
+  `runs/<id>/members/<member_id>`, `runs/<id>/relations[/<source>/<target>]`,
+  `runs/<id>/map`, `runs/<id>/noise` and `runs/<id>/baseline`, each for a signed-in
+  caller; an unknown run, cluster, half or relation is a 404. On a half cluster's page,
+  **Decision** records the signed-in expert's decision (term, not a term, merge into
+  another cluster, unsure) with a label, a definition and a comment; the cluster table
+  shows the decisions, filters by them, and **Download decisions (CSV)** exports the
+  current ones (`app/term_decisions.py`, `app/adapters/primary/TermDecisionsAPI.py`:
+  `POST`/`GET runs/<id>/clusters/<node>/decisions`, `GET runs/<id>/decisions` and
+  `GET runs/<id>/decisions/export`).
 - **Help**: Getting started (signing in at Nexus with an emailed code, opening the app,
   the four steps), a page per section above, a glossary, a page on the Assistant and an
   FAQ (a missing sign-in code, papers not ingested, failed or pending runs, papers without
   results, older prompt versions, a prompt that cannot take a new version, uploading
-  PDFs). The section pages, the Glossary (owner, shared, You) and the Assistant's page
+  PDFs, Terms with no run). The section pages, the Glossary (owner, shared, You) and the Assistant's page
   describe who owns what. Pages and their entries are deep links
   (`#/help/faq/run-failed`). Every section's page head has a **Learn more** link to its
   page, and empty states link to the entry that says what to do next. Tests keep the

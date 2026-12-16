@@ -18,6 +18,9 @@ from phases_v2.app.paper_results import PaperResults
 from phases_v2.app.papers_catalog import PapersCatalog
 from phases_v2.app.pipeline_management import ManagementUnavailable, PipelineManagement
 from phases_v2.app.prompt_versions import PromptVersions
+from phases_v2.app.term_clusters import TermClusters
+from phases_v2.app.term_decisions import TermDecisions
+from phases_v2.app.term_runs import TermRuns
 from phases_v2.chunking.chunkers import DECLARED_CHUNKERS
 from phases_v2.collection_schedules.adapters.secondary.AppSchedulePorts import (
     AppCollections,
@@ -43,6 +46,9 @@ from phases_v2.ownership import (
 from phases_v2.paper_collections.interfaces import Resolution
 from phases_v2.requests.domain import submit
 from phases_v2.requests.interfaces import RunRequest
+from phases_v2.term_clustering.adapters.secondary.DatasetDecisionStore import (
+    DatasetDecisionStore,
+)
 
 #: A request over a collection reads only its manifest; see ``ingest_papers_op``.
 COLLECTION_SOURCE = "dataset:collection:"
@@ -64,6 +70,9 @@ class PipelineAppService:
         model_factory=None,
         try_timeout_seconds: float = 90.0,
         schedule_searches=None,
+        term_launcher=None,
+        term_requests=None,
+        term_decisions=None,
     ):
         self._pubmed = pubmed_catalog
         #: Builds a model for a prompt try: ``(model_id, output_key) -> model``.
@@ -106,6 +115,10 @@ class PipelineAppService:
         )
         self.papers = PapersCatalog(rows)
         self.paper_results = PaperResults(rows)
+        #: Term clustering runs, for the Terms section; read-only.
+        self.terms = TermClusters(
+            rows, users=self.users, collections=self.resources, papers=self.papers
+        )
         self.versions = PromptVersions(rows)
         #: Each collection's schedules; see ``phases_v2.collection_schedules``.
         self.schedules = AppSchedules(
@@ -121,6 +134,15 @@ class PipelineAppService:
             ),
             users=self.users,
         )
+        #: Term clustering runs started from the app; see ``term_runs``.
+        self.term_runs = TermRuns(
+            term_launcher, term_requests, rows, self.resources, self.users
+        )
+        #: Experts' decisions on term clusters; see ``term_decisions``. Kept in
+        #: the ``term_cluster_decisions`` dataset unless a store is given.
+        if term_decisions is None and rows is not None:
+            term_decisions = DatasetDecisionStore(rows)
+        self.term_decisions = TermDecisions(term_decisions, self.terms, self.users)
 
     def pubmed_queries(self):
         if self._pubmed is None:

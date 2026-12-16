@@ -96,9 +96,9 @@ export function byChunk(group, chunks) {
   return [...rows.values()].sort((a, b) => (a.seq ?? Infinity) - (b.seq ?? Infinity) || String(a.chunk_id).localeCompare(String(b.chunk_id)));
 }
 
-function chunkHead(row) {
+function chunkHead(row, open = false) {
   return `<h3>Chunk ${row.seq == null ? '(unknown position)' : `#${esc(row.seq)}`}</h3>
-    ${row.text ? `<details><summary>Show the chunk</summary><div class="context">${esc(row.text)}</div></details>` : ''}`;
+    ${row.text ? `<details${open ? ' open' : ''}><summary>Show the chunk</summary><div class="context">${esc(row.text)}</div></details>` : ''}`;
 }
 
 function failureHtml(failure) {
@@ -108,7 +108,9 @@ function failureHtml(failure) {
 
 // `limit` caps the items drawn; the rest wait for "Show all". Failures are few
 // and are always drawn, so a chunk that only failed is never hidden.
-export function groupHtml(group, chunks, limit = Infinity) {
+// `focus` marks one chunk (open, with id res-chunk-current) and one item in it,
+// for a link that names them, such as a statement opened from Terms.
+export function groupHtml(group, chunks, limit = Infinity, focus = {}) {
   if (!group.items.length && !group.failures.length) {
     return `<p class="empty">This version and model ran on ${esc(plural(group.succeeded, 'chunk'))} of the paper and found nothing.</p>`;
   }
@@ -118,8 +120,9 @@ export function groupHtml(group, chunks, limit = Infinity) {
     const items = row.items.slice(0, Math.max(left, 0));
     left -= items.length;
     if (!items.length && !row.failures.length) continue;
-    parts.push(`<article class="try-chunk">${chunkHead(row)}
-      ${items.length ? `<ol class="try-items">${items.map((item) => `<li>${renderItem(item)}</li>`).join('')}</ol>` : ''}
+    const current = Boolean(focus.chunk) && row.chunk_id === focus.chunk;
+    parts.push(`<article class="try-chunk${current ? ' current' : ''}"${current ? ' id="res-chunk-current"' : ''}>${chunkHead(row, current)}
+      ${items.length ? `<ol class="try-items">${items.map((item) => `<li${current && focus.item && item.item_id === focus.item ? ' class="current"' : ''}>${renderItem(item)}</li>`).join('')}</ol>` : ''}
       ${row.failures.map(failureHtml).join('')}</article>`);
   }
   return parts.join('');

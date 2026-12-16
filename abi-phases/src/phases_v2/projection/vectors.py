@@ -45,7 +45,7 @@ def project_vectors(
     report = ProjectionReport()
     extractions = {e["extraction_id"]: e for e in reader.succeeded_extractions()}
 
-    report = _project(
+    report = project_docs(
         target=VECTOR_CHUNKS,
         collection=CHUNKS_COLLECTION,
         docs=[
@@ -70,7 +70,7 @@ def project_vectors(
     items = reader.items_for(list(extractions))
     papers = {p["paper_id"]: p for p in reader.papers()}
     prompts = {p["prompt_id"]: p for p in reader.prompts()}
-    return _project(
+    return project_docs(
         target=VECTOR_ITEMS,
         collection=ITEMS_COLLECTION,
         docs=[
@@ -93,7 +93,7 @@ def project_vectors(
     )
 
 
-def _project(
+def project_docs(
     *,
     target: str,
     collection: str,
@@ -103,6 +103,11 @@ def _project(
     ledger: ProjectionLedger,
     report: ProjectionReport,
 ) -> ProjectionReport:
+    """Embed and store the ``docs`` the ledger does not hold for ``target``.
+
+    Each batch is stored, then recorded, so a stopped run starts again after
+    its last whole batch. Term clustering embeds its halves through this too.
+    """
     done = ledger.projected_keys(target)
     outstanding = [doc for doc in docs if doc.id not in done]
     report.already_projected += len(docs) - len(outstanding)

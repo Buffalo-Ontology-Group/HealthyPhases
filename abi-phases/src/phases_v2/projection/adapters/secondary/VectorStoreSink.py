@@ -30,7 +30,13 @@ logger = logging.getLogger(__name__)
 STORE_ATTEMPTS = 3
 
 
-def _got_no_response(error: Exception) -> bool:
+def point_id(collection: str, document_id: str) -> str:
+    """The Qdrant point that holds ``document_id`` in ``collection``."""
+    return str(uuid5(NAMESPACE_URL, f"phases_v2/{collection}/{document_id}"))
+
+
+def got_no_response(error: Exception) -> bool:
+    """Qdrant sent no response at all, so the same request may be sent again."""
     try:
         from qdrant_client.http.exceptions import ResponseHandlingException
     except ImportError:  # pragma: no cover - qdrant_client is a dependency
@@ -62,9 +68,7 @@ class VectorStoreSink:
             return
         request = dict(
             collection_name=name,
-            ids=[
-                str(uuid5(NAMESPACE_URL, f"phases_v2/{name}/{doc.id}")) for doc in docs
-            ],
+            ids=[point_id(name, doc.id) for doc in docs],
             vectors=[np.asarray(vector, dtype=np.float32) for vector in vectors],
             # Metadata is what a search hit resolves back through, and a null
             # value is not worth a key in every payload.
@@ -80,7 +84,7 @@ class VectorStoreSink:
                 self._vector_store.add_documents(**request)
                 return
             except Exception as error:
-                if attempt == STORE_ATTEMPTS or not _got_no_response(error):
+                if attempt == STORE_ATTEMPTS or not got_no_response(error):
                     raise
                 logger.warning(
                     "Vector write to %s got no response (attempt %d of %d); "

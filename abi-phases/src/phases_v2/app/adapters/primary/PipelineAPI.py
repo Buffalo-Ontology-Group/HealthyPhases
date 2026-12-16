@@ -31,6 +31,11 @@ from naas_abi_core.apps.api.abi_api_key_auth import (
 )
 from starlette.concurrency import run_in_threadpool
 
+from phases_v2.app.adapters.primary import (
+    TermDecisionsAPI,
+    TermRunsAPI,
+    TermsAPI,
+)
 from phases_v2.app.adapters.primary.SearchAPI import csv_document
 from phases_v2.app.contracts.pipeline_validation import validate_message
 from phases_v2.app.pipeline_management import MAX_UPLOAD_BYTES, ManagementUnavailable
@@ -511,6 +516,13 @@ def build_router(
         """Anyone may run any saved configuration; the run is the caller's."""
         pipeline = management_call(service.management.pipeline, pipeline_id)
         return submit(pipeline["inputs"], actor)
+
+    # The Terms section's routes, under /terms, with the same signed-in caller.
+    router.include_router(TermsAPI.build_router(service.terms, caller))
+    # Starting a term clustering run, under /terms, with the same caller.
+    router.include_router(TermRunsAPI.build_router(service.term_runs, caller))
+    # Experts' decisions on term clusters, under /terms, with the same caller.
+    router.include_router(TermDecisionsAPI.build_router(service.term_decisions, caller))
 
     return router
 

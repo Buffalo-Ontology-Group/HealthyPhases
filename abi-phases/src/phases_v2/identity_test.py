@@ -93,3 +93,30 @@ def test_ids_are_safe_as_uri_local_names_and_vector_ids():
     for value in ids:
         assert value
         assert all(ch.isalnum() or ch in "_-" for ch in value), value
+
+
+def test_a_half_is_named_by_its_text_only():
+    assert identity.term_half_id("older age") == identity.term_half_id("older age")
+    assert identity.term_half_id("older age") != identity.term_half_id("younger age")
+
+
+def test_a_clustering_run_changes_with_any_input():
+    base = ("c1", "m1", "p1", "k1", {"min_cluster_size": 40}, "s1", "b1")
+    run = identity.term_clustering_run_id(*base)
+
+    assert run == identity.term_clustering_run_id(*base)
+    assert run.startswith("terms_")
+    others = ("c2", "m2", "p2", "k2", {"min_cluster_size": 25}, "s2", "b2")
+    for index, other in enumerate(others):
+        changed = list(base)
+        changed[index] = other
+        assert identity.term_clustering_run_id(*changed) != run
+
+
+def test_a_clustering_run_does_not_depend_on_parameter_order():
+    one = identity.term_clustering_run_id(
+        "c", "m", "p", "k", {"a": 1, "b": 2}, "s", "b"
+    )
+    assert one == identity.term_clustering_run_id(
+        "c", "m", "p", "k", {"b": 2, "a": 1}, "s", "b"
+    )

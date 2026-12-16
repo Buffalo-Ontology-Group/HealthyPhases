@@ -80,7 +80,8 @@ def _csv_cell(value):
     return "" if value is None else value
 
 
-def _csv_line(values):
+def csv_line(values):
+    """One CSV line, as bytes: every cell quoted, formulas made text."""
     output = io.StringIO(newline="")
     csv.writer(output, quoting=csv.QUOTE_ALL).writerow([_csv_cell(v) for v in values])
     return output.getvalue().encode("utf-8")
@@ -89,10 +90,10 @@ def _csv_line(values):
 def csv_document(hits, query, mode):
     """The export's rows, as bytes: a BOM, the header, then one line per hit."""
     yield b"\xef\xbb\xbf"
-    yield _csv_line(CSV_COLUMNS)
+    yield csv_line(CSV_COLUMNS)
     for hit in hits:
         row = {"query": query, "mode": mode, **asdict(hit)}
-        yield _csv_line(row[column] for column in CSV_COLUMNS)
+        yield csv_line(row[column] for column in CSV_COLUMNS)
 
 
 def build_router(
