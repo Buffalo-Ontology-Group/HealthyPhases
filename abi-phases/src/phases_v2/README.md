@@ -542,9 +542,16 @@ whole-corpus default. Graph and vector projections remain incremental shared pro
 
 Every endpoint, reads included, requires the platform's existing ABI API key or a Nexus
 session token that Nexus identifies (see [Owners](#owners)). The embedded UI sends the current Nexus session token;
-a direct API client supplies `Authorization: Bearer ...`. No new authentication scheme
-or inter-domain security policy is introduced. Uploads validate size, filename, path,
-and PDF header; full PDF rendering happens during ingestion.
+a direct API client supplies `Authorization: Bearer ...`.
+
+On production the ABI API key is off on purpose, because it has all rights on a public
+host. Compose gives `ABI_API_KEY` to no service that runs there, so the API refuses every
+key. A script must use a Nexus session token, or run inside the `abi` container and call
+the service directly. API keys for each user are a later task.
+
+No new authentication scheme or inter-domain security policy is introduced.
+Uploads validate size, filename, path, and PDF header; full PDF rendering happens during
+ingestion.
 
 New endpoints under `/phases_v2/api`:
 

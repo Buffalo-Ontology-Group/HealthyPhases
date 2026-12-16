@@ -47,3 +47,29 @@ def test_ducklake_catalog_has_no_password() -> None:
 def test_services_loading_the_engine_get_pgpassword() -> None:
     for service in ("abi", "dagster"):
         assert _environment(service).get("PGPASSWORD") == "${POSTGRES_PASSWORD}", service
+
+
+# Services that still set the key. Remove a name when its own task fixes it.
+_API_KEY_EXCEPTIONS = {"mcp-server"}
+
+
+def test_no_service_gets_the_api_key() -> None:
+    """The ABI API key has all rights on a public host, so it is off on purpose.
+
+    The API reads it from the process environment. A container without it
+    refuses every key.
+    """
+    services = []
+    for name, service in _services().items():
+        entries = service.get("environment") or []
+        if isinstance(entries, dict):
+            entries = list(entries)
+        if any(entry.partition("=")[0] == "ABI_API_KEY" for entry in entries):
+            services.append(name)
+    assert set(services) == _API_KEY_EXCEPTIONS, services
+
+
+def test_no_service_loads_a_whole_environment_file() -> None:
+    """``env_file: .env`` would hand a service the key with every other secret."""
+    loading = [name for name, service in _services().items() if "env_file" in service]
+    assert not loading, loading

@@ -79,6 +79,9 @@ x-abi-template: &abi_template
     # DuckLake's Postgres catalog reads its password from libpq, since DuckDB errors echo the DSN.
     - PGPASSWORD=${POSTGRES_PASSWORD}
     - PYTHONPATH=/app
+    # ABI_API_KEY is off on purpose: that key has all rights on a public host.
+    # The process environment of abi does not get it, so its key check refuses
+    # every key (fail closed). mcp-server has only a dummy value until #692.
     - POSTGRES_URL=postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:${POSTGRES_PORT}/${POSTGRES_DB}
     - VECTOR_STORE_ADAPTER=qdrant
     - QDRANT_HOST=qdrant

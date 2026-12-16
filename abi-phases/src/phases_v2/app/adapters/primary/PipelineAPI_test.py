@@ -65,6 +65,26 @@ def test_submitting_a_run_records_a_request(client):
     assert response.json()["request_id"]
 
 
+@pytest.mark.parametrize("configured", [None, ""], ids=["unset", "empty"])
+def test_with_no_key_configured_every_key_is_refused(monkeypatch, configured):
+    """What "the ABI API key is disabled" means, as on production."""
+    if configured is None:
+        monkeypatch.delenv("ABI_API_KEY", raising=False)
+    else:
+        monkeypatch.setenv("ABI_API_KEY", configured)
+    store = FakeRequestStore()
+    app = FastAPI()
+    register(app, PipelineAppService(request_store=store, rows=_Rows()))
+    client = TestClient(app)
+
+    for authorization in (None, "Bearer ", "Bearer abi", "Bearer test-pipeline-key"):
+        headers = {} if authorization is None else {"Authorization": authorization}
+        for body in ([], _valid_body()):
+            response = client.post(f"{PREFIX}/requests", json=body, headers=headers)
+            assert response.status_code == 401, (authorization, body)
+    assert store.requests == {}
+
+
 def test_a_missing_input_is_refused_with_the_field_named(client):
     body = _valid_body() | {"model_id": ""}
 
