@@ -141,11 +141,15 @@ export function create(root, ctx) {
     cluster: null, decisions: null, showAllMembers: false, showAllPapers: false, showAllRelations: false, statements: { paperId: '', offset: 0 }, relation: null,
   };
   const cache = new Map();
+  // One token for what the page shows: a route, a run, a view, a filter or a
+  // control takes a new one. A renderer draws only while its token is the
+  // latest, so a late answer of an earlier run or view is dropped.
   const guard = latest();
   // A later click wins: an earlier answer that comes late is dropped.
   const statementsGuard = latest();
   const memberGuard = latest();
   const noiseGuard = latest();
+  const relationGuard = latest();
   const map = createMap($('terms-map'), $('terms-map-tip'), {
     onOpen: (node) => ctx.navigate(clusterHref(node, state.mapVariant)),
     describe: (info) => (info
@@ -223,7 +227,7 @@ export function create(root, ctx) {
     }
   }
 
-  async function renderOverview(run) {
+  async function renderOverview(run, token = guard.next()) {
     const variants = run.counts?.variants || {};
     $('terms-tiles').innerHTML = statTiles(run);
     $('terms-spread').innerHTML = spreadChart(variants.halves, variants.sentences?.skipped ? undefined : variants.sentences);
@@ -232,11 +236,13 @@ export function create(root, ctx) {
       get(runPath('/clusters')),
       variants.sentences && !variants.sentences.skipped ? get(runPath('/clusters', { variant: 'sentences' })) : { clusters: [] },
     ]);
+    if (!guard.is(token)) return;
     const sizes = (data) => data.clusters.filter((c) => c.level === 0).map((c) => c.size);
     $('terms-sizes').innerHTML = sizeChart(sizes(halves), sizes(sentences));
   }
 
-  async function renderMap() {
+  async function renderMap(token = guard.next()) {
+    const { runId } = state;
     const variant = state.mapVariant;
     $('terms-map-variant').value = variant;
     message('terms-map-message', 'Loading the map...');
@@ -244,7 +250,7 @@ export function create(root, ctx) {
       get(runPath('/map', { variant })),
       get(runPath('/clusters', variant === 'halves' ? {} : { variant })),
     ]);
-    if (state.view !== 'map' || state.mapVariant !== variant) return;
+    if (!guard.is(token) || state.runId !== runId || state.view !== 'map' || state.mapVariant !== variant) return;
     const byNode = Object.fromEntries(clusters.clusters.map((c) => [c.node, c]));
     $('terms-map-legend').innerHTML = SUPPORT_BINS.map((bin, i) => `<li><span class="swatch seq${i + 1}"></span>${esc(bin.label)}</li>`).join('')
       + '<li><span class="swatch noise"></span>Noise</li>';
@@ -259,22 +265,26 @@ export function create(root, ctx) {
 
   // The decisions of the open run, by cluster. They change as experts decide,
   // so they are read again each time the table is opened and after a save.
+  // An answer for a run that is no longer open is not kept.
   async function runDecisions(fresh) {
     const runId = state.runId;
-    if (fresh || !state.decisions || state.decisions.runId !== runId) {
-      try {
-        const data = await phases(runPath('/decisions'));
-        state.decisions = { runId, clusters: data.clusters || {}, error: '' };
-      } catch (error) {
-        state.decisions = { runId, clusters: {}, error: error.message };
-      }
+    if (!fresh && state.decisions?.runId === runId) return state.decisions;
+    let decisions;
+    try {
+      const data = await phases(runPath('/decisions'));
+      decisions = { runId, clusters: data.clusters || {}, error: '' };
+    } catch (error) {
+      decisions = { runId, clusters: {}, error: error.message };
     }
-    message('terms-decisions-message', state.decisions.error ? `Could not load the decisions: ${state.decisions.error}` : '', 'bad');
-    return state.decisions.clusters;
+    if (state.runId === runId) state.decisions = decisions;
+    return decisions;
   }
 
-  async function renderClusters(fresh = false) {
-    const [data, decisions] = await Promise.all([get(runPath('/clusters')), runDecisions(fresh)]);
+  async function renderClusters(fresh = false, token = guard.next()) {
+    const [data, read] = await Promise.all([get(runPath('/clusters')), runDecisions(fresh)]);
+    if (!guard.is(token)) return;
+    message('terms-decisions-message', read.error ? `Could not load the decisions: ${read.error}` : '', 'bad');
+    const decisions = read.clusters;
     const shown = sortClusters(filterClusters(data.clusters, clusterFilters(), decisions), state.sort, state.descending);
     const level0 = data.clusters.filter((c) => c.level === 0).length;
     message('terms-clusters-summary', `${count(shown.length, 'row')} shown of ${count(level0, 'cluster')} and ${count(data.clusters.length - level0, 'tree parent')}.`);
@@ -288,10 +298,11 @@ export function create(root, ctx) {
     }
   }
 
-  async function renderRelations() {
+  async function renderRelations(token = guard.next()) {
     const minPapers = $('terms-min-papers').value || '2';
     const selfLoops = $('terms-self-loops').checked;
     const data = await get(runPath('/relations', { min_papers: minPapers, self_loops: selfLoops ? 'true' : '' }));
+    if (!guard.is(token)) return;
     message('terms-relations-summary', `${count(data.relations.length, 'relation')} with at least ${count(Number(minPapers), 'paper')}, of ${formatNumber(data.total_edges)} in this run (${formatNumber(data.total_self_loops)} within one cluster).`);
     const shown = state.showAllRelations ? data.relations : data.relations.slice(0, RELATIONS_SHOWN);
     $('terms-relations-more').hidden = shown.length >= data.relations.length;
@@ -302,10 +313,13 @@ export function create(root, ctx) {
   }
 
   async function showRelation(source, target, offset = 0) {
+    const token = relationGuard.next();
+    const { runId } = state;
     state.relation = { source, target, offset };
     $('terms-relation-card').hidden = false;
     $('terms-relation-body').innerHTML = '<p class="muted">Loading the statements...</p>';
     const [run, data] = await Promise.all([get(runPath()), phases(runPath(`/relations/${encodeURIComponent(source)}/${encodeURIComponent(target)}`, { limit: PAGE, offset }))]);
+    if (!relationGuard.is(token) || state.runId !== runId) return;
     $('terms-relation-title').textContent = `Statements from ${clusterName(data.source_cluster)} to ${clusterName(data.target_cluster)}`;
     $('terms-relation-body').innerHTML = statementsHtml(data.statements, { link: halvesLink, paperHref: paperHref(run) });
     pager('terms-relation', data.statements);
@@ -326,8 +340,9 @@ export function create(root, ctx) {
     $('terms-noise-statements').replaceChildren();
   }
 
-  async function renderBaseline() {
+  async function renderBaseline(token = guard.next()) {
     const data = await get(runPath('/baseline'));
+    if (!guard.is(token)) return;
     $('terms-baseline-clusters-card').hidden = !data.made;
     if (!data.made) {
       $('terms-baseline').innerHTML = `<p class="note">The baseline was not made for this run${data.skipped ? `: ${esc(data.skipped)}` : ''}. It needs the statements’ own vectors, which a run of the pipeline adds after the extraction.</p>`;
@@ -521,8 +536,8 @@ export function create(root, ctx) {
       return;
     }
     const views = {
-      overview: () => renderOverview(run), map: renderMap, clusters: () => renderClusters(true), relations: renderRelations,
-      noise: renderNoise, baseline: renderBaseline, about: () => renderAbout(run),
+      overview: () => renderOverview(run, token), map: () => renderMap(token), clusters: () => renderClusters(true, token),
+      relations: () => renderRelations(token), noise: renderNoise, baseline: () => renderBaseline(token), about: () => renderAbout(run),
     };
     await views[state.view]();
   }
@@ -553,7 +568,13 @@ export function create(root, ctx) {
       state.runId = state.latest || state.runs[0].run_id;
       ctx.replace(viewHref('overview'));
     } else {
-      if (runId !== state.runId) state.showAllRelations = false;
+      if (runId !== state.runId) {
+        // The statements of a relation belong to the run they came from.
+        state.showAllRelations = false;
+        state.relation = null;
+        relationGuard.next();
+        $('terms-relation-card').hidden = true;
+      }
       state.runId = runId;
     }
     if (!state.runs.some((r) => r.run_id === state.runId)) {
@@ -585,9 +606,10 @@ export function create(root, ctx) {
   $('terms-run').addEventListener('change', () => {
     const runId = $('terms-run').value;
     if (!runId) return;
-    state.runId = runId;
+    // show() changes the open run, so it sees the change and resets what
+    // belongs to the run before.
     const name = state.view === 'cluster' ? 'clusters' : state.view;
-    ctx.navigate(viewHref(name));
+    ctx.navigate(ctx.href('terms', [runId, name === 'overview' ? '' : name]));
   });
   $('terms-map-variant').addEventListener('change', () => { state.mapVariant = $('terms-map-variant').value; renderMap().catch(report('terms-map-message')); });
   $('terms-map-reset').addEventListener('click', () => map.reset());

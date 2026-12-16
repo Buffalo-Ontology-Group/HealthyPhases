@@ -15,14 +15,14 @@ from __future__ import annotations
 import json
 from collections import Counter
 from collections.abc import Iterable
-from datetime import datetime
 from typing import Any
 
 from phases_v2.identity import term_half_id
 from phases_v2.ports import RowStore
 from phases_v2.sql import in_list, literal
-from phases_v2.term_clustering.domain import normalize_part, split_sentence
+from phases_v2.term_clustering.adapters.secondary.DatasetResultStore import parse_time
 from phases_v2.term_clustering.interfaces import HALVES, SENTENCES, SUCCEEDED
+from phases_v2.term_clustering.split import normalize_part, split_sentence
 
 VARIANTS = (HALVES, SENTENCES)
 #: Members a cluster page lists at most; a tree parent can hold thousands.
@@ -710,8 +710,11 @@ def _json(value: Any) -> Any:
     return json.loads(value) if isinstance(value, str) else value
 
 
-def _iso(value: Any) -> Any:
-    return value.isoformat() if isinstance(value, datetime) else value
+def _iso(value: Any) -> str | None:
+    """A stored time as ISO text with its zone. The store gives zone-less text
+    in UTC, and a browser reads zone-less text as its own local time."""
+    parsed = parse_time(value)
+    return parsed.isoformat() if parsed else None
 
 
 def _number(value: Any) -> float | None:

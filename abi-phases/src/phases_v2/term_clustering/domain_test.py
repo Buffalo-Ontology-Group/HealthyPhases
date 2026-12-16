@@ -26,11 +26,9 @@ from phases_v2.term_clustering.domain import (
     handle,
     mapped_agreement,
     merge_groups,
-    normalize_part,
     paper_spread,
     parse,
     relabel,
-    split_sentence,
     term_kind,
 )
 from phases_v2.term_clustering.fakes import (
@@ -61,60 +59,6 @@ from phases_v2.term_clustering.interfaces import (
     SelectionError,
     Statement,
 )
-
-# ---- the split -----------------------------------------------------------
-
-
-def test_the_split_is_at_the_last_then_so_commas_stay_in_the_antecedent():
-    assert split_sentence("If A, B and C, then D.") == ("A, B and C", "D")
-
-
-def test_the_split_accepts_a_dash_and_a_comma_after_then():
-    assert split_sentence("If a deadline is near—then plans change.") == (
-        "a deadline is near",
-        "plans change",
-    )
-    assert split_sentence("If pets rest, then, in time, owners rest.") == (
-        "pets rest",
-        "in time, owners rest",
-    )
-
-
-def test_the_split_ignores_case_and_spans_lines():
-    assert split_sentence("if cats\nsleep long, THEN they eat less.") == (
-        "cats\nsleep long",
-        "they eat less",
-    )
-
-
-def test_the_split_keeps_a_closing_quote_that_holds_the_comma():
-    assert split_sentence("If a word is 'odd,' then readers stop.") == (
-        "a word is 'odd'",
-        "readers stop",
-    )
-
-
-def test_without_a_comma_the_split_is_at_the_first_then():
-    assert split_sentence("If X (45+) then Y and then Z.") == (
-        "X (45+)",
-        "Y and then Z",
-    )
-
-
-def test_a_comma_before_a_then_without_one_is_not_split():
-    # The no-comma form applies only when no comma comes before any "then":
-    # here it would give the antecedent "A, B, and".
-    assert split_sentence("If A, B, and then C.") is None
-
-
-def test_a_sentence_not_in_the_form_is_not_split():
-    assert split_sentence("Cats sleep a lot.") is None
-    assert split_sentence("If , then .") is None
-
-
-def test_the_key_folds_case_spacing_and_the_final_period():
-    assert normalize_part("  Older   Cats. ") == "older cats"
-
 
 # ---- selection and halves ---------------------------------------------------
 

@@ -20,10 +20,11 @@ from phases_v2.app.term_clusters import (
     TermClusters,
     TermQueryInvalid,
     TermRunNotFound,
+    _iso,
 )
 from phases_v2.datasets.row_store import DatasetRowStore
 from phases_v2.datasets.store import ensure_datasets
-from phases_v2.term_clustering.domain import normalize_part
+from phases_v2.term_clustering.split import normalize_part
 
 RUN = "terms_test"
 OTHER = "terms_older"
@@ -345,6 +346,22 @@ def test_a_run_has_its_counts_parameters_and_snapshot(terms):
     assert run["embedding"] == {"embedded": 6, "usd": 0.01}
     assert run["baseline_skipped"] is None
     assert terms.run(OTHER)["baseline_skipped"] == "too few sentence vectors"
+
+
+def test_a_run_gives_its_times_in_utc_with_the_zone(terms):
+    run = terms.run(RUN)
+
+    assert run["started_at"] == "2026-12-15T02:00:00+00:00"
+    assert run["finished_at"] == "2026-12-15T03:00:00+00:00"
+    failed = next(r for r in terms.runs("user-1")["runs"] if r["status"] == "failed")
+    assert failed["finished_at"] is None
+
+
+def test_zone_less_text_from_the_store_is_read_as_utc():
+    assert _iso("2026-12-15 23:30:00") == "2026-12-15T23:30:00+00:00"
+    assert _iso("2026-12-15T23:30:00.250000") == "2026-12-15T23:30:00.250000+00:00"
+    assert _iso(datetime(2026, 12, 15, 23, 30)) == "2026-12-15T23:30:00+00:00"
+    assert _iso(None) is None and _iso("") is None
 
 
 def test_an_unknown_run_is_not_found(terms):

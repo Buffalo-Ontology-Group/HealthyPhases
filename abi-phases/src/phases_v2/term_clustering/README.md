@@ -20,7 +20,7 @@ phrasing is constant and only the meaning separates the points.
    resolves to papers as a collection run does (saved PubMed searches, folders,
    single papers), and the papers map to phases_v2 papers by content hash.
 2. **Split.** Each statement is cut at the last ", then" into its antecedent X
-   and its consequent Y (`domain.split_sentence`). A made-up example: "If
+   and its consequent Y (`split.split_sentence`). A made-up example: "If
    people sleep less, then they feel tired." gives X = "people sleep less" and
    Y = "they feel tired". With no ", then", the cut is at the first "then",
    but only when no comma comes before it. Statements not in the form are
@@ -267,7 +267,8 @@ vectors take about 800 MB in Qdrant.
 ```
 term_clustering/
 ├── interfaces.py      # parameters, inputs, value types and the ports
-├── domain.py          # split, halves, keywords, relations, merges, tree, kind, stability; the run
+├── split.py           # the split of a statement into its halves (no scikit-learn or scipy)
+├── domain.py          # halves, keywords, relations, merges, tree, kind, stability; the run
 ├── fakes.py           # in-memory ports for the tests
 ├── factory.py         # the real adapters, from the engine's services
 ├── launch.py          # a start from the app: estimate, refusals, requests
