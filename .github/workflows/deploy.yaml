@@ -80,6 +80,54 @@ jobs:
             docker compose logs --tail=40 abi >&2
             exit 1
 
+      - name: Verify the API key is accepted
+        uses: appleboy/ssh-action@v1.2.0
+        with:
+          host: ${{ secrets.DEPLOY_HOST }}
+          username: ubuntu
+          key: ${{ secrets.DEPLOY_SSH_KEY }}
+          script_stop: true
+          script: |
+            set -euo pipefail
+            cd ~/HealthyPhases/abi-phases
+            # The check runs inside the abi container, so the key never reaches
+            # a command line, a log or this step's output. The body `[]` is not
+            # a JSON object: a valid key gets 422 and the route code does not
+            # run, so the check queues nothing.
+            docker compose exec -T abi /app/.venv/bin/python - <<'PY'
+            import os
+            import sys
+            import urllib.error
+            import urllib.request
+
+            URL = "http://localhost:9879/phases_v2/api/requests"
+            key = os.environ.get("ABI_API_KEY", "")
+            if len(key) < 32:
+                sys.exit("ABI_API_KEY is empty or shorter than 32 characters in the abi container")
+
+            def status(headers):
+                request = urllib.request.Request(
+                    URL,
+                    data=b"[]",
+                    method="POST",
+                    headers={"Content-Type": "application/json", **headers},
+                )
+                try:
+                    return urllib.request.urlopen(request, timeout=20).status
+                except urllib.error.HTTPError as error:
+                    return error.code
+
+            with_key = status({"Authorization": "Bearer " + key})
+            without_key = status({})
+            print(f"with the key: {with_key} (expected 422)")
+            print(f"with no key: {without_key} (expected 401)")
+            if with_key != 422:
+                sys.exit("the API does not accept the ABI API key")
+            if without_key != 401:
+                sys.exit("the API does not refuse a request with no key")
+            print("The ABI API key is accepted")
+            PY
+
       - name: Verify Nexus web came back
         uses: appleboy/ssh-action@v1.2.0
         with:

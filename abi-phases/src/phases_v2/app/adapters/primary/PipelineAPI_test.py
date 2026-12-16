@@ -31,10 +31,12 @@ class _Storage:
 def client(monkeypatch):
     monkeypatch.setenv("ABI_API_KEY", "test-pipeline-key")
     app = FastAPI()
+    service_store = FakeRequestStore()
     service = PipelineAppService(
-        request_store=FakeRequestStore(), object_storage=_Storage(), rows=_Rows()
+        request_store=service_store, object_storage=_Storage(), rows=_Rows()
     )
     register(app, service)
+    app.state.request_store = service_store
     return TestClient(app, headers={"Authorization": "Bearer test-pipeline-key"})
 
 
@@ -63,6 +65,26 @@ def test_submitting_a_run_records_a_request(client):
     assert response.status_code == 201
     assert response.json()["status"] == "pending"
     assert response.json()["request_id"]
+
+
+def test_the_key_check_is_proven_by_a_post_that_queues_nothing(client):
+    """The deploy check relies on this: a body that is no JSON object gives 422 with
+    the key, 401 with a wrong key or none, and the route never saves a request."""
+    url = f"{PREFIX}/requests"
+    store = client.app.state.request_store
+
+    with_key = client.post(url, json=[])
+    wrong_key = client.post(
+        url, json=[], headers={"Authorization": "Bearer another-key"}
+    )
+    no_key = client.post(url, json=[], headers={"Authorization": ""})
+    no_header = TestClient(client.app).post(url, json=[])
+
+    assert with_key.status_code == 422
+    assert wrong_key.status_code == 401
+    assert no_key.status_code == 401
+    assert no_header.status_code == 401
+    assert store.requests == {}
 
 
 def test_a_missing_input_is_refused_with_the_field_named(client):

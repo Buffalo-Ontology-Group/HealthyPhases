@@ -542,7 +542,9 @@ whole-corpus default. Graph and vector projections remain incremental shared pro
 
 Every endpoint, reads included, requires the platform's existing ABI API key or a Nexus
 session token that Nexus identifies (see [Owners](#owners)). The embedded UI sends the current Nexus session token;
-a direct API client supplies `Authorization: Bearer ...`. No new authentication scheme
+a direct API client supplies `Authorization: Bearer ...`. On the server, the key is
+`ABI_API_KEY` in `abi-phases/.env`, and compose gives it to the `abi` service. A new value
+starts to work after `docker compose up -d --no-deps --force-recreate abi`. No new authentication scheme
 or inter-domain security policy is introduced. Uploads validate size, filename, path,
 and PDF header; full PDF rendering happens during ingestion.
 
