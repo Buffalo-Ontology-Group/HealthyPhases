@@ -418,11 +418,10 @@ const search = {
   entries: [
     {
       id: 'modes',
-      title: 'By meaning, by keyword or by effect',
+      title: 'By meaning or by keyword',
       body: list([
         `${ui('Semantic')} finds findings that mean something close to your words, best first, each with a score. ${ui('Minimum score')} under ${ui('Filters')} drops weak matches.`,
         `${ui('Keyword')} finds the words themselves. Put quotes around an exact word or phrase.`,
-        `${ui('Effects')} searches the relations that relation prompts extract: who or what (${ui('From / subject')}) increases, decreases or has no effect on what (${ui('Target process (optional)')}), for which ${ui('Participant')}, in which ${ui('Direction')}. Leave them blank to browse every effect.`,
       ]) + p('Search covers the findings of runs that have finished.'),
     },
     {

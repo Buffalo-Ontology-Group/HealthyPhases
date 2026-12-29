@@ -52,7 +52,7 @@ Its sections are in the sidebar on the left:
   prompt, model, run or whether they have results. A paper's page shows What ran on this paper,
   its results chunk by chunk for one prompt version and model, Compare two versions or models,
   Download PDF and the results as CSV.
-- Search: find extracted findings by meaning, by keyword or by effect, filtered by prompt,
+- Search: find extracted findings by meaning or by keyword, filtered by prompt,
   model, source folder or collection; Open paper goes to the paper; Export all matches (CSV).
 - Help: Getting started (signing in, opening the app, the four steps), a page for each section
   above, a Glossary, a page on The Assistant (what you do alone, what needs a yes, what you

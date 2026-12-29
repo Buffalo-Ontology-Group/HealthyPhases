@@ -26,7 +26,7 @@ const STEPS = [
   },
   {
     title: 'Explore results',
-    text: 'Search every extracted finding by meaning, by keyword or by effect, and trace it back to its paper.',
+    text: 'Search every extracted finding by meaning or by keyword, and trace it back to its paper.',
     stats: [['ov-result-prompts', 'Prompts with results'], ['ov-result-models', 'Models with results'], ['ov-result-paths', 'Source folders']],
     links: [],
     extra: `<form id="ov-search" class="search-row" role="search"><label class="sr-only" for="ov-q">Search findings</label><input id="ov-q" type="search" placeholder="e.g. solitude reduces stress" autocomplete="off"><button class="primary">Search</button></form>`,
