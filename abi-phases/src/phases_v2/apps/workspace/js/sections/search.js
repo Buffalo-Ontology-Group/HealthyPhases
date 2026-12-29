@@ -16,15 +16,24 @@ export const MODES = {
   effects: { label: 'Effects', hint: 'direction, subject, target', placeholder: 'e.g. stress', size: 25 },
 };
 
+// Hidden for now (#1754): not offered on the page, and ignored in links.
+// Their code and API routes stay; revert the commit to show them again.
+export const HIDDEN = {
+  modes: new Set(['effects']),
+  prompts: new Set(['arguments', 'probabilistic_processes']),
+};
+const shownModes = () => Object.keys(MODES).filter((mode) => !HIDDEN.modes.has(mode));
+const shownPrompts = (names) => new Set(names.filter((name) => !HIDDEN.prompts.has(name)));
+
 // The same search whatever the parameter order, so a link and the URL written back match.
 const keyOf = (params) => new URLSearchParams([...params].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))).toString();
 
 const template = () => `
   <header class="page-head"><p class="eyebrow">Step 4 · Explore results</p><h1 tabindex="-1">Search</h1>
-    <p class="lede">Find which papers, and where in them, a finding is stated. Search by meaning, by words, or by the effect itself. ${learnMore('search', '', 'Search')}</p></header>
+    <p class="lede">Find which papers, and where in them, a finding is stated. Search by meaning or by words. ${learnMore('search', '', 'Search')}</p></header>
   <section class="card">
     <form id="sr-form" role="search">
-      <div class="segmented" role="group" aria-label="Search mode">${Object.entries(MODES).map(([mode, m]) => `<button type="button" id="sr-mode-${mode}" data-mode="${mode}" aria-pressed="false">${m.label}<small>${m.hint}</small></button>`).join('')}</div>
+      <div class="segmented" role="group" aria-label="Search mode">${shownModes().map((mode) => `<button type="button" id="sr-mode-${mode}" data-mode="${mode}" aria-pressed="false">${MODES[mode].label}<small>${MODES[mode].hint}</small></button>`).join('')}</div>
       <label id="sr-q-label" for="sr-q">Finding to look for</label>
       <div class="search-row"><input type="search" id="sr-q" autocomplete="off"><button class="primary" id="sr-go">Search</button></div>
       <p id="sr-keyword-help" class="hint" hidden>Use quotes for an exact word or phrase, e.g. "like" or "being alone".</p>
@@ -68,8 +77,8 @@ export function create(root, ctx) {
   const modelName = (id) => state.modelNames[id] || id;
 
   function setMode(mode, size = true) {
-    state.mode = MODES[mode] ? mode : 'semantic';
-    for (const name of Object.keys(MODES)) $(`sr-mode-${name}`).setAttribute('aria-pressed', String(name === state.mode));
+    state.mode = shownModes().includes(mode) ? mode : 'semantic';
+    for (const name of shownModes()) $(`sr-mode-${name}`).setAttribute('aria-pressed', String(name === state.mode));
     $('sr-keyword-help').hidden = state.mode !== 'keyword';
     $('sr-effects').hidden = state.mode !== 'effects';
     $('sr-threshold-wrap').hidden = state.mode !== 'semantic';
@@ -143,7 +152,7 @@ export function create(root, ctx) {
   async function loadFacets() {
     await Promise.all([
       phases('/collections?counts=false').then((data) => { state.collections = data.collections || []; renderCollections(); }).catch(() => {}),
-      searchApi('/prompts').then((data) => { state.prompts = new Set(data.prompts || []); renderPromptFacets(); }).catch(() => {}),
+      searchApi('/prompts').then((data) => { state.prompts = shownPrompts(data.prompts || []); renderPromptFacets(); }).catch(() => {}),
       phases('/models').then((data) => { state.modelNames = Object.fromEntries((data.models || []).map((m) => [m.model_id, m.display_name])); }).catch(() => {}),
       searchApi('/models').then((data) => { state.models = data.models || []; }).catch(() => { $('sr-model-facets').textContent = 'Model filters are unavailable. Reload the app to retry.'; state.models = null; }),
       searchApi('/paths').then((data) => {
@@ -275,7 +284,7 @@ export function create(root, ctx) {
   async function search() {
     const query = $('sr-q').value.trim();
     if (!query && state.mode !== 'effects') {
-      message('sr-status', 'Type what you are looking for, or switch to Effects to browse every effect.', 'warn');
+      message('sr-status', 'Type what you are looking for.', 'warn');
       $('sr-q').focus();
       return;
     }
@@ -313,7 +322,7 @@ export function create(root, ctx) {
     const size = params.get(state.mode === 'semantic' ? 'k' : 'limit');
     if (size) $('sr-size').value = size;
     $('sr-threshold').value = params.get('score_threshold') || '';
-    state.selected = new Set(params.getAll('prompt'));
+    state.selected = shownPrompts(params.getAll('prompt'));
     state.selectedModels = new Set(params.getAll('model'));
     state.selectedPaths = new Set(params.getAll('path'));
     for (const option of $('sr-paths').options) option.selected = state.selectedPaths.has(option.value);
@@ -349,7 +358,7 @@ export function create(root, ctx) {
     }
   }
 
-  for (const mode of Object.keys(MODES)) $(`sr-mode-${mode}`).addEventListener('click', () => setMode(mode));
+  for (const mode of shownModes()) $(`sr-mode-${mode}`).addEventListener('click', () => setMode(mode));
   $('sr-form').addEventListener('submit', (event) => { event.preventDefault(); search(); });
   $('sr-collection').addEventListener('change', () => { state.collection = $('sr-collection').value; });
   $('sr-paths').addEventListener('change', () => { state.selectedPaths = new Set([...$('sr-paths').selectedOptions].map((o) => o.value)); });

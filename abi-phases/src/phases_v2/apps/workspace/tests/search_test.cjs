@@ -9,7 +9,7 @@ const relation = {
 };
 const page = (extra = {}) => ({ query: '', mode: 'semantic', hits: [], total: 0, next_offset: null, snapshot: 7, ...extra });
 
-async function search(routes = {}) {
+async function search(routes = {}, { showHidden = false } = {}) {
   const dom = install();
   const { href, parse } = await load('router.js');
   const ctx = context({ href });
@@ -21,7 +21,9 @@ async function search(routes = {}) {
     '/phases_v2/api/models': { models: [{ model_id: 'model-a', display_name: 'Model A' }] },
     ...routes,
   }, calls);
-  const { create } = await load('sections/search.js');
+  const { create, HIDDEN } = await load('sections/search.js');
+  // The Effects code stays while its mode is hidden, so its tests show it.
+  if (showHidden) HIDDEN.modes.delete('effects'); else HIDDEN.modes.add('effects');
   const section = create(dom.$('section-search'), ctx);
   return { dom, ctx, section, parse, calls, $: dom.$, a: section.actions, render: await load('sections/search_render.js') };
 }
@@ -140,10 +142,38 @@ test('the keyword quote hint shows only in keyword mode', async () => {
   assert.equal($('sr-size').value, 10);
 });
 
+// ---- Hidden for now (#1754) ----
+
+test('the Effects mode is not offered, and an old link to it searches by meaning', async () => {
+  const { dom, $, section, calls, ctx, parse } = await search({ '/search/semantic': page() });
+  assert.match($('section-search').innerHTML, /sr-mode-semantic[\s\S]*sr-mode-keyword/);
+  assert.doesNotMatch($('section-search').innerHTML, /sr-mode-effects|by the effect/);
+  await section.show(parse('#/search?q=stress&mode=effects&direction=increases&limit=25'));
+  assert.equal($('sr-mode-semantic').attributes['aria-pressed'], 'true');
+  assert.equal($('sr-effects').hidden, true);
+  const sent = lastSearch(calls);
+  assert.match(sent.pathname, /semantic$/);
+  assert.equal(sent.searchParams.has('direction'), false);
+  assert.match(ctx.replaced.at(-1), /mode=semantic/);
+  // A browser has no such button: looking it up would stop the page.
+  assert.equal(dom.elements.has('sr-mode-effects'), false);
+});
+
+test('the hidden prompts are not in the filters, and a link cannot select them', async () => {
+  const { $, section, calls, parse } = await search({
+    '/phases_v2/api/search/prompts': { prompts: ['arguments', 'conditional_statement', 'probabilistic_processes', 'solitude_effects'] },
+    '/search/semantic': page(),
+  });
+  await section.show(parse('#/search?q=stress&prompt=arguments&prompt=probabilistic_processes&prompt=solitude_effects'));
+  await settle();
+  assert.deepEqual($('sr-prompt-facets').children.slice(1).map((b) => b.textContent), ['conditional_statement', 'solitude_effects']);
+  assert.deepEqual(lastSearch(calls).searchParams.getAll('prompt'), ['solitude_effects']);
+});
+
 // ---- Searching ----
 
 test('effects search can browse every target and submits field filters', async () => {
-  const { $, a, calls } = await search({ '/search/effects': page({ mode: 'effects' }) });
+  const { $, a, calls } = await search({ '/search/effects': page({ mode: 'effects' }) }, { showHidden: true });
   a.setMode('effects');
   assert.equal($('sr-effects').hidden, false);
   assert.equal($('sr-q-label').textContent, 'Target process (optional)');
@@ -214,7 +244,7 @@ test('pages come from one snapshot, and distinct relations from one extraction s
     '/search/effects': (url) => (new URL(url, 'http://local').searchParams.get('offset') === '0'
       ? page({ mode: 'effects', total: 3, next_offset: 1, snapshot: 42, hits: [{ ...hit, relation_id: 'r1' }] })
       : page({ mode: 'effects', total: 3, next_offset: null, snapshot: 42, hits: [{ ...hit, relation_id: 'r1' }, { ...hit, relation_id: 'r2' }] })),
-  });
+  }, { showHidden: true });
   a.setMode('effects');
   await a.search();
   assert.equal($('sr-load-more').hidden, false);

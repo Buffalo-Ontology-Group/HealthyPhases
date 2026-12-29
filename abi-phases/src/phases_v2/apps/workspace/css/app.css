@@ -282,7 +282,7 @@ dialog p { color: var(--mute); }
 .dialog-actions { display: flex; gap: .6rem; justify-content: flex-end; margin-top: 1rem; }
 
 /* Search */
-.segmented { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .5rem; margin-bottom: 1rem; }
+.segmented { display: grid; grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr)); gap: .5rem; margin-bottom: 1rem; }
 .segmented button { flex-direction: column; gap: 0; background: var(--surface-2); color: var(--mute); white-space: normal; }
 .segmented button small { font-weight: 400; font-size: .72rem; }
 .segmented button[aria-pressed='true'] { background: var(--tint); color: var(--accent); border-color: var(--accent); }
