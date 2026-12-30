@@ -68,6 +68,10 @@ class ABIModule(BaseModule[PhasesV2Configuration]):
         other from mounting, or the engine from booting — the way v1's `api()`
         also degrades rather than taking the API down.
         """
+        from phases_v2.app.adapters.primary.AppFilesCache import RevalidateAppFiles
+
+        app.add_middleware(RevalidateAppFiles)
+
         pipeline = None
         try:
             from phases_v2.app.adapters.primary.PipelineAPI import register
