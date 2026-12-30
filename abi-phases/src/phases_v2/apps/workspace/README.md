@@ -42,7 +42,9 @@ There is no build step and nothing loads from a CDN. `index.html` loads `js/main
 a module and every import is relative, so the browser fetches each file from
 `/app-html/phases_v2/workspace/...`. Nexus serves any `.js`, `.css` or `.json` file
 under an app folder there, authorised by the `abi_app_html_token` cookie that its first
-response sets.
+response sets. The module adds `Cache-Control: no-cache` to these files
+(`app/adapters/primary/AppFilesCache.py`), so a browser asks the server before it reuses
+one, and a deploy shows the next time the app opens.
 
 ## Routes
 
