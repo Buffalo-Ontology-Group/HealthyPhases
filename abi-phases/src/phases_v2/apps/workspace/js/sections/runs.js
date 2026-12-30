@@ -1,4 +1,5 @@
 // Runs: queue pipeline runs, keep saved configurations and follow requests.
+// The term clustering runs started from Terms have a card of their own here.
 //
 // #/runs lists requests, #/runs/<request_id> opens one and #/runs/new is the
 // new-run form. The form is kept between visits, so a draft is never lost.
@@ -14,6 +15,7 @@ import {
   requesterLabel, selected, selectValues, shownFor, statusPill, tableHtml,
 } from '../ui.js';
 import { promptLabel } from './prompts.js';
+import { loadTermRequests, showTermRequests, termRequestsCardHtml } from './terms_run.js';
 
 const STATUSES = ['pending', 'running', 'succeeded', 'failed'];
 const PUBMED_LOCATION = 'dataset:pubmed:';
@@ -45,6 +47,7 @@ const template = () => `
       <p id="run-requests-message" class="msg" role="status"></p>
       ${tableHtml('run-requests', ['Run', 'Status', 'Prompts', 'Model', 'Requested by'], 'Run requests')}
     </section>
+    ${termRequestsCardHtml()}
     <section class="card" id="run-detail" hidden aria-labelledby="run-detail-title">
       <div class="card-head"><h2 id="run-detail-title" tabindex="-1">Run details</h2><div class="row">${learnMore('runs', 'run-page', 'a run’s page')}<a id="run-detail-close" class="button" href="#/runs">Close</a></div></div>
       <div id="run-detail-content"></div>
@@ -447,8 +450,15 @@ export function create(root, ctx) {
     const latestLoad = () => version === state.requestsVersion;
     state.requestsLoading = true;
     try {
-      const requests = (await phases(`/requests?limit=100&owner=${state.owner}`)).requests;
+      const [runs, terms] = await Promise.all([
+        phases(`/requests?limit=100&owner=${state.owner}`).then((answer) => ({ requests: answer.requests }), (error) => ({ error })),
+        // Term clustering requests are a list of their own; a failure shows in their card.
+        loadTermRequests(state.owner),
+      ]);
       if (!latestLoad()) return;
+      showTermRequests(terms, ctx.href);
+      if (runs.error) throw runs.error;
+      const { requests } = runs;
       state.requests = requests;
       renderRequests();
       message('run-requests-message');

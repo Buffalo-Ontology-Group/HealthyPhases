@@ -15,7 +15,7 @@ from phases_v2.app.app_resources import ResourceNotFound
 from phases_v2.app.paper_links import path_sql, request_scope
 from phases_v2.ports import RowStore
 from phases_v2.sources.library_links import linked_schemas, pubmed_by_hash
-from phases_v2.sql import in_list, literal
+from phases_v2.sql import batches, in_list, literal
 
 PREVIEW_CHARS = 160
 
@@ -143,6 +143,21 @@ class PapersCatalog:
             for row in rows
         ]
         return page
+
+    def titles(self, paper_ids: list[str]) -> dict[str, dict[str, Any]]:
+        """The title and PMID of each ingested paper in ``paper_ids``, titled
+        as :meth:`papers` titles them, with none of its counts."""
+        if self._rows is None or not paper_ids:
+            return {}
+        found: dict[str, dict[str, Any]] = {}
+        listed = _listed(linked_schemas(self._rows))
+        for batch in batches(sorted(set(paper_ids))):
+            for row in self._rows.query(
+                f"{listed} SELECT paper_id, title, pmid FROM listed l "  # nosec B608
+                f"WHERE l.paper_id IN {in_list(list(batch))}"
+            ):
+                found[row["paper_id"]] = {"title": row["title"], "pmid": row["pmid"]}
+        return found
 
     def _counts(
         self, paper_ids: list[str], ran: str, found: str, models: list[str] | None

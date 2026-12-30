@@ -2,14 +2,15 @@
 //
 // #/results?q=...&collection=...&prompt=...&model=...&has_results=...&request=...&sort=...&page=2
 // lists papers; #/results/<paper_id>?group=<prompt_id|model_id>&a=...&b=... opens one,
-// with a result group shown and two compared side by side.
+// with a result group shown and two compared side by side. `chunk` (and `item`)
+// open the group at one chunk and mark one item, as Terms links a statement.
 
 import { fetchBlob, phases, PREFIXES, saveBlob } from '../api.js';
 import {
   $, action, emptyRow, esc, fill, formatDate, formatNumber, helpHref, latest, learnMore, message, pagination, plural, requesterLabel, tableHtml,
 } from '../ui.js';
 import {
-  compareHtml, groupHtml, groupKey, groupLabel, headerHtml, ranRows,
+  byChunk, compareHtml, groupHtml, groupKey, groupLabel, headerHtml, ranRows,
 } from './paper_view.js';
 
 export const PAGE_SIZE = 50;
@@ -93,7 +94,7 @@ export function create(root, ctx) {
   const state = {
     active: false, view: 'list', params: new URLSearchParams(), page: 1, pages: 0, loaded: false,
     collections: [], prompts: [], models: [], modelNames: {},
-    paperId: '', detail: null, group: '', a: '', b: '', showAll: false, listHash: '#/results',
+    paperId: '', detail: null, group: '', a: '', b: '', chunk: '', item: '', showAll: false, listHash: '#/results',
   };
   const listGuard = latest();
   const paperGuard = latest();
@@ -223,7 +224,7 @@ export function create(root, ctx) {
   const findGroup = (key) => groups().find((g) => groupKey(g) === key);
 
   function paperHref() {
-    return ctx.href('results', [state.paperId], { group: state.group, a: state.a, b: state.b });
+    return ctx.href('results', [state.paperId], { group: state.group, a: state.a, b: state.b, chunk: state.chunk, item: state.item });
   }
 
   function renderGroup() {
@@ -234,12 +235,23 @@ export function create(root, ctx) {
       $('res-group-body').innerHTML = `<p class="empty">Nothing has been run on this paper yet. Run the pipeline on a collection that holds it. <a href="${helpHref('faq', 'no-results')}">Why a paper has no results</a></p>`;
       return;
     }
-    const limit = state.showAll ? Infinity : ITEM_LIMIT;
-    $('res-group-body').innerHTML = groupHtml(group, state.detail.chunks, limit);
+    const limit = state.showAll || chunkBeyond(group) ? Infinity : ITEM_LIMIT;
+    $('res-group-body').innerHTML = groupHtml(group, state.detail.chunks, limit, { chunk: state.chunk, item: state.item });
     if (group.items.length > limit) {
       $('res-group-more').hidden = false;
       $('res-group-more').textContent = `Show all ${formatNumber(group.items.length)} items`;
     }
+  }
+
+  // Whether the chunk the link names comes after the first ITEM_LIMIT items.
+  function chunkBeyond(group) {
+    if (!state.chunk) return false;
+    let seen = 0;
+    for (const row of byChunk(group, state.detail.chunks)) {
+      seen += row.items.length;
+      if (row.chunk_id === state.chunk) return seen > ITEM_LIMIT;
+    }
+    return false;
   }
 
   function renderCompare() {
@@ -278,6 +290,8 @@ export function create(root, ctx) {
     state.group = params.get('group') || '';
     state.a = params.get('a') || '';
     state.b = params.get('b') || '';
+    state.chunk = params.get('chunk') || '';
+    state.item = params.get('item') || '';
     if (!quiet) {
       state.showAll = false;
       $('res-paper-head').innerHTML = '<p class="muted">Loading the paper...</p>';
@@ -289,6 +303,8 @@ export function create(root, ctx) {
       if (!paperGuard.is(token)) return;
       state.detail = detail;
       renderPaper();
+      // The chunk is not drawn when its group is gone or holds no item of it now.
+      if (!quiet && state.chunk && findGroup(state.group)) $('res-chunk-current')?.scrollIntoView({ block: 'center' });
     } catch (error) {
       if (!paperGuard.is(token)) return;
       state.detail = null;
@@ -331,7 +347,7 @@ export function create(root, ctx) {
   $('res-pdf').addEventListener('click', () => action($('res-pdf'), 'res-paper-message', downloadPdf));
   $('res-csv').addEventListener('click', () => action($('res-csv'), 'res-paper-message', () => downloadCsv(null)));
   $('res-group-csv').addEventListener('click', () => action($('res-group-csv'), 'res-paper-message', () => downloadCsv(findGroup(state.group))));
-  $('res-group').addEventListener('change', () => { state.group = $('res-group').value; state.showAll = false; renderGroup(); ctx.replace(paperHref()); });
+  $('res-group').addEventListener('change', () => { state.group = $('res-group').value; state.chunk = ''; state.item = ''; state.showAll = false; renderGroup(); ctx.replace(paperHref()); });
   $('res-group-more').addEventListener('click', () => { state.showAll = true; renderGroup(); });
   for (const side of ['a', 'b']) {
     $(`res-compare-${side}`).addEventListener('change', () => { state[side] = $(`res-compare-${side}`).value; renderCompare(); ctx.replace(paperHref()); });
@@ -355,7 +371,8 @@ export function create(root, ctx) {
       } else {
         await loadPaper(route.params);
       }
-      if (opened) $('res-paper-title').focus();
+      // Opened at a chunk, the page stays scrolled to it.
+      if (opened) $('res-paper-title').focus(state.chunk ? { preventScroll: true } : undefined);
       return;
     }
     if (choices) await choices;
@@ -365,7 +382,7 @@ export function create(root, ctx) {
 
   async function refresh() {
     if (state.view === 'paper' && state.paperId) {
-      const params = new URLSearchParams({ group: state.group, a: state.a, b: state.b });
+      const params = new URLSearchParams({ group: state.group, a: state.a, b: state.b, chunk: state.chunk, item: state.item });
       return loadPaper(params, { quiet: true });
     }
     return loadList(state.page);

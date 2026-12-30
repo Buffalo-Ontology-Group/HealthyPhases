@@ -78,3 +78,39 @@ def extraction_id(chunk: str, model: str, prompt: str) -> str:
 
 def item_id(extraction: str, seq: int) -> str:
     return _sha256(_join(extraction, str(seq)).encode())
+
+
+def term_half_id(key: str) -> str:
+    """One half of an "If X, then Y." statement, by its normalised text.
+
+    The same words in any statement, paper or run are one half, so a half is
+    embedded one time only.
+    """
+    return _sha256(_join("term_half", key).encode())
+
+
+def term_clustering_run_id(
+    collection: str,
+    model: str,
+    prompt: str,
+    chunker: str,
+    parameters: dict[str, Any],
+    selection: str,
+    baseline: str,
+) -> str:
+    """One clustering of one collection's statements.
+
+    ``selection`` is the fingerprint of the statements the run read at its
+    pinned snapshot, and ``baseline`` that of the statements among them that
+    have a sentence vector. A later snapshot that holds the same statements,
+    with the same vectors, gives the same id, so a run with the same inputs
+    writes nothing new; once more statements have a vector, the baseline is
+    made again.
+    """
+    canonical = json.dumps(parameters, sort_keys=True, separators=(",", ":"))
+    digest = _sha256(
+        _join(
+            collection, model, prompt, chunker, canonical, selection, baseline
+        ).encode()
+    )
+    return f"terms_{digest[:16]}"

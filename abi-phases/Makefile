@@ -21,17 +21,14 @@ test-search:
 	uv run --with pytest pytest src/phases_v2/search src/phases_v2/app/adapters/primary/SearchAPI_test.py src/phases_v2/extraction/domain_test.py src/phases_v2/projection/probabilistic_test.py src/phases_v2/datasets/schemas_test.py src/phases_v2/orchestrations/PhasesV2Orchestration_test.py src/phases_v2/README_test.py
 	node --test $(APP_TESTS)/search_test.cjs
 
-# The term-clustering scripts carry their own dependencies (PEP 723); their
-# tests need scikit-learn and scipy, which the project does not, so they run
-# in a throwaway environment rather than in `make test`.
-TERMS_DIR = scripts/term_clustering
-TERMS_DEPS = --with pytest --with numpy --with pandas --with pyarrow --with scikit-learn --with scipy
-
+# Term clustering on its own (also part of `make test`). The UMAP test
+# compiles numba code on first use, which takes about half a minute.
 test-terms:
-	uv run --no-project $(TERMS_DEPS) pytest $(TERMS_DIR)/tests -q
+	uv run pytest src/phases_v2/term_clustering src/phases_v2/app/adapters/primary/TermRunsAPI_test.py src/phases_v2/app/adapters/primary/TermDecisionsAPI_test.py src/phases_v2/app/term_decisions_test.py src/phases_v2/datasets/schemas_test.py -q
+	node --test $(APP_TESTS)/terms_run_test.cjs $(APP_TESTS)/terms_test.cjs
 
 lint:
-	uv run ruff check tests src/phases_v2 src/pubmed src/openalex src/psych_defgen src/ontochimp $(TERMS_DIR)
+	uv run ruff check tests src/phases_v2 src/pubmed src/openalex src/psych_defgen src/ontochimp
 
 build:
 	uv build

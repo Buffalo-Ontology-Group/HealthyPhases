@@ -34,6 +34,14 @@ compute_logs:
     use_ssl: false
     verify: false
 
+# Start one term clustering run at a time: each holds a few GB of vectors and
+# uses a CPU for most of an hour. The queued run coordinator (Dagster's
+# default) keeps the next one in the queue. See phases_v2/term_clustering.
+run_queue:
+  tag_concurrency_limits:
+    - key: "phases_v2/term_clustering"
+      limit: 1
+
 # Disable telemetry by default; enable manually if desired.
 telemetry:
   enabled: false
