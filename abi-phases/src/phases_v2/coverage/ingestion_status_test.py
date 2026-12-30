@@ -130,6 +130,7 @@ def test_json_shape(reader):
         "vector_chunks",
         "vector_items",
         "probabilistic_relations_v1",
+        "arguments_v1",
     }
     assert data["strict"] == {"passed": True, "problems": []}
 

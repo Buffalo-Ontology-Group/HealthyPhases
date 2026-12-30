@@ -16,6 +16,11 @@ the question; rejecting that costs a call and loses the answer.
 
 Only the string, repeated and message rules used by extraction_output.proto
 are mapped here. Semantic grounding remains the model's responsibility.
+
+:class:`ToolSchema` serves any contract built the same way: the pair
+judgements (``disagreements/contracts/pair_judgement.proto``) use it with
+their own descriptor and package, and with message-level (CEL) rules, which
+Protovalidate runs unchanged under the accepted limits.
 """
 
 from __future__ import annotations
@@ -75,12 +80,13 @@ def _messages(messages):
         yield from _messages(message.nested_type)
 
 
-def _relaxed(descriptor_set: descriptor_pb2.FileDescriptorSet):
-    """A copy of ``descriptor_set`` with its length and count limits raised."""
+def _relaxed(descriptor_set: descriptor_pb2.FileDescriptorSet, package: str = _PACKAGE):
+    """A copy of ``descriptor_set`` with the length and count limits of
+    ``package`` raised."""
     relaxed = descriptor_pb2.FileDescriptorSet()
     relaxed.CopyFrom(descriptor_set)
     for file in relaxed.file:
-        if file.package != _PACKAGE:
+        if file.package != package:
             continue
         for message in _messages(file.message_type):
             for field in message.field:
@@ -102,6 +108,13 @@ def _relaxed(descriptor_set: descriptor_pb2.FileDescriptorSet):
 
 # What we accept: the same messages under the raised limits.
 _ACCEPT_POOL = _pool(_relaxed(_DESCRIPTOR))
+
+
+def contract_pools(descriptor_bytes: bytes, package: str):
+    """``(ask, accept)`` pools of a checked-in descriptor set: as it is, and
+    with the length and count limits of ``package`` raised."""
+    descriptor_set = descriptor_pb2.FileDescriptorSet.FromString(descriptor_bytes)
+    return _pool(descriptor_set), _pool(_relaxed(descriptor_set, package))
 
 
 class UnknownOutput(ValueError):
@@ -149,7 +162,8 @@ def _object_schema(descriptor):
 def _path(field_path) -> str:
     """``relations[2].evidence_text`` from a Protovalidate field path."""
     text = ""
-    for element in field_path.elements:
+    # A rule of the whole message (CEL) has no field.
+    for element in getattr(field_path, "elements", None) or ():
         text += f".{element.field_name}" if text else element.field_name
         subscript = getattr(element, "subscript", None)
         if subscript is not None and subscript.field == "index":
@@ -160,6 +174,7 @@ def _path(field_path) -> str:
 def _describe(violation) -> str:
     proto = violation.proto
     rule = proto.rule_id
+    where = _path(proto.field) or "answer"
     value, limit = violation.field_value, violation.rule_value
     if rule == "string.max_len":
         detail = f"length {len(value)} exceeds {limit}"
@@ -171,7 +186,7 @@ def _describe(violation) -> str:
         detail = f"{value!r} is not one of {', '.join(limit)}"
     else:
         detail = f"{proto.message} ({rule})"
-    return f"{_path(proto.field)}: {detail}"
+    return f"{where}: {detail}"
 
 
 def _summary(problems: list[str]) -> str:
@@ -180,25 +195,40 @@ def _summary(problems: list[str]) -> str:
     return f"{shown}; and {rest} more" if rest > 0 else shown
 
 
-class ExtractionToolSchema:
-    def __init__(self, output_key: str):
-        name = "".join(part.title() for part in output_key.split("_")) + "Output"
-        try:
-            descriptor = _ASK_POOL.FindMessageTypeByName(f"{_PACKAGE}.{name}")
-        except KeyError as failure:
-            raise UnknownOutput(f"No extraction schema for {output_key!r}") from failure
-        self._name = name
+class ToolSchema:
+    """The tool one output message asks for, and the check of its answers.
+
+    ``ask_pool`` and ``accept_pool`` come from :func:`contract_pools` (or are
+    this module's own, for extraction). Raises ``KeyError`` when the message
+    is not declared.
+    """
+
+    def __init__(
+        self,
+        ask_pool,
+        accept_pool,
+        full_name: str,
+        *,
+        tool_name: str,
+        description: str,
+        label: str,
+    ):
+        descriptor = ask_pool.FindMessageTypeByName(full_name)
+        self._name = full_name.rsplit(".", 1)[-1]
         self._message = message_factory.GetMessageClass(
-            _ACCEPT_POOL.FindMessageTypeByName(f"{_PACKAGE}.{name}")
+            accept_pool.FindMessageTypeByName(full_name)
         )
+        self.tool_name = tool_name
+        #: Names the tool in error texts: "<label> tool call failed: ...".
+        self.label = label
         # Sent to the model: derived from the proto as checked in, so it asks
         # for the stricter limits.
         self.parameters = _object_schema(descriptor)
         self.tool = {
             "type": "function",
             "function": {
-                "name": "submit_extraction",
-                "description": "Submit the claims extracted from the provided text.",
+                "name": tool_name,
+                "description": description,
                 "parameters": self.parameters,
             },
         }
@@ -252,3 +282,19 @@ class ExtractionToolSchema:
                 cls._check_shape(item, schema["items"], f"{where}[{index}]", problems)
         elif not isinstance(value, str):
             problems.append(f"{where}: must be a string")
+
+
+class ExtractionToolSchema(ToolSchema):
+    def __init__(self, output_key: str):
+        name = "".join(part.title() for part in output_key.split("_")) + "Output"
+        try:
+            super().__init__(
+                _ASK_POOL,
+                _ACCEPT_POOL,
+                f"{_PACKAGE}.{name}",
+                tool_name="submit_extraction",
+                description="Submit the claims extracted from the provided text.",
+                label="extraction",
+            )
+        except KeyError as failure:
+            raise UnknownOutput(f"No extraction schema for {output_key!r}") from failure

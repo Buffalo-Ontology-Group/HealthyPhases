@@ -170,6 +170,7 @@ test('the relations output format points to the full example', async () => {
   install();
   const { formatExample } = await load('sections/prompts.js');
   assert.match(formatExample('relations'), /probabilistic_processes/);
+  assert.match(formatExample('arguments'), /Duplicate the arguments prompt/);
   await settle(1);
 });
 

@@ -1,0 +1,46 @@
+syntax = "proto3";
+package phases_v2.projection.v1;
+import "buf/validate/validate.proto";
+
+// One row of the `arguments` dataset: one claim of a chunk, with who argues it.
+// Lengths are not limited here: the extraction contract already accepted them.
+// An effect is stored whole or not at all (see projection/arguments.py).
+message ArgumentPremise {
+  string statement = 1 [(buf.validate.field).string.min_len = 1];
+  string quote = 2 [(buf.validate.field).string.min_len = 1];
+}
+message ArgumentOpposition {
+  string claim = 1 [(buf.validate.field).string.min_len = 1];
+  string link = 2 [(buf.validate.field).string = {in: ["contradicts", "undermines"]}];
+  string quote = 3 [(buf.validate.field).string.min_len = 1];
+}
+message ArgumentRow {
+  option (buf.validate.message).cel = {
+    id: "argument.citation"
+    message: "citation is required when arguer is cited"
+    expression: "this.arguer != 'cited' || has(this.citation)"
+  };
+  option (buf.validate.message).cel = {
+    id: "argument.effect"
+    message: "subject, direction and target are all given or all absent"
+    expression: "has(this.subject) == has(this.direction) && has(this.subject) == has(this.target)"
+  };
+  string argument_id = 1 [(buf.validate.field).string.min_len = 1];
+  string item_id = 2 [(buf.validate.field).string.min_len = 1];
+  string extraction_id = 3 [(buf.validate.field).string.min_len = 1];
+  string chunk_id = 4 [(buf.validate.field).string.min_len = 1];
+  string paper_id = 5 [(buf.validate.field).string.min_len = 1];
+  string prompt_id = 6 [(buf.validate.field).string.min_len = 1];
+  string model_id = 7 [(buf.validate.field).string.min_len = 1];
+  string arguer = 8 [(buf.validate.field).string = {in: ["this_paper", "cited", "unattributed"]}];
+  optional string citation = 9 [(buf.validate.field).string.min_len = 1];
+  string conclusion = 10 [(buf.validate.field).string.min_len = 1];
+  string quote = 11 [(buf.validate.field).string.min_len = 1];
+  string status = 12 [(buf.validate.field).string = {in: ["finding", "hypothesis"]}];
+  optional string subject = 13 [(buf.validate.field).string.min_len = 1];
+  optional string direction = 14 [(buf.validate.field).string = {in: ["increases", "decreases", "no-effect"]}];
+  optional string target = 15 [(buf.validate.field).string.min_len = 1];
+  repeated ArgumentPremise premises = 16;
+  repeated string suppositions = 17 [(buf.validate.field).repeated.items.string.min_len = 1];
+  repeated ArgumentOpposition opposes = 18;
+}

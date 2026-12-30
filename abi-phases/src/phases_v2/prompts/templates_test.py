@@ -11,7 +11,7 @@ def test_every_declared_template_is_valid():
     validate(list(declared_prompts()))
 
 
-def test_all_eight_ported_prompts_are_declared():
+def test_all_nine_prompts_are_declared():
     assert {template.name for template in declared_prompts()} == {
         "solitude_what",
         "solitude_causes",
@@ -21,6 +21,7 @@ def test_all_eight_ported_prompts_are_declared():
         "solitude_effects",
         "conditional_statement",
         "probabilistic_processes",
+        "arguments",
     }
 
 
@@ -100,7 +101,23 @@ def test_current_prompts_are_one_per_name_and_never_the_earlier_wording():
         Path(__file__).parent / "templates" / "conditional_statement_v1.txt"
     ).read_text()
 
-    assert len(current) == 8
-    assert len({prompt.name for prompt in current}) == 8
+    assert len(current) == 9
+    assert len({prompt.name for prompt in current}) == 9
     assert all(prompt in declared_prompts() for prompt in current)
     assert all(prompt.template != earlier for prompt in current)
+
+
+def test_the_arguments_prompt_asks_for_arguers_and_the_asked_limits():
+    (prompt,) = [t for t in declared_prompts() if t.name == "arguments"]
+
+    assert prompt.output_key == "arguments"
+    for arguer in ("this_paper", "cited", "unattributed"):
+        assert f'"{arguer}"' in prompt.template
+    for link in ("contradicts", "undermines"):
+        assert f'"{link}"' in prompt.template
+    # The limits the contract asks for are the ones the text states.
+    assert "0 to 8 claims" in prompt.template
+    assert "<= 300 characters" in prompt.template
+    assert "<= 200 characters" in prompt.template
+    assert "at most 4" in prompt.template
+    assert prompt.template.endswith("Text:\n{chunk_text}\n")

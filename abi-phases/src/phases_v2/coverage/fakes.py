@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from phases_v2.coverage.interfaces import (
+    ARGUMENTS,
     FAILED_CALL,
     GRAPH,
     INVALID_ANSWER,
@@ -203,6 +204,14 @@ class FakeCoverageReader:
                     (i["item_id"], chosen(succeeded[i["extraction_id"]]))
                     for i in items
                     if self.prompts.get(i["prompt_id"], ("", ""))[1] == "relations"
+                ],
+            ),
+            backlog(
+                ARGUMENTS,
+                [
+                    (i["item_id"], chosen(succeeded[i["extraction_id"]]))
+                    for i in items
+                    if self.prompts.get(i["prompt_id"], ("", ""))[1] == "arguments"
                 ],
             ),
         ]

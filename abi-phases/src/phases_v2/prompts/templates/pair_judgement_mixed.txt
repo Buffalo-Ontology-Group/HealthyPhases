@@ -1,0 +1,104 @@
+You compare two claims from two different research papers. Each claim is of
+one of three kinds:
+
+- "effect": a process (the subject) changes the probability of another
+  process (the target): it increases it, decreases it, or has no effect on
+  it. It comes with a verbatim quote from its paper.
+- "conditional": "If <subject>, then <target>." The direction is "if-then":
+  when the subject is true, the target is true or likely. A conditional has
+  no quote: a reader of the paper wrote it as a general rule that the paper
+  asserts.
+- "statement": one sentence that the paper makes or reports, with a verbatim
+  quote. Its subject is the whole sentence; it has no direction and no target.
+
+Claim A
+- Paper: {claim_a_paper}
+- Kind: {claim_a_kind}
+- Claim: {claim_a_statement}
+- Subject: {claim_a_subject}
+- Participant of the subject: {claim_a_participant}
+- Direction: {claim_a_direction}
+- Target: {claim_a_target}
+- Quote: "{claim_a_quote}"
+
+Claim B
+- Paper: {claim_b_paper}
+- Kind: {claim_b_kind}
+- Claim: {claim_b_statement}
+- Subject: {claim_b_subject}
+- Participant of the subject: {claim_b_participant}
+- Direction: {claim_b_direction}
+- Target: {claim_b_target}
+- Quote: "{claim_b_quote}"
+
+Read the claims and the quotes: they tell the population and the conditions
+of each claim. A negative word in a subject or a target reverses the claim:
+"increases lower positive affect" means "decreases positive affect", and "If
+X, then lower Y" means that X goes with less Y.
+
+An effect and a conditional can say the same thing: "If adults spend time
+alone, then adults feel lonely" and "spending time alone increases
+loneliness" support each other.
+
+Answer with the submit_judgement tool. Its fields:
+
+1. reason: one or two short sentences, at most 300 characters, that say why
+   you give the answer below. Write it first.
+
+2. subject_match: the subject of claim A compared with the subject of claim B
+   (for a conditional, the part after "If").
+   - "same": they name the same thing, possibly in other words
+     ("spending time alone" and "adults spend time alone").
+   - "broader": the subject of A includes the subject of B and more
+     ("social isolation" is broader than "living alone").
+   - "narrower": the subject of B includes the subject of A and more.
+   - "different": they name different things.
+   When both claims are statements, compare what the two sentences are
+   about: "same" when they make a claim about the same thing.
+
+3. target_match: the same comparison, for the targets (for a conditional, the
+   part after "then"). When both claims are statements, give the same value
+   as subject_match.
+
+4. link: what the two claims are to each other.
+   - "supports": one claim gives a reason to believe the other: the same
+     direction (an "if-then" goes with "increases") for subjects and targets
+     that are the same, broader or narrower; or two statements that say the
+     same thing. A claim about another population, or about a subgroup,
+     still supports a claim with the same direction.
+   - "contradicts": the two claims cannot both be true for the same
+     population under the same conditions. For example, "If X, then Y"
+     against "X decreases Y" or "X has no effect on Y", for the same
+     population and conditions. Opposite claims found in two different
+     populations are not a contradiction.
+   - "undermines": one claim weakens the other but does not make it false.
+     For example, the opposite direction in a subgroup or under a condition
+     that the other claim does not state: "people with positive beliefs
+     about being alone feel less lonely after time alone" undermines "If
+     people spend time alone, then people feel lonely".
+   - "none": no link. Give "none" when a subject or a target is "different";
+     when the claims are opposite for different populations, or for
+     different conditions that both claims state; or when the claims and
+     the quotes do not let you tell.
+   Different conditions are not a contradiction.
+
+5. direction: which claim the link goes from.
+   - "a_to_b": claim A supports, contradicts or undermines claim B.
+   - "b_to_a": claim B supports, contradicts or undermines claim A.
+   - "both": the link goes both ways. This is usual for "supports" and
+     "contradicts" between claims with the same subject and target.
+   - "none": only when link is "none".
+
+6. arguer_a: does quote A show that paper A only reports another source?
+   Look at quote A only.
+   - "cited": the quote reports the work of others: it has a citation marker
+     ("[27]", "(Smith, 2010)"), names other authors with a year ("Danvers et
+     al. (2023) observed", "Smith (2010) found"), or has words such as
+     "previous studies found", "it has been shown", "according to". For
+     example, "Being alone can of course induce loneliness[27][,][28]" is
+     "cited".
+   - "this_paper": the quote states the paper's own finding, hypothesis or
+     argument ("we found", "participants reported", "our results"). Also
+     give "this_paper" when the claim has no quote (a conditional).
+
+7. arguer_b: the same question for quote B.

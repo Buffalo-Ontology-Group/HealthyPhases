@@ -101,8 +101,13 @@ def test_the_definitions_expose_every_stage_and_the_pipeline():
         "phases_v2_run_extraction",
         "phases_v2_project_graph",
         "phases_v2_backfill_probabilistic_relations",
+        "phases_v2_backfill_arguments",
         "phases_v2_project_vectors",
         "phases_v2_refresh_vector_metadata",
+        "phases_v2_find_claim_pairs",
+        "phases_v2_judge_claim_pairs",
+        "phases_v2_find_arguers",
+        "phases_v2_project_argo_graph",
         "phases_v2_full_pipeline",
         "phases_v2_collection_schedule_refresh",
     }
@@ -260,7 +265,8 @@ def test_the_pipeline_stages_run_in_order_not_in_parallel():
     assert upstream("chunk_papers_op") == {"ingest_papers_op"}
     assert upstream("run_extraction_op") == {"chunk_papers_op"}
     assert upstream("project_relations_op") == {"run_extraction_op"}
-    assert upstream("project_graph_op") == {"project_relations_op"}
+    assert upstream("project_arguments_op") == {"project_relations_op"}
+    assert upstream("project_graph_op") == {"project_arguments_op"}
     assert upstream("project_vectors_op") == {"project_graph_op"}
     assert upstream("complete_request_op") == {"project_vectors_op"}
 
@@ -323,6 +329,7 @@ def test_pipeline_carries_selected_paper_ids_to_each_stage(monkeypatch):
     from phases_v2.orchestrations.PhasesV2Orchestration import (
         RunConfig,
         chunk_papers_op,
+        project_arguments_op,
         project_graph_op,
         project_relations_op,
         project_vectors_op,
@@ -345,6 +352,8 @@ def test_pipeline_carries_selected_paper_ids_to_each_stage(monkeypatch):
 
     relations = Mock(return_value=BackfillReport(projected=1))
     monkeypatch.setattr("phases_v2.projection.factory.project_to_relations", relations)
+    arguments = Mock(return_value=BackfillReport(projected=1))
+    monkeypatch.setattr("phases_v2.projection.factory.project_to_arguments", arguments)
     graph = Mock(return_value=SimpleNamespace(projected=1))
     vectors = Mock(return_value=SimpleNamespace(projected=1))
     monkeypatch.setattr("phases_v2.chunking.factory.chunk_corpus", chunk)
@@ -356,9 +365,10 @@ def test_pipeline_carries_selected_paper_ids_to_each_stage(monkeypatch):
         after = chunk_papers_op(context, config, after={"paper_ids": ["selected"]})
         after = run_extraction_op(context, config, after=after)
         after = project_relations_op(context, after=after)
+        after = project_arguments_op(context, after=after)
         after = project_graph_op(context, after=after)
         project_vectors_op(context, after=after)
-    for operation in (chunk, extract, relations, graph, vectors):
+    for operation in (chunk, extract, relations, arguments, graph, vectors):
         assert operation.call_args.kwargs["paper_ids"] == ["selected"]
 
 
@@ -517,3 +527,146 @@ def test_the_failure_sensor_accepts_a_request_that_already_ended():
     )
     assert record_failure(store, other.request_id, "the run failed") is True
     assert store.get(other.request_id).error == "the run failed"
+
+
+def test_claim_pairs_are_found_by_hand_only_and_need_a_model():
+    from phases_v2.orchestrations.PhasesV2Orchestration import find_claim_pairs_job
+
+    assert "find_claim_pairs_op" not in {
+        node.name for node in full_pipeline_job.graph.node_defs
+    }
+    config = {
+        "ops": {"find_claim_pairs_op": {"config": {"model_id": "openai/gpt-4.1-mini"}}}
+    }
+    assert dg.validate_run_config(find_claim_pairs_job, config)
+    with pytest.raises(dg.DagsterInvalidConfigError):
+        dg.validate_run_config(
+            find_claim_pairs_job, {"ops": {"find_claim_pairs_op": {"config": {}}}}
+        )
+
+
+def test_claim_pairs_config_refuses_a_dry_run_that_embeds():
+    from pydantic import ValidationError
+
+    from phases_v2.orchestrations.PhasesV2Orchestration import ClaimPairsConfig
+
+    assert ClaimPairsConfig(model_id="m", ends_only=True).ends_only
+    with pytest.raises(ValidationError, match="cannot be combined"):
+        ClaimPairsConfig(model_id="m", dry_run=True, ends_only=True)
+
+
+def test_claim_pairs_are_judged_by_hand_only_and_need_a_model():
+    from phases_v2.orchestrations.PhasesV2Orchestration import judge_claim_pairs_job
+
+    assert "judge_claim_pairs_op" not in {
+        node.name for node in full_pipeline_job.graph.node_defs
+    }
+    assert judge_claim_pairs_job.tags["dagster/concurrency_key"] == (
+        "phases_v2_extraction"
+    )
+    config = {
+        "ops": {
+            "judge_claim_pairs_op": {
+                "config": {"model_id": "openai/gpt-4.1-mini", "max_usd": 8.0}
+            }
+        }
+    }
+    assert dg.validate_run_config(judge_claim_pairs_job, config)
+    with pytest.raises(dg.DagsterInvalidConfigError):
+        dg.validate_run_config(
+            judge_claim_pairs_job, {"ops": {"judge_claim_pairs_op": {"config": {}}}}
+        )
+
+
+def test_the_judge_op_passes_its_config_to_the_stage(monkeypatch):
+    from types import SimpleNamespace
+
+    from phases_v2.disagreements import judgement_factory
+    from phases_v2.disagreements.judgement import Report
+    from phases_v2.orchestrations import PhasesV2Orchestration as orchestration
+
+    seen = {}
+
+    def judge_all(engine, **kwargs):
+        seen.update(kwargs)
+        return [Report(run_id="r", model_id="m", prompt_id="p", rule_id="x")]
+
+    monkeypatch.setattr(judgement_factory, "judge_all", judge_all)
+    monkeypatch.setattr(orchestration, "_engine", lambda: SimpleNamespace())
+    result = orchestration.judge_claim_pairs_job.execute_in_process(
+        run_config={
+            "ops": {
+                "judge_claim_pairs_op": {
+                    "config": {"model_id": "openai/gpt-4.1-mini", "limit": 5}
+                }
+            }
+        }
+    )
+    assert result.success
+    assert seen["model_id"] == "openai/gpt-4.1-mini"
+    assert seen["limit"] == 5
+    assert seen["rule_id"] is None and seen["dry_run"] is False
+    assert seen["pairs"] is None
+    assert "max_usd" not in seen
+
+
+def test_the_arguers_run_by_hand_only_and_the_op_passes_its_config(monkeypatch):
+    from types import SimpleNamespace
+
+    from phases_v2.disagreements import factory
+    from phases_v2.disagreements.arguers import ArguersReport
+    from phases_v2.orchestrations import PhasesV2Orchestration as orchestration
+
+    job = orchestration.find_arguers_job
+    assert "find_arguers_op" not in {
+        node.name for node in full_pipeline_job.graph.node_defs
+    }
+    assert job.tags["dagster/concurrency_key"] == "phases_v2_extraction"
+    with pytest.raises(dg.DagsterInvalidConfigError):
+        dg.validate_run_config(job, {"ops": {"find_arguers_op": {"config": {}}}})
+    seen = {}
+
+    def arguers(engine, **kwargs):
+        seen.update(kwargs)
+        return ArguersReport(model_id=kwargs["model_id"])
+
+    monkeypatch.setattr(factory, "arguers", arguers)
+    monkeypatch.setattr(orchestration, "_engine", lambda: SimpleNamespace())
+    result = job.execute_in_process(
+        run_config={
+            "ops": {
+                "find_arguers_op": {
+                    "config": {"model_id": "openai/gpt-4.1-mini", "dry_run": True}
+                }
+            }
+        }
+    )
+    assert result.success
+    assert seen["model_id"] == "openai/gpt-4.1-mini" and seen["dry_run"] is True
+
+
+def test_the_argo_graph_runs_by_hand_only_and_the_op_passes_its_config(monkeypatch):
+    from types import SimpleNamespace
+
+    from phases_v2.orchestrations import PhasesV2Orchestration as orchestration
+    from phases_v2.projection import factory
+    from phases_v2.projection.argo import ArgoReport
+
+    job = orchestration.project_argo_job
+    assert "project_argo_op" not in {
+        node.name for node in full_pipeline_job.graph.node_defs
+    }
+    assert job.tags["dagster/concurrency_key"] == "phases_v2_extraction"
+    seen = {}
+
+    def project_to_argo(engine, **kwargs):
+        seen.update(kwargs)
+        return ArgoReport(dry_run=kwargs["dry_run"])
+
+    monkeypatch.setattr(factory, "project_to_argo", project_to_argo)
+    monkeypatch.setattr(orchestration, "_engine", lambda: SimpleNamespace())
+    result = job.execute_in_process(
+        run_config={"ops": {"project_argo_op": {"config": {"dry_run": True}}}}
+    )
+    assert result.success
+    assert seen["dry_run"] is True

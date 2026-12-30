@@ -85,6 +85,38 @@ def project_relations(
     paper_ids: list[str] | None = None,
 ) -> BackfillReport:
     """Read one pinned snapshot; commit rows before recording their item IDs."""
+    return project_items(
+        reader,
+        writer,
+        target=TARGET,
+        output_key="relations",
+        dataset="probabilistic_relations",
+        rows_for=lambda item: relation_rows(item, validate),
+        batch_size=batch_size,
+        dry_run=dry_run,
+        paper_ids=paper_ids,
+    )
+
+
+def project_items(
+    reader: RowStore,
+    writer: RowStore,
+    *,
+    target: str,
+    output_key: str,
+    dataset: str,
+    rows_for: Callable[[dict], list[dict]],
+    batch_size: int = 500,
+    dry_run: bool = False,
+    paper_ids: list[str] | None = None,
+) -> BackfillReport:
+    """Project the outstanding items of prompts answering under ``output_key``.
+
+    Reads one pinned snapshot and commits each batch's rows to ``dataset``
+    before recording their item IDs under ``target`` in ``projections``. An
+    item for which ``rows_for`` raises one of :data:`REJECTED` is reported and
+    never recorded, so it stays outstanding.
+    """
     if not 1 <= batch_size <= 5000:
         raise ValueError("batch_size must be between 1 and 5000")
     scope = (
@@ -102,10 +134,10 @@ def project_relations(
             "ei.prompt_id, ei.text, e.model_id FROM extracted_items ei "
             "JOIN extractions e ON e.extraction_id = ei.extraction_id "
             "JOIN prompts p ON p.prompt_id = ei.prompt_id "
-            "WHERE e.status = 'succeeded' AND p.output_key = 'relations' "
+            f"WHERE e.status = 'succeeded' AND p.output_key = {literal(output_key)} "
             f"{scope}AND ei.item_id > {literal(cursor)} "
             "AND NOT EXISTS (SELECT 1 FROM projections done "
-            f"WHERE done.target = {literal(TARGET)} AND done.key = ei.item_id) "
+            f"WHERE done.target = {literal(target)} AND done.key = ei.item_id) "
             f"ORDER BY ei.item_id LIMIT {batch_size}"
         )
         if not batch:
@@ -114,7 +146,7 @@ def project_relations(
         for item in batch:
             report.examined += 1
             try:
-                item_rows = relation_rows(item, validate)
+                item_rows = rows_for(item)
             except REJECTED as error:
                 report.invalid += 1
                 if len(report.errors) < 20:
@@ -123,12 +155,12 @@ def project_relations(
             rows.extend(item_rows)
             completed.append(item["item_id"])
         if rows and not dry_run:
-            writer.write_rows("probabilistic_relations", rows)
+            writer.write_rows(dataset, rows)
             writer.write_rows(
                 "projections",
                 [
                     {
-                        "target": TARGET,
+                        "target": target,
                         "key": item_id,
                         "projected_at": datetime.now(UTC),
                     }

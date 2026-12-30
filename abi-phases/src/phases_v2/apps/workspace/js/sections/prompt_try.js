@@ -4,7 +4,7 @@
 
 import { phases } from '../api.js';
 import { $, esc, fill, latest, learnMore, message, plural, statusPill } from '../ui.js';
-import { probabilisticRelations } from './search_render.js';
+import { isArgument, probabilisticRelations, renderArgument } from './search_render.js';
 
 export const MAX_CHUNKS = 10;
 export const DEFAULT_FIRST = 3;
@@ -53,11 +53,13 @@ function renderRelationItem(r) {
     <small>Participant: ${esc(r.subject_participant)}</small>${r.evidence_text ? `<blockquote class="evidence">${esc(r.evidence_text)}</blockquote>` : ''}</li>`;
 }
 
-// Claims as text, relations as subject → direction → target with their evidence.
+// Claims as text, relations as subject → direction → target with their evidence,
+// arguments as a claim with who argues it.
 export function renderItems(items) {
   if (!items?.length) return '<p class="empty">No items.</p>';
   return `<ol class="try-items">${items.map((item) => {
     if (item && typeof item === 'object') {
+      if (isArgument(item)) return `<li>${renderArgument(item)}</li>`;
       const [relation] = probabilisticRelations(item);
       return relation ? renderRelationItem(relation) : `<li><pre class="json-payload">${esc(JSON.stringify(item, null, 2))}</pre></li>`;
     }

@@ -183,10 +183,250 @@ PROBABILISTIC_RELATIONS = _spec(
     partitions=("direction",),
 )
 
+# The input of the pair judgements (``disagreements``). A claim is one row of a
+# source the pairing reads: a relation, a pass-1 argument or a conditional
+# statement. Its ends are the normalized subject and target; a statement has
+# one end, its subject, and no target.
+CLAIMS = _spec(
+    "claims",
+    (
+        ("claim_id", "string"),
+        # "relation" | "argument" | "conditional"; the id of the row in that
+        # source (``relation_id``, ``argument_id``, the item's ``item_id``)
+        ("source", "string"),
+        ("source_id", "string"),
+        ("paper_id", "string"),
+        ("chunk_id", "string"),
+        ("extraction_id", "string"),
+        ("model_id", "string"),
+        ("prompt_id", "string"),
+        # As the source states them
+        ("subject_text", "string"),
+        ("participant_text", "string"),
+        ("target_text", "string"),
+        ("direction", "string"),
+        # After the normalizer: ends in ``claim_ends``, and the direction once
+        # the negative words of the ends are removed
+        ("subject_end_id", "string"),
+        ("target_end_id", "string"),
+        ("normalized_direction", "string"),
+        ("quote", "string"),
+        ("normalizer_id", "string"),
+        # Added by #1265 (``store.ADDED_COLUMNS``): "effect" (subject,
+        # direction, target), "conditional" ("If X, then Y.": X, "if-then",
+        # Y) or "statement" (one end). NULL on the relation claims written
+        # before: they are effects.
+        ("kind", "string"),
+        # The claim as one sentence: the argument's conclusion, or the
+        # conditional statement. NULL for a relation.
+        ("statement", "string"),
+    ),
+    primary_key=("claim_id",),
+)
+
+CLAIM_ENDS = _spec(
+    "claim_ends",
+    (
+        ("end_id", "string"),
+        ("text", "string"),
+        ("registered_at", "timestamp"),
+    ),
+    primary_key=("end_id",),
+)
+
+# Two claims of one model from two papers whose subjects and targets are near.
+# ``claim_a_id`` < ``claim_b_id``; the other columns are the rule that found it.
+CLAIM_PAIRS = _spec(
+    "claim_pairs",
+    (
+        ("pair_id", "string"),
+        ("rule_id", "string"),
+        ("model_id", "string"),
+        ("claim_a_id", "string"),
+        ("claim_b_id", "string"),
+        ("paper_a_id", "string"),
+        ("paper_b_id", "string"),
+        ("subject_similarity", "double"),
+        ("target_similarity", "double"),
+        ("score", "double"),
+        ("k", "integer"),
+        ("subject_threshold", "double"),
+        ("target_threshold", "double"),
+        ("normalizer_id", "string"),
+        ("embedding_model", "string"),
+        ("found_at", "timestamp"),
+    ),
+    primary_key=("pair_id",),
+)
+
+# The unit of work of the pair judgements: claim A + claim B + model + prompt
+# (``claim_a_id`` < ``claim_b_id``). Kept twice, as for extractions: the parsed
+# answer (``response`` and its fields) and the raw one, so a failed answer can
+# be read again later with no call.
+PAIR_JUDGEMENTS = _spec(
+    "pair_judgements",
+    (
+        ("judgement_id", "string"),
+        ("claim_a_id", "string"),
+        ("claim_b_id", "string"),
+        ("model_id", "string"),
+        ("prompt_id", "string"),
+        # The candidate pair that asked for it, and its rule and score. Another
+        # rule that finds the same claims asks for no new judgement.
+        ("pair_id", "string"),
+        ("rule_id", "string"),
+        ("match_score", "double"),
+        ("paper_a_id", "string"),
+        ("paper_b_id", "string"),
+        ("run_id", "string"),
+        # "succeeded" | "failed"
+        ("status", "string"),
+        ("response", "json"),
+        ("raw_response", "string"),
+        ("error", "string"),
+        # The answer's fields; NULL when it failed
+        ("reason", "string"),
+        ("subject_match", "string"),
+        ("target_match", "string"),
+        ("link", "string"),
+        ("direction", "string"),
+        ("arguer_a", "string"),
+        ("arguer_b", "string"),
+        ("started_at", "timestamp"),
+        ("completed_at", "timestamp"),
+    ),
+    primary_key=("judgement_id",),
+)
+
+# A typed projection of the succeeded judgements whose link is not "none": one
+# row per judgement, with the ARGO local name of the link ("supports",
+# "contradicts", "undermines") and all it traces to.
+CLAIM_LINKS = _spec(
+    "claim_links",
+    (
+        ("link_id", "string"),
+        ("judgement_id", "string"),
+        ("argo_name", "string"),
+        # "a_to_b" | "b_to_a" | "both"
+        ("direction", "string"),
+        # "embedding_knn": a candidate of ``claim_pairs``
+        ("match_method", "string"),
+        ("match_score", "double"),
+        ("pair_id", "string"),
+        ("rule_id", "string"),
+        ("model_id", "string"),
+        ("prompt_id", "string"),
+        ("claim_a_id", "string"),
+        ("claim_b_id", "string"),
+        ("paper_a_id", "string"),
+        ("paper_b_id", "string"),
+        ("chunk_a_id", "string"),
+        ("chunk_b_id", "string"),
+        ("quote_a", "string"),
+        ("quote_b", "string"),
+        # "this_paper" | "cited": who argues each claim, as the quote shows
+        ("arguer_a", "string"),
+        ("arguer_b", "string"),
+        ("subject_match", "string"),
+        ("target_match", "string"),
+        ("linked_at", "timestamp"),
+    ),
+    primary_key=("link_id",),
+)
+
+# One row per claim the `arguments` prompt found in a chunk: who argues it
+# (`this_paper`, `cited` with its citation as written, or `unattributed`), the
+# argument (conclusion, premises, suppositions, status), the effect it states,
+# and the claims it opposes. A typed projection of `extracted_items`; see
+# `projection/arguments.py`. An empty `citation` is NULL, and so are `subject`,
+# `direction` and `target` unless all three are given.
+ARGUMENTS = _spec(
+    "arguments",
+    (
+        ("argument_id", "string"),
+        ("item_id", "string"),
+        ("extraction_id", "string"),
+        ("chunk_id", "string"),
+        ("paper_id", "string"),
+        ("prompt_id", "string"),
+        ("model_id", "string"),
+        ("arguer", "string"),
+        ("citation", "string"),
+        ("conclusion", "string"),
+        ("quote", "string"),
+        ("status", "string"),
+        ("subject", "string"),
+        ("direction", "string"),
+        ("target", "string"),
+        # [{"statement", "quote"}]
+        ("premises", "json"),
+        # ["..."]
+        ("suppositions", "json"),
+        # [{"claim", "link": "contradicts" | "undermines", "quote"}]
+        ("opposes", "json"),
+    ),
+    primary_key=("argument_id",),
+)
+
+# Who argues a claim (#1263): one row per claim the pairing reads or will read,
+# keyed by ``claim_id`` (``identity.claim_id``: a relation claim or a
+# conditional statement of ``claims``, or a pass-1 argument). ``kind``: ``this_paper`` (the paper's authors),
+# ``cited`` (the source the paper cites) or ``unattributed``. ``authors`` are
+# the arguers when known: the paper's authors (``method`` ``openalex`` or
+# ``pubmed``) or the cited work's (``reference_match``); else ``method`` is
+# ``unresolved`` and ``unresolved_reason`` says why. ``digest`` is a hash of
+# every other column but ``resolved_at``: a row is written again only when it
+# changes. See ``disagreements/arguers.py``.
+ARGUERS = _spec(
+    "arguers",
+    (
+        ("claim_id", "string"),
+        # "relation" | "argument" | "conditional"; the id of the row in that
+        # source
+        ("source", "string"),
+        ("source_id", "string"),
+        ("paper_id", "string"),
+        ("chunk_id", "string"),
+        ("model_id", "string"),
+        ("kind", "string"),
+        # Where the kind comes from: "arguments", "pair_judgements", or both
+        ("kind_from", "string"),
+        # How many succeeded pair judgements call the claim cited, and its
+        # paper's own
+        ("cited_votes", "integer"),
+        ("this_paper_votes", "integer"),
+        # For "cited": the citation as written, and how it is written
+        # ("author_year", "numbered", "author_only", "empty")
+        ("citation", "string"),
+        ("citation_kind", "string"),
+        # [{"surname", "year", "work_ids"}]: the works each reference matches
+        ("references", "json"),
+        ("cited_work_id", "string"),
+        ("cited_work_title", "string"),
+        ("cited_work_year", "integer"),
+        # [{"name", "author_id", "orcid"}], in the source's order
+        ("authors", "json"),
+        # The names of ``authors``, joined with "; "
+        ("author_names", "string"),
+        # "openalex" | "pubmed" | "reference_match" | "unresolved"
+        ("method", "string"),
+        ("unresolved_reason", "string"),
+        # The paper's PubMed PMID and OpenAlex work, when it has them
+        ("pmid", "string"),
+        ("paper_work_id", "string"),
+        ("resolver", "string"),
+        ("digest", "string"),
+        ("resolved_at", "timestamp"),
+    ),
+    primary_key=("claim_id",),
+)
+
 PROJECTIONS = _spec(
     "projections",
     (
-        # "graph" | "vector_chunks" | "vector_items"
+        # "graph" | "vector_chunks" | "vector_items" | "vector_claim_ends" |
+        # "probabilistic_relations_v1" | "claims_<source>_<normalizer_id>" |
+        # "arguments_v1" | "argo_claims_v1"
         ("target", "string"),
         ("key", "string"),
         ("projected_at", "timestamp"),
@@ -369,6 +609,13 @@ DATASETS: tuple[DatasetSpec, ...] = (
     EXTRACTIONS,
     EXTRACTED_ITEMS,
     PROBABILISTIC_RELATIONS,
+    CLAIMS,
+    CLAIM_ENDS,
+    CLAIM_PAIRS,
+    PAIR_JUDGEMENTS,
+    CLAIM_LINKS,
+    ARGUMENTS,
+    ARGUERS,
     PROJECTIONS,
     RUN_REQUESTS,
     INPUT_LOCATIONS,

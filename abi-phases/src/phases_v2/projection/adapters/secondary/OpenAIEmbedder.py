@@ -10,6 +10,9 @@ from typing import Any
 
 MODEL = "text-embedding-3-large"
 DIMENSION = 3072
+#: USD per million input tokens for MODEL, for the estimates printed before a
+#: paid run.
+USD_PER_MILLION_TOKENS = 0.13
 # LangChain splits long inputs before batching: at most 32 * 8191 = 262112
 # tokens per API request, below OpenAI's 300000-token aggregate limit.
 TOKEN_CHUNK_SIZE = 8191
@@ -28,6 +31,10 @@ class OpenAIEmbedder:
         self._dimension = dimension
         self._api_key = api_key
         self._client: Any = None
+
+    @property
+    def model(self) -> str:
+        return self._model
 
     @property
     def dimension(self) -> int:

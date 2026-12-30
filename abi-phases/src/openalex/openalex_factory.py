@@ -21,3 +21,14 @@ def service(engine, configuration):
         request_budget=configuration.request_budget,
         cache_days=configuration.cache_days,
     )
+
+
+def cited_works_parts(engine, configuration):
+    """The store, catalog and source that ``fetch_cited_works`` takes."""
+    store = OpenalexDatasetStore(engine.services.dataset)
+    store.ensure()
+    source = OpenalexSource(
+        api_key=engine.services.secret.get(configuration.api_key_secret_name, ""),
+        interval=configuration.request_interval_seconds,
+    )
+    return store, PubmedCatalog(engine.services.dataset), source

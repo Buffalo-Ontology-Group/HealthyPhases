@@ -107,3 +107,28 @@ def test_the_route_is_visible_in_the_model_id():
     # this" should also say how it was reached.
     for model in DECLARED_MODELS:
         assert model.model_id.startswith(model.provider + "/")
+
+
+def test_every_declared_model_has_a_dated_and_sourced_price():
+    import re
+
+    from phases_v2.models.catalog import DECLARED_MODELS
+
+    for model in DECLARED_MODELS:
+        price = model.price
+        assert price is not None, model.model_id
+        assert price.input_usd_per_million > 0 and price.output_usd_per_million > 0
+        assert re.fullmatch(r"\d{4}-\d{2}-\d{2}", price.as_of), model.model_id
+        assert price.source.startswith("https://"), model.model_id
+
+
+def test_a_price_gives_the_cost_of_tokens():
+    import pytest
+
+    from phases_v2.models.catalog import ModelPrice, resolve
+
+    assert resolve("openai/gpt-4.1-mini").price.usd(1_000_000, 1_000_000) == (
+        pytest.approx(0.40 + 1.60)
+    )
+    with pytest.raises(ValueError):
+        ModelPrice(-1, 1, "2026-12-05", "https://example.org")

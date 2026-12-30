@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any, Protocol
 
@@ -65,4 +66,51 @@ class VectorSink(Protocol):
 
     def store(self, name: str, docs: list[VectorDoc], vectors: list[Any]) -> None:
         """Upsert by id, so re-storing a doc replaces rather than duplicates."""
+        ...
+
+
+class GraphStore(TripleSink, Protocol):
+    """A triple store that the ARGO projection reads as well as writes: the
+    parts of its graphs that change are compared with what the store holds,
+    and the blueprint rules run in it."""
+
+    def remove(self, graph_uri: str, triples: list[tuple]) -> None:
+        """Remove ``triples`` from the named graph. Removing an absent one is
+        a no-op."""
+        ...
+
+    def construct(self, query: str) -> set[tuple]:
+        """The triples a SPARQL CONSTRUCT query gives."""
+        ...
+
+    def select(self, query: str) -> list[tuple]:
+        """The rows a SPARQL SELECT query gives, as tuples of RDF terms."""
+        ...
+
+    def count(self, graph_uri: str) -> int:
+        """The number of triples in the named graph."""
+        ...
+
+
+class ArgumentGraphReader(Protocol):
+    """The datasets the ARGO graph is made from, at one snapshot."""
+
+    def claims(self) -> list[dict[str, Any]]:
+        """``claims`` rows of every source but ``argument`` (a pass-1
+        argument is read from ``arguments``)."""
+        ...
+
+    def arguments(self) -> list[dict[str, Any]]:
+        """``arguments`` rows, ``premises`` and ``suppositions`` as lists."""
+        ...
+
+    def arguers(self) -> list[dict[str, Any]]:
+        """``arguers`` rows, ``authors`` as a list."""
+        ...
+
+    def links(
+        self, prompt_ids: Sequence[str], min_match_score: float
+    ) -> list[dict[str, Any]]:
+        """The ``claim_links`` rows of the pair prompts at the score or above
+        whose judgement still gives the link (succeeded, same ARGO name)."""
         ...

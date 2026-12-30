@@ -21,6 +21,7 @@ TABLES = {
     "paper_enrichments": ("PaperEnrichment", ("pmid",)),
     "run_requests": ("RequestRecord", ("request_id",)),
     "request_results": ("ResultRecord", ("request_id", "pmid")),
+    "missing_works": ("MissingWork", ("work_id",)),
 }
 
 
@@ -80,6 +81,39 @@ class OpenalexDatasetStore:
             [validate(TABLES[table][0], r) for r in records],
             namespace=NAMESPACE,
             mode="upsert",
+        )
+
+    def cited_work_ids(self, pmids=None):
+        """``(citing work id, referenced work id)`` of the papers matched to
+        a work (of these PMIDs; ``None`` is every one). A ``failed`` refresh
+        keeps the work it matched before, so it counts too: the same filter as
+        the readers of ``paper_enrichments`` (``phases_v2`` arguers)."""
+        scope = ""
+        if pmids is not None:
+            if not pmids:
+                return []
+            scope = " AND e.pmid IN (" + ", ".join(literal(p) for p in pmids) + ")"
+        return [
+            (row["work_id"], row["referenced"])
+            for row in self.dataset.query(
+                "SELECT w.work_id, unnest(CAST(w.referenced_work_ids AS VARCHAR[])) "
+                "AS referenced FROM paper_enrichments e "
+                "JOIN works w ON w.work_id = e.work_id "
+                "WHERE e.status IN ('enriched', 'failed') AND e.work_id <> '' "
+                f"AND e.contract_version = 1{scope}",
+                namespace=NAMESPACE,
+            ).rows
+        ]
+
+    def known_work_ids(self):
+        """Work ids in ``works``, and work ids recorded as missing."""
+        works = self.dataset.query("SELECT work_id FROM works", namespace=NAMESPACE)
+        missing = self.dataset.query(
+            "SELECT work_id FROM missing_works", namespace=NAMESPACE
+        )
+        return (
+            {row["work_id"] for row in works.rows},
+            {row["work_id"] for row in missing.rows},
         )
 
     def update_request(self, request_id, change):

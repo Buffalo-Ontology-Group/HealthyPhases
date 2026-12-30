@@ -5,7 +5,7 @@ import "buf/validate/validate.proto";
 message SavePrompt {
   string name = 1 [(buf.validate.field).string = {min_len: 1, max_len: 100, pattern: "^[A-Za-z0-9][A-Za-z0-9 _-]*$"}];
   string template = 2 [(buf.validate.field).string = {min_len: 1, max_len: 100000, contains: "{chunk_text}"}];
-  string output_key = 3 [(buf.validate.field).string = {in: ["results", "what", "causes", "how", "when", "where", "effects", "conditional_statement", "relations"]}];
+  string output_key = 3 [(buf.validate.field).string = {in: ["results", "what", "causes", "how", "when", "where", "effects", "conditional_statement", "relations", "arguments"]}];
 }
 message CreateLocation {
   string name = 1 [(buf.validate.field).string = {min_len: 1, max_len: 100, pattern: "^[A-Za-z0-9][A-Za-z0-9 _-]*$"}];

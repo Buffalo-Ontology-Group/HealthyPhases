@@ -6,7 +6,7 @@
 
 import { fetchBlob, phases, PREFIXES, saveBlob, search as searchApi } from '../api.js';
 import { $, esc, fill, helpHref, learnMore, message } from '../ui.js';
-import { highlight, parsePayload, probabilisticRelations, renderExtraction } from './search_render.js';
+import { ARGUERS, highlight, LINK_TYPES, parsePayload, probabilisticRelations, renderExtraction, renderLink } from './search_render.js';
 
 export { highlight, keywordTerms, renderExtraction } from './search_render.js';
 
@@ -14,6 +14,7 @@ export const MODES = {
   semantic: { label: 'Semantic', hint: 'by meaning', placeholder: 'e.g. solitude reduces stress in older adults', size: 10 },
   keyword: { label: 'Keyword', hint: 'words or quoted phrases', placeholder: 'e.g. "being alone" stress', size: 25 },
   effects: { label: 'Effects', hint: 'direction, subject, target', placeholder: 'e.g. stress', size: 25 },
+  disagreements: { label: 'Disagreements', hint: 'where papers agree or disagree', placeholder: 'e.g. loneliness', size: 25 },
 };
 
 // Hidden for now (#1754): not offered on the page, and ignored in links.
@@ -25,12 +26,17 @@ export const HIDDEN = {
 const shownModes = () => Object.keys(MODES).filter((mode) => !HIDDEN.modes.has(mode));
 const shownPrompts = (names) => new Set(names.filter((name) => !HIDDEN.prompts.has(name)));
 
+// What an empty query shows in each mode that allows one.
+const EVERYTHING = { effects: 'all targets', disagreements: 'all links' };
+// The lowest minimum score of a Disagreements search: search.domain.MIN_END_THRESHOLD in the API.
+const MIN_LINK_SCORE = '0.4';
+
 // The same search whatever the parameter order, so a link and the URL written back match.
 const keyOf = (params) => new URLSearchParams([...params].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))).toString();
 
 const template = () => `
   <header class="page-head"><p class="eyebrow">Step 4 · Explore results</p><h1 tabindex="-1">Search</h1>
-    <p class="lede">Find which papers, and where in them, a finding is stated. Search by meaning or by words. ${learnMore('search', '', 'Search')}</p></header>
+    <p class="lede">Find which papers, and where in them, a finding is stated. Search by meaning or by words, or find where papers agree and disagree. ${learnMore('search', '', 'Search')}</p></header>
   <section class="card">
     <form id="sr-form" role="search">
       <div class="segmented" role="group" aria-label="Search mode">${shownModes().map((mode) => `<button type="button" id="sr-mode-${mode}" data-mode="${mode}" aria-pressed="false">${MODES[mode].label}<small>${MODES[mode].hint}</small></button>`).join('')}</div>
@@ -44,6 +50,11 @@ const template = () => `
           <div><label for="sr-subject">From / subject</label><input id="sr-subject" type="text" placeholder="e.g. meditation"></div>
           <div><label for="sr-participant">Participant</label><input id="sr-participant" type="text" placeholder="e.g. older adults"></div>
         </div>
+      </div>
+      <div id="sr-disagreements" hidden>
+        <p class="hint">Links between the claims of two papers, judged by a model. Leave the query blank to browse every link. ${learnMore('search', 'disagreements', 'how links are found')}</p>
+        <div class="facets" id="sr-link-facets" role="group" aria-label="Link types"></div>
+        <div class="facets" id="sr-arguer-facets" role="group" aria-label="Who argues each claim"></div>
       </div>
       <details class="filters-panel" id="sr-filters">
         <summary>Filters</summary>
@@ -71,7 +82,7 @@ export function create(root, ctx) {
   root.innerHTML = template();
   const state = {
     mode: 'semantic', prompts: new Set(), selected: new Set(), models: [], modelNames: {}, selectedModels: new Set(),
-    selectedPaths: new Set(), collection: '', collections: [], activeSearch: null, version: 0, loading: false, nextOffset: null, total: 0,
+    selectedPaths: new Set(), selectedLinks: new Set(), selectedArguers: new Set(), collection: '', collections: [], activeSearch: null, version: 0, loading: false, nextOffset: null, total: 0,
     seen: new Set(), controller: null, exportController: null, exporting: false, lastKey: '', started: false,
   };
   const modelName = (id) => state.modelNames[id] || id;
@@ -81,8 +92,13 @@ export function create(root, ctx) {
     for (const name of shownModes()) $(`sr-mode-${name}`).setAttribute('aria-pressed', String(name === state.mode));
     $('sr-keyword-help').hidden = state.mode !== 'keyword';
     $('sr-effects').hidden = state.mode !== 'effects';
-    $('sr-threshold-wrap').hidden = state.mode !== 'semantic';
-    $('sr-q-label').textContent = state.mode === 'effects' ? 'Target process (optional)' : 'Finding to look for';
+    $('sr-disagreements').hidden = state.mode !== 'disagreements';
+    // Prompts filter findings by the prompt that extracted them; links have their own filters.
+    $('sr-prompt-facets').hidden = state.mode === 'disagreements';
+    $('sr-threshold-wrap').hidden = !['semantic', 'disagreements'].includes(state.mode);
+    $('sr-threshold').placeholder = state.mode === 'disagreements' ? 'default' : 'any';
+    $('sr-threshold').min = state.mode === 'disagreements' ? MIN_LINK_SCORE : '0';
+    $('sr-q-label').textContent = { effects: 'Target process (optional)', disagreements: 'Subject or target (optional)' }[state.mode] || 'Finding to look for';
     $('sr-q').placeholder = MODES[state.mode].placeholder;
     if (size) $('sr-size').value = MODES[state.mode].size;
   }
@@ -130,6 +146,27 @@ export function create(root, ctx) {
     }
   }
 
+  // Choices with no selection mean every one: the "Any" button clears them.
+  function renderChoices(box, title, choices, selected, anyLabel) {
+    box.replaceChildren();
+    const hint = document.createElement('span');
+    hint.className = 'facet-label';
+    hint.textContent = title;
+    box.append(hint);
+    facet(box, anyLabel, selected.size === 0, () => { selected.clear(); renderLinkFacets(); });
+    for (const [value, label] of Object.entries(choices)) {
+      facet(box, label, selected.has(value), () => {
+        if (selected.has(value)) selected.delete(value); else selected.add(value);
+        renderLinkFacets();
+      });
+    }
+  }
+
+  function renderLinkFacets() {
+    renderChoices($('sr-link-facets'), 'Link types:', LINK_TYPES, state.selectedLinks, 'Any link');
+    renderChoices($('sr-arguer-facets'), 'Who argues each claim:', ARGUERS, state.selectedArguers, 'Anyone');
+  }
+
   function renderPaths(paths) {
     $('sr-paths').replaceChildren();
     for (const path of [...new Set([...paths, ...state.selectedPaths])]) {
@@ -169,7 +206,8 @@ export function create(root, ctx) {
     button.textContent = 'Downloading...';
     status.textContent = '';
     try {
-      const params = new URLSearchParams({ item_id: hit.item_id });
+      // A finding names its item; a claim of a link names its paper.
+      const params = new URLSearchParams(hit.item_id ? { item_id: hit.item_id } : { paper_id: hit.paper_id });
       const blob = await fetchBlob(`${PREFIXES.search}/paper?${params}`, { notFound: 'Source PDF is unavailable.' });
       saveBlob(blob, hit.paper_name || 'paper.pdf');
     } catch (error) {
@@ -185,10 +223,14 @@ export function create(root, ctx) {
     const box = $('sr-results');
     if (!append) box.replaceChildren();
     if (!data.hits.length && !append) {
-      box.innerHTML = `<div class="card empty">No matches for “${esc(data.query || 'all targets')}”. Try other words, another mode, or fewer filters. <a href="${helpHref('search', 'modes')}">How each mode searches</a></div>`;
+      box.innerHTML = `<div class="card empty">No matches for “${esc(data.query || EVERYTHING[data.mode] || 'all targets')}”. Try other words, another mode, or fewer filters. <a href="${helpHref('search', 'modes')}">How each mode searches</a></div>`;
       return;
     }
     for (const h of data.hits) {
+      if (h.link_id) {
+        renderLinkHit(h, data);
+        continue;
+      }
       const resultId = h.relation_id || h.item_id;
       if (state.seen.has(resultId)) continue;
       state.seen.add(resultId);
@@ -218,6 +260,23 @@ export function create(root, ctx) {
       if (button && h.paper_id) button.addEventListener('click', () => downloadPaper(h, button, card.querySelector('.download-status')));
       box.append(card);
     }
+  }
+
+  // One link: both claims, each with its paper's page and PDF.
+  function renderLinkHit(h, data) {
+    if (state.seen.has(h.link_id)) return;
+    state.seen.add(h.link_id);
+    const card = document.createElement('article');
+    card.className = 'card hit link-hit';
+    card.innerHTML = renderLink(h, data.query, { modelName, paperHref: (id) => ctx.href('results', [id]) });
+    for (const side of ['a', 'b']) {
+      const paperId = h[`${side}_paper_id`];
+      const button = paperId && card.querySelector(`.download[data-side="${side}"]`);
+      if (!button) continue;
+      const status = card.querySelector(`.download-status[data-side="${side}"]`);
+      button.addEventListener('click', () => downloadPaper({ paper_id: paperId, paper_name: h[`${side}_paper_name`] }, button, status));
+    }
+    $('sr-results').append(card);
   }
 
   function updateStatus() {
@@ -272,19 +331,24 @@ export function create(root, ctx) {
       params.set('subject', $('sr-subject').value.trim());
       params.set('participant', $('sr-participant').value.trim());
     }
-    state.selected.forEach((p) => params.append('prompt', p));
+    if (state.mode === 'disagreements') {
+      state.selectedLinks.forEach((l) => params.append('link', l));
+      state.selectedArguers.forEach((a) => params.append('arguer', a));
+    } else {
+      state.selected.forEach((p) => params.append('prompt', p));
+    }
     state.selectedModels.forEach((m) => params.append('model', m));
     state.selectedPaths.forEach((p) => params.append('path', p));
     if (state.collection) params.set('collection', state.collection);
     params.set(state.mode === 'semantic' ? 'k' : 'limit', $('sr-size').value || MODES[state.mode].size);
-    if (state.mode === 'semantic' && $('sr-threshold').value) params.set('score_threshold', $('sr-threshold').value);
+    if (['semantic', 'disagreements'].includes(state.mode) && $('sr-threshold').value) params.set('score_threshold', $('sr-threshold').value);
     return params;
   }
 
   async function search() {
     const query = $('sr-q').value.trim();
-    if (!query && state.mode !== 'effects') {
-      message('sr-status', 'Type what you are looking for.', 'warn');
+    if (!query && !EVERYTHING[state.mode]) {
+      message('sr-status', 'Type what you are looking for, or switch to Disagreements to browse every link.', 'warn');
       $('sr-q').focus();
       return;
     }
@@ -306,7 +370,7 @@ export function create(root, ctx) {
     const params = formParams();
     const link = new URLSearchParams(params);
     link.set('mode', state.mode);
-    state.activeSearch = { query: query || 'all targets', mode: state.mode, params, link };
+    state.activeSearch = { query: query || EVERYTHING[state.mode], mode: state.mode, params, link };
     state.lastKey = keyOf(link);
     ctx.replace(ctx.href('search', [], link));
     await loadPage(false);
@@ -325,12 +389,15 @@ export function create(root, ctx) {
     state.selected = shownPrompts(params.getAll('prompt'));
     state.selectedModels = new Set(params.getAll('model'));
     state.selectedPaths = new Set(params.getAll('path'));
+    state.selectedLinks = new Set(params.getAll('link').filter((l) => LINK_TYPES[l]));
+    state.selectedArguers = new Set(params.getAll('arguer').filter((a) => ARGUERS[a]));
     for (const option of $('sr-paths').options) option.selected = state.selectedPaths.has(option.value);
     state.collection = params.get('collection') || '';
     renderCollections();
     if (state.selected.size || state.selectedModels.size || state.selectedPaths.size || state.collection) $('sr-filters').open = true;
     renderPromptFacets();
     renderModelFacets();
+    renderLinkFacets();
   }
 
   async function exportCsv() {
@@ -374,6 +441,7 @@ export function create(root, ctx) {
     }, { rootMargin: '300px' }).observe($('sr-sentinel'));
   }
   setMode('semantic');
+  renderLinkFacets();
 
   async function show(route, { entering = false } = {}) {
     if (!state.started || entering) {

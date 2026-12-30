@@ -20,7 +20,11 @@ from phases_v2.ownership import (
 )
 from phases_v2.papers.interfaces import ObjectSource
 from phases_v2.ports import RowStore
-from phases_v2.prompts.domain import PromptTemplate, register_prompts
+from phases_v2.prompts.domain import (
+    PromptTemplate,
+    chunk_prompt_sql,
+    register_prompts,
+)
 from phases_v2.prompts.templates import declared_prompts
 from phases_v2.sql import literal
 
@@ -32,7 +36,10 @@ class ManagementUnavailable(RuntimeError):
 
 
 def prompt_catalog(rows: RowStore | None = None, *, dated: bool = False) -> list[dict]:
-    """Every prompt version, each with its name's owner (``None``: shared).
+    """Every chunk prompt version, each with its name's owner (``None``: shared).
+
+    A prompt that is not run on chunks (the pair prompt) is never listed, so
+    Runs, Prompts and the Assistant never offer it.
 
     A name belongs to whoever saved its first version. Names are compared
     without case, so two users never hold look-alike names; a declared name is
@@ -55,7 +62,7 @@ def prompt_catalog(rows: RowStore | None = None, *, dated: bool = False) -> list
     if rows is not None:
         for row in rows.query(
             "SELECT prompt_id, name, template, output_key, owner_id, registered_at "
-            "FROM prompts"
+            f"FROM prompts WHERE {chunk_prompt_sql()}"  # nosec B608 - a constant condition
         ):
             catalog[row["prompt_id"]] = dict(row)
     owners = _name_owners(catalog.values(), declared)

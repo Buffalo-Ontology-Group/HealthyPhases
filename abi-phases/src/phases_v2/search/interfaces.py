@@ -12,7 +12,13 @@ from __future__ import annotations
 
 from typing import Protocol
 
-from phases_v2.search.models import ItemLocation, SearchHit, SemanticMatch
+from phases_v2.search.models import (
+    ItemLocation,
+    LinkHit,
+    LinkQuery,
+    SearchHit,
+    SemanticMatch,
+)
 
 
 class ISemanticIndexPort(Protocol):
@@ -151,3 +157,35 @@ class INativeSemanticIndexPort(Protocol):
         paths=None,
         snapshot=None,
     ) -> tuple[list[SemanticMatch], int]: ...
+
+
+class IEndMatchPort(Protocol):
+    """The claim ends near a query, by embedding.
+
+    Implementations embed the query once and search the vectors of the
+    normalized claim ends (``phases_v2_claim_ends``).
+    """
+
+    def match(self, query: str, threshold: float) -> list[tuple[str, float]]:
+        """``(end_id, cosine)`` of every end at ``threshold`` or above,
+        nearest first, then by end id."""
+        ...
+
+
+class IClaimLinksPort(Protocol):
+    """Read access to the judged links between claims (``claim_links``),
+    with both claims, their ends, chunks and papers."""
+
+    def links_page(
+        self, query: LinkQuery, limit: int, offset: int
+    ) -> tuple[list[LinkHit], int]:
+        """One page of the links that ``query`` matches, and their total.
+
+        A link matches when a subject or a target end of either claim
+        matches by words (every token) or is in ``query.end_scores``; every
+        link matches when ``query.matches_all``. Matches by words come
+        first, then by query score, by match score, and by link id.
+        """
+        ...
+
+    def at_snapshot(self, snapshot: int | None) -> IClaimLinksPort: ...

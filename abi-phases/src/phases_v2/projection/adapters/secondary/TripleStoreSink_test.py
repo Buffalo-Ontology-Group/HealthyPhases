@@ -55,3 +55,45 @@ def test_every_triple_reaches_the_store():
 
     [(graph, _name)] = store.calls
     assert set(graph) == set(triples)
+
+
+class _QueryStore(_StubTripleStore):
+    def __init__(self, result):
+        super().__init__()
+        self.removed = []
+        self.queries = []
+        self._result = result
+
+    def remove(self, triples, graph_name):
+        self.removed.append((triples, graph_name))
+
+    def query(self, query):
+        self.queries.append(query)
+        return self._result
+
+
+def test_removed_triples_reach_the_store_with_the_graph_name():
+    store = _QueryStore(None)
+    triple = (rdflib.URIRef("urn:x"), v.DOC.claim_a, rdflib.URIRef("urn:y"))
+
+    TripleStoreSink(store).remove(str(v.ARGUMENTS_GRAPH), [triple])
+
+    [(graph, graph_name)] = store.removed
+    assert graph_name == v.ARGUMENTS_GRAPH and set(graph) == {triple}
+
+
+def test_construct_reads_a_graph_or_a_result_that_holds_one():
+    triple = (rdflib.URIRef("urn:x"), v.DOC.claim_a, rdflib.URIRef("urn:y"))
+    graph = rdflib.Graph()
+    graph.add(triple)
+    result = type("Result", (), {"graph": graph})()
+
+    assert TripleStoreSink(_QueryStore(graph)).construct("CONSTRUCT ...") == {triple}
+    assert TripleStoreSink(_QueryStore(result)).construct("CONSTRUCT ...") == {triple}
+
+
+def test_count_asks_the_store_for_the_named_graph():
+    store = _QueryStore([(rdflib.Literal(7),)])
+
+    assert TripleStoreSink(store).count(str(v.ARGUMENTS_GRAPH)) == 7
+    assert f"<{v.ARGUMENTS_GRAPH}>" in store.queries[0]

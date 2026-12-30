@@ -18,6 +18,7 @@ from typing import Any
 
 from phases_v2.app.app_resources import ResourceNotFound
 from phases_v2.ports import RowStore
+from phases_v2.prompts.domain import chunk_prompt_sql
 from phases_v2.prompts.templates import declared_prompts
 from phases_v2.sql import in_list, literal
 
@@ -70,7 +71,7 @@ class PromptVersions:
         if self._rows is not None:
             for row in self._rows.query(
                 "SELECT prompt_id, template, output_key, registered_at FROM prompts "  # nosec B608
-                f"WHERE name = {literal(name)}"
+                f"WHERE name = {literal(name)} AND {chunk_prompt_sql()}"
             ):
                 found[row["prompt_id"]] = _version(
                     row["prompt_id"],
